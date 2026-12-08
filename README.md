@@ -26,7 +26,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 - `bin/desklist` - the window list: the windows deskd publishes, by workspace, the active one highlighted. A click
   brings a window to the front; a right click offers minimize/restore, maximize, move to another workspace, close,
   and the colour mode. It waits for deskd when deskd is not running. It does not start at login (the panel has
-  the same actions); run it when you want the list.
+  the same actions); the panel's window list button opens it.
   `desklist -m dark|light|system` sets the colour mode from the command line.
 - The colour mode, `deskmode` in the desktop's segment, saved in its image by deskd: `dark` (the default, whatever
   the MATE theme is), `light`, or `system` (the desktop theme as it is). desklist runs with
@@ -43,7 +43,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 - `bin/deskpanel` - the panel: a dark bar along the top of a screen with the gsh logo (`share/icons/gsh-desktop.svg`,
   installed as the icon `gsh-desktop`) for the applications menu by category, as MATE's, with a search by regular
   expression and the session items (lock, switch user, log out, suspend, restart, shut down; a right click on the
-  logo leaves some out), the launcher button, a show desktop button, the pinned programs,
+  logo leaves some out), the launcher button, a show desktop button, a window list button (opens desklist), the pinned programs,
   a button for each window on the current workspace (click: to the front, or minimize when in front; right click:
   minimize/restore, maximize, move to another workspace, close), the workspaces, the system tray (the XApp status icons from D-Bus, and the
   old X11 tray, taken over from any other tray) and a clock. A dock window: on every workspace, above the
