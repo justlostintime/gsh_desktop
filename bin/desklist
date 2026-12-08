@@ -38,6 +38,11 @@ Private $sPid As String                                 ' deskpid when we regist
 Private $aRowIds As New String[]                        ' the window id of each row, "" for a workspace heading
 Private $sMenuId As String                              ' the window the right click menu is for
 Private $bAttached As Boolean
+Private $bLeft As Boolean                               ' the last mouse button pressed in the list was the left one
+Private $hLater As Timer                                ' runs a menu action after the menu closed
+Private $sLaterId As String
+Private $sLaterAction As String
+Private $iLaterSpace As Integer
 
 Public Sub Main()
 
@@ -320,17 +325,28 @@ Private Sub RowId(iRow As Integer) As String
 
 End
 
+'' Which button: a right click raises Click too, and must not bring the window to the front
+Public Sub Grid_MouseDown()
+
+  $bLeft = Mouse.Left
+
+End
+
 Public Sub Grid_Click()
 
   Dim sId As String = RowId($hGrid.Row)
 
+  If Not $bLeft Then Return
   If sId Then Act(sId, "activate")
 
 End
 
+'' Enter or a double click
 Public Sub Grid_Activate()
 
-  Grid_Click()
+  Dim sId As String = RowId($hGrid.Row)
+
+  If sId Then Act(sId, "activate")
 
 End
 
@@ -346,6 +362,7 @@ Public Sub Grid_Menu()
   Next
 
   $sMenuId = RowId(iRow)
+  MenuLog("menu: mouse " & CStr(Mouse.ScreenY) & ", grid " & CStr($hGrid.ScreenY) & ", row " & CStr(iRow) & ", window " & $sMenuId)
   For Each hItem In $hMenu.Children                     ' the window actions need a window, the colours do not
     If hItem <> $hModeMenu And If hItem.Text <> "" Then hItem.Enabled = $sMenuId <> ""
   Next
@@ -373,31 +390,58 @@ End
 
 Public Sub MenuActivate_Click()
 
-  Act($sMenuId, "activate")
+  MenuLog("MenuActivate clicked, window " & $sMenuId)
+  ActLater("activate")
 
 End
 
 Public Sub MenuMinimize_Click()
 
-  Act($sMenuId, "minimize")
+  MenuLog("MenuMinimize clicked, window " & $sMenuId)
+  ActLater("minimize")
 
 End
 
 Public Sub MenuMaximize_Click()
 
-  Act($sMenuId, "maximize")
+  MenuLog("MenuMaximize clicked, window " & $sMenuId)
+  ActLater("maximize")
 
 End
 
 Public Sub MenuClose_Click()
 
-  Act($sMenuId, "close")
+  MenuLog("MenuClose clicked, window " & $sMenuId)
+  ActLater("close")
 
 End
 
 Public Sub MenuSpace_Click()
 
-  Act($sMenuId, "send", Last.Tag)
+  MenuLog("MenuSpace clicked, workspace " & CStr(Last.Tag) & ", window " & $sMenuId)
+  ActLater("send", Last.Tag)
+
+End
+
+'' A menu action runs once the menu has closed: while it is open it holds the mouse and the keyboard, and the window
+'' manager did not carry out the minimize, maximize and move requests sent then
+Private Sub ActLater(sAction As String, Optional iSpace As Integer)
+
+  $sLaterId = $sMenuId
+  $sLaterAction = sAction
+  $iLaterSpace = iSpace
+  If Not $hLater Then
+    $hLater = New Timer As "Later"
+    $hLater.Delay = 100
+  Endif
+  $hLater.Start()
+
+End
+
+Public Sub Later_Timer()
+
+  $hLater.Stop()
+  Act($sLaterId, $sLaterAction, $iLaterSpace)
 
 End
 
@@ -436,6 +480,7 @@ Private Sub Act(sId As String, sAction As String, Optional iSpace As Integer)
   End Select
   If Error Then Status(sAction & " failed: " & Error.Text)
   X11.Flush()
+  MenuLog("act " & sAction & " on " & sId & IIf(Error, ": " & Error.Text, ": done"))
 
 End
 
@@ -461,6 +506,13 @@ Private Sub Finish()
     $bAttached = False
     Try Shm.End(False)                                  ' the last program out removes the segment, no image here
   Endif
+
+End
+
+'' DESKLIST_DEBUG=1 desklist : what the menu does, on stderr
+Private Sub MenuLog(sText As String)
+
+  If Env["DESKLIST_DEBUG"] Then Error "desklist: "; sText
 
 End
 
