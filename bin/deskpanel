@@ -5,7 +5,8 @@
 ' Usage:  deskpanel [segment]     run the panel
 '         deskpanel -q [segment]  stop it
 '
-' Clicks: the launcher button opens desklaunch; a pinned program starts it; a window button brings that window to
+' Clicks: the launcher button opens desklaunch; the desktop button hides every window to show the desktop, and a
+' second click brings them back; a pinned program starts it; a window button brings that window to
 ' the front, or minimizes it when it is in front already; a workspace button switches to it. A right click on a
 ' window button: minimize or restore, maximize, close. Clicks and the wheel on a tray icon go to its program, which
 ' shows its own menu.
@@ -73,6 +74,7 @@ Private $iHeight As Integer
 Private $iIcon As Integer                               ' icon size: the height less a margin
 Private $hWin As Window
 Private $hLauncher As ToolButton
+Private $hShowDesktop As ToolButton
 Private $hPinned As HBox
 Private $hWindows As HBox
 Private $hSpaces As HBox
@@ -269,6 +271,13 @@ Private Sub MakeWindow()
   $hLauncher.Tooltip = "The launcher (desklaunch)"
   $hLauncher.Resize($iHeight + 4, $iHeight - 4)
 
+  $hShowDesktop = New ToolButton($hWin) As "ShowDesktop"
+  $hShowDesktop.Picture = Icon("user-desktop")
+  If Not $hShowDesktop.Picture Then $hShowDesktop.Picture = Icon("desktop")
+  If Not $hShowDesktop.Picture Then $hShowDesktop.Text = "D"
+  $hShowDesktop.Tooltip = "Show the desktop, or bring the windows back"
+  $hShowDesktop.Resize($iHeight, $iHeight - 4)
+
   $hPinned = New HBox($hWin)
   $hPinned.AutoResize = True
   $hPinned.Spacing = True
@@ -337,6 +346,15 @@ Public Sub Launcher_Click()
   If Not Exist(sLaunch) Then sLaunch = System.Find("desklaunch")
   If Not sLaunch Then Return
   Start([sLaunch])
+
+End
+
+'' The window manager hides every window (_NET_SHOWING_DESKTOP) or brings them back
+Public Sub ShowDesktop_Click()
+
+  Try Desktop.Showing = Not Desktop.Showing
+  If Error Then Error "deskpanel: cannot show the desktop: "; Error.Text
+  X11.Flush()
 
 End
 
@@ -1051,7 +1069,7 @@ Private Sub Icon(sIcon As String) As Picture
     sPath = sIcon
   Else
     If sIcon Ends ".png" Or If sIcon Ends ".svg" Or If sIcon Ends ".xpm" Then sIcon = Left(sIcon, -4)
-    If Not $aIconDirs Then $aIconDirs = ThemeDirs(["24x24/apps", "22x22/apps", "apps/24", "apps/22", "scalable/apps", "apps/scalable", "32x32/apps", "apps/32", "48x48/apps", "apps/48", "64x64/apps", "128x128/apps", "256x256/apps", "16x16/apps", "apps/16", "24x24/actions", "22x22/actions", "actions/24", "actions/22", "scalable/actions"])
+    If Not $aIconDirs Then $aIconDirs = ThemeDirs(["24x24/apps", "22x22/apps", "apps/24", "apps/22", "scalable/apps", "apps/scalable", "32x32/apps", "apps/32", "48x48/apps", "apps/48", "64x64/apps", "128x128/apps", "256x256/apps", "16x16/apps", "apps/16", "24x24/actions", "22x22/actions", "actions/24", "actions/22", "scalable/actions", "24x24/places", "22x22/places", "places/24", "places/22", "scalable/places"])
     For Each sDir In $aIconDirs
       For Each sExt In ["svg", "png", "xpm"]
         If Exist(sDir &/ sIcon & "." & sExt) Then
