@@ -1,6 +1,6 @@
 #!/usr/bin/env -S gsh -u --
 ' deskpanel: the panel of the gsh desktop. A bar along the top of a screen with the launcher button, the pinned
-' programs, a button for each window on the current workspace, the workspaces, a clock and the system tray.
+' programs, a button for each window on the current workspace, the workspaces, the system tray and a clock.
 '
 ' Usage:  deskpanel [segment]     run the panel
 '         deskpanel -q [segment]  stop it
@@ -45,6 +45,15 @@ Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
 Extern XInternAtom(pDisplay As Pointer, sName As String, iOnlyIfExists As Integer) As Long In "libX11:6"
 Extern XGetSelectionOwner(pDisplay As Pointer, iAtom As Long) As Long In "libX11:6"
 Extern XCloseDisplay(pDisplay As Pointer) As Integer In "libX11:6"
+' to give the X11 tray icons back before the panel goes: xcb, as an X error there is only a reply, never an exit
+Extern xcb_connect(pName As Pointer, pScreen As Pointer) As Pointer In "libxcb:1"
+Extern xcb_unmap_window(pConnection As Pointer, iWindow As Integer) As Integer In "libxcb:1"
+Extern xcb_reparent_window(pConnection As Pointer, iWindow As Integer, iParent As Integer, iX As Short, iY As Short) As Integer In "libxcb:1"
+Extern xcb_set_selection_owner(pConnection As Pointer, iOwner As Integer, iSelection As Integer, iTime As Integer) As Integer In "libxcb:1"
+Extern xcb_get_input_focus(pConnection As Pointer) As Integer In "libxcb:1"
+Extern xcb_get_input_focus_reply(pConnection As Pointer, iCookie As Integer, pError As Pointer) As Pointer In "libxcb:1"
+Extern xcb_disconnect(pConnection As Pointer) In "libxcb:1"
+Extern cfree(pMemory As Pointer) In "libc:6" Exec "free"
 
 Private Const Modes As String = "dark,light,system"
 Private Const Watched As String = "deskwindows,deskactive,deskworkspace,deskworkspaces,deskmode,desklaunchpinned"
@@ -70,6 +79,8 @@ Private $hSpaces As HBox
 Private $hTray As HBox
 Private $hXTray As DrawingArea                          ' the old X11 tray: its icons are embedded in it
 Private $hXTrayStart As Timer
+Private $hXTrayIbus As Timer                            ' IBus draws its language (EN) again some time after it docked
+Private $iXTrayCount As Integer
 Private $hClock As Label
 Private $hMenu As Menu
 Private $hMinItem As Menu
@@ -213,6 +224,7 @@ Private Sub Themed(sMode As String)
       Env["GTK_THEME"] = Env["DESKPANEL_SYSTEM_THEME"]
   End Select
   If $bAttached Then Shm.End(False)
+  XTrayRelease()
 
   ' exec keeps the pid: remove the Gambas temporary folders Quit would have removed, else gb.jit fails
   aDirs = [Application.TempDir]
@@ -272,19 +284,19 @@ Private Sub MakeWindow()
   $hSpaces.AutoResize = True
   $hSpaces.Spacing = True
 
-  hSpring = New Panel($hWin)                            ' and before the clock
+  hSpring = New Panel($hWin)                            ' and before the tray
   hSpring.Width = 8
+
+  $hTray = New HBox($hWin)
+  $hTray.AutoResize = True
+
+  $hXTray = New DrawingArea($hWin) As "XTray"
+  $hXTray.Width = 1                                     ' it needs a window of its own from the start
 
   $hClock = New Label($hWin)
   $hClock.AutoResize = True
   $hClock.Alignment = Align.Center
   $hClock.Padding = 6
-
-  $hTray = New HBox($hWin)                              ' the trays last: the X11 tray's window goes to the end anyway
-  $hTray.AutoResize = True
-
-  $hXTray = New DrawingArea($hWin) As "XTray"
-  $hXTray.Width = 1                                     ' it needs a window of its own from the start
 
   $hMenu = New Menu($hWin, True)                        ' the right click menu of a window button
   $hMinItem = New Menu($hMenu) As "MenuMin"
@@ -697,6 +709,7 @@ Public Sub XTrayStart_Timer()
 
   $hXTrayStart.Stop()
   X11Systray.Show($hXTray.Handle, Color.Background)
+  $hClock.Raise()                                       ' taking the tray's window moved it to the end: the clock goes last
   X11.Flush()
   pDisplay = XOpenDisplay(Null)
   If Not pDisplay Then Return
@@ -730,9 +743,61 @@ Public Sub X11Systray_Arrange()
     X11Systray[i].Move(x, ($hXTray.Height - iSize) \ 2, iSize, iSize)
     x += iSize + 4
   Next
+  If X11Systray.Count > $iXTrayCount Then XTrayDocked()
+  $iXTrayCount = X11Systray.Count
   iWidth = Max(0, x - 4)
   If $hXTray.Width <> iWidth Then $hXTray.Width = iWidth
   X11Systray.Move(0, 0, Max(1, iWidth), $hXTray.Height)
+
+End
+
+'' Before the panel ends or starts again: give up the tray, then each icon out of it, unmapped, back on the root
+'' window, as a tray that gives up does. Left inside, X destroys it with the panel's windows and its program may die
+'' (IBus does); given back while the panel still owns the tray, it docks again at once, with the same end
+Private Sub XTrayRelease()
+
+  Dim pConnection, pReply As Pointer
+  Dim i As Integer
+
+  If Not $hXTrayStart Or If $hXTrayStart.Enabled Then Return     ' the tray was never started
+  If X11Systray.Count = 0 Then Return
+  pConnection = xcb_connect(Null, Null)
+  If Not pConnection Then Return
+  xcb_set_selection_owner(pConnection, 0, X11.InternAtom("_NET_SYSTEM_TRAY_S0", True), 0)
+  For i = 0 To X11Systray.Count - 1
+    xcb_unmap_window(pConnection, X11Systray[i].Handle)
+    xcb_reparent_window(pConnection, X11Systray[i].Handle, X11.RootWindow, 0, 0)
+  Next
+  pReply = xcb_get_input_focus_reply(pConnection, xcb_get_input_focus(pConnection), Null)   ' wait until done
+  If pReply Then cfree(pReply)
+  xcb_disconnect(pConnection)
+
+Catch
+  Error "deskpanel: giving the tray icons back failed: "; Error.Text
+
+End
+
+'' An icon docked. IBus then shows a plain keyboard until its engine changes: give it the engine it has, so it
+'' draws the language again. Nothing else changes
+Private Sub XTrayDocked()
+
+  If Not System.Find("ibus") Then Return
+  If Not $hXTrayIbus Then
+    $hXTrayIbus = New Timer As "XTrayIbus"
+    $hXTrayIbus.Delay = 1500
+  Endif
+  $hXTrayIbus.Restart()
+
+End
+
+Public Sub XTrayIbus_Timer()
+
+  Dim sEngine As String
+
+  $hXTrayIbus.Stop()
+  Try Exec ["ibus", "engine"] To sEngine
+  sEngine = Trim(sEngine)
+  If sEngine And If Not InStr(sEngine, " ") Then Try Exec ["ibus", "engine", sEngine]
 
 End
 
@@ -958,6 +1023,7 @@ Private Sub Finish()
 
   If $hAttach Then $hAttach.Stop()
   If $hTick Then $hTick.Stop()
+  XTrayRelease()
   If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
   If $bAttached Then
     $bAttached = False
