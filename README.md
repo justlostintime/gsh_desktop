@@ -36,7 +36,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   the pinned programs, then the most used, then all. It searches the applications MATE's menu shows, with icons from
   your icon theme, and starts them with `gio launch`, in the environment it was started with, not its colours.
   It stays in the background: `desklaunch --hidden` starts it at login, `desklaunch` shows it (the shortcut),
-  `desklaunch -q` stops it. Use counts and pinned programs are kept in the desktop segment.
+  `desklaunch -q` stops it. Drag the bar at its top to move it; it opens there next time (back in the middle of
+  the active screen when that place is off every screen). Use counts, pinned programs and the place are kept in
+  the desktop segment.
 - `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
 - `share/gsh-desklist.desktop` - starts the window list at login, 4 s after login. Starting `desklist` while one
   runs brings the running one to the front.
