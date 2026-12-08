@@ -88,7 +88,6 @@ Private $hLauncher As ToolButton
 Private $hShowDesktop As ToolButton
 Private $hApps As ToolButton                            ' the launcher (desklaunch); the gsh logo opens the applications menu
 Private $hAppsMenu As Menu
-Private $hAppsReset As Timer                            ' draws the logo button plain once its menu has closed
 Private $sAppsStamp As String                           ' the folders' times when the menu was made: made again when they change
 Private $cApps As Collection                            ' desktop id -> [Name, Icon, Categories, the text the search looks in]
 Private $hFind As Window                                ' the menu's search: a regular expression, the programs it matches
@@ -315,10 +314,16 @@ Private Sub MakeWindow()
     $hWin.Foreground = TextColor()
   Endif
 
-  MakeLogo()
-
-  $hAppsReset = New Timer As "AppsReset"
-  $hAppsReset.Delay = 100
+  $hLauncher = New ToolButton($hWin) As "Apps"
+  $hLauncher.Picture = Icon("gsh-desktop")              ' the gsh logo, installed by install.sh
+  If Not $hLauncher.Picture Then $hLauncher.Picture = Icon("system-run")
+  If Not $hLauncher.Picture Then $hLauncher.Text = "Start"
+  $hLauncher.Tooltip = "Applications, by category"
+  If $bVertical Then
+    $hLauncher.Resize($iHeight - 4, $iHeight + 4)
+  Else
+    $hLauncher.Resize($iHeight + 4, $iHeight - 4)
+  Endif
 
   $hApps = New ToolButton($hWin) As "Launcher"
   For Each sName In ["system-search", "edit-find", "applications-other", "system-run"]
@@ -636,11 +641,12 @@ Public Sub Launcher_Click()
 End
 
 '' The applications menu: MATE's categories, each program once per category it names, sorted by name
-Public Sub Apps_MouseDown()
+'' On the click, when the button is released: opened while it is pressed, the menu takes the release and the button
+'' stays drawn pressed after the menu closes
+Public Sub Apps_Click()
 
   Dim sStamp As String = AppsStamp()
 
-  If Not Mouse.Left Then Return
   If Not $hAppsMenu Or If sStamp <> $sAppsStamp Then
     MakeAppsMenu()
     $sAppsStamp = sStamp
@@ -653,43 +659,9 @@ Public Sub Apps_MouseDown()
     Case Else
       $hAppsMenu.Popup()                                ' at the pointer: GTK keeps it on the screen
   End Select
-  $hAppsReset.Start()
 
 Catch
   Error "deskpanel: the applications menu failed: "; Error.Text
-
-End
-
-'' The gsh logo, first on the panel: it opens the applications menu
-Private Sub MakeLogo()
-
-  $hLauncher = New ToolButton($hWin) As "Apps"
-  $hLauncher.Picture = Icon("gsh-desktop")              ' the gsh logo, installed by install.sh
-  If Not $hLauncher.Picture Then $hLauncher.Picture = Icon("system-run")
-  If Not $hLauncher.Picture Then $hLauncher.Text = "Start"
-  $hLauncher.Tooltip = "Applications, by category"
-  If $bVertical Then
-    $hLauncher.Resize($iHeight - 4, $iHeight + 4)
-  Else
-    $hLauncher.Resize($iHeight + 4, $iHeight - 4)
-  Endif
-  $hLauncher.Lower()                                    ' the first child: first on the panel
-
-End
-
-'' The menu took the pointer when the logo was pressed: GTK never told the button the pointer left, and it stays
-'' drawn hovered (a dark box) until the pointer passes over it again. A new button is drawn plain
-Public Sub AppsReset_Timer()
-
-  Dim hOld As ToolButton = $hLauncher
-
-  $hAppsReset.Stop()
-  If $hAppsMenu And If $hAppsMenu.Visible Then          ' still open (Popup did not wait): again later
-    $hAppsReset.Start()
-    Return
-  Endif
-  MakeLogo()
-  hOld.Delete()
 
 End
 
