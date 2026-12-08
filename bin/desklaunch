@@ -300,7 +300,7 @@ End
 '' Where it was moved to last, when that is still on a screen: a screen may have gone since
 Private Sub PlaceSaved() As Boolean
 
-  Dim aPos As Variant                                  ' Integer[] or Variant[], as read back
+  Dim aPos As Integer[]
   Dim hScreen As Screen
 
   aPos = $hConf["Window/Position", [-1, -1]]
@@ -831,11 +831,14 @@ Private Sub GSetting(sSchema As String, sKey As String) As String
 End
 
 '' How often each program was started, from the desktop's segment when deskd runs
+'' A list or collection saved empty reads back as Null, so no literal default here: it would come back
+'' in place of the empty one. Null becomes an empty one
 Private Sub Counts() As Collection
 
-  Dim cNone As New Collection
+  Dim cCounts As Collection = $hConf["Launch/Counts"]
 
-  Return $hConf["Launch/Counts", cNone]
+  If Not cCounts Then cCounts = New Collection
+  Return cCounts
 
 End
 
@@ -856,13 +859,9 @@ End
 
 Private Sub Pinned() As String[]
 
-  Dim aPinned As New String[]
-  Dim aNone As New String[]
-  Dim vId As Variant
+  Dim aPinned As String[] = $hConf["Launch/Pinned"]
 
-  For Each vId In $hConf["Launch/Pinned", aNone]   ' an empty list reads back as Variant[]: copy it
-    aPinned.Add(vId)
-  Next
+  If Not aPinned Then aPinned = New String[]            ' none pinned: saved empty, reads back as Null
   Return aPinned
 
 End
