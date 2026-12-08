@@ -217,7 +217,8 @@ Private Sub MakeWindow()
   $hWin.Padding = 2
 
   $hLauncher = New ToolButton($hWin) As "Launcher"
-  $hLauncher.Picture = Icon("system-run")
+  $hLauncher.Picture = Icon("gsh-desktop")              ' the gsh logo, installed by install.sh
+  If Not $hLauncher.Picture Then $hLauncher.Picture = Icon("system-run")
   If Not $hLauncher.Picture Then $hLauncher.Text = "Start"
   $hLauncher.Tooltip = "The launcher (desklaunch)"
   $hLauncher.Resize($iHeight + 4, $iHeight - 4)

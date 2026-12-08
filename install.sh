@@ -1,6 +1,7 @@
 #!/bin/bash
 # Install the gsh desktop for this user:
 #   bin/*                        -> ~/.local/bin
+#   share/icons/gsh-desktop.svg  -> ~/.local/share/icons/hicolor/scalable/apps, the gsh logo as the icon gsh-desktop
 #   share/*.desktop              -> ~/.config/autostart: deskd starts at login (after 2 s, once the window manager
 #                                   runs), the window list desklist after 4 s,
 #                                   the launcher desklaunch hidden after 5 s
@@ -18,6 +19,7 @@ BIN="${XDG_BIN_HOME:-$HOME/.local/bin}"
 AUTO="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
 PROGRAMS=$(ls bin)
 ENTRIES=$(cd share && ls *.desktop)
+ICONS="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 
 if [ "$1" = "--uninstall" ]; then
     [ -x "$BIN/deskd" ] && "$BIN/deskd" -q 2>/dev/null || true
@@ -25,6 +27,7 @@ if [ "$1" = "--uninstall" ]; then
     [ -x "$BIN/desklaunch" ] && "$BIN/desklaunch" -q 2>/dev/null || true
     [ -n "$XDG_RUNTIME_DIR" ] && [ -f "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid" ] && kill "$(cat "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid")" 2>/dev/null || true
     for e in $ENTRIES; do rm -f "$AUTO/$e"; done
+    rm -f "$ICONS/gsh-desktop.svg"
     echo "removed: $(echo $PROGRAMS) from $BIN, $(echo $ENTRIES) from $AUTO"
     [ -d "$HOME/.gshdesktop" ] && echo "kept: ~/.gshdesktop (the saved desktop, your handlers and the log); delete it to start afresh"
     exit 0
@@ -34,6 +37,7 @@ fi
 mkdir -p "$BIN" "$AUTO"
 for p in $PROGRAMS; do install -m 755 "bin/$p" "$BIN/$p"; done
 for e in $ENTRIES; do sed "s#@BINDIR@#$BIN#" "share/$e" > "$AUTO/$e"; done
+mkdir -p "$ICONS" && install -m 644 share/icons/gsh-desktop.svg "$ICONS/gsh-desktop.svg"
 echo "installed: $(echo $PROGRAMS) in $BIN, $(echo $ENTRIES) in $AUTO"
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "note: $BIN is not in PATH" ;; esac
 echo "deskd, desklist and desklaunch start at the next login; to start them now: $BIN/deskd > /dev/null & $BIN/desklist & $BIN/desklaunch --hidden &"
