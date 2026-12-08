@@ -322,8 +322,7 @@ Private Sub MakeWindow()
 
   $hPinned = New Panel($hWin)
   $hPinned.Arrangement = iArrange
-  $hPinned.AutoResize = True
-  $hPinned.Spacing = True
+  $hPinned.AutoResize = True                            ' the pinned programs side by side, no gap: many fit
 
   $hWindows = New Panel($hWin) As "Empty"
   $hWindows.Arrangement = iArrange
@@ -751,11 +750,7 @@ Private Sub MakePinned(sId As String)
   hButton.Picture = Icon(cKeys["Icon"])
   If Not hButton.Picture Then hButton.Text = Left(cKeys["Name"], 2)
   hButton.Tooltip = cKeys["Name"]
-  If $bVertical Then
-    hButton.Resize($iHeight - 4, $iHeight)
-  Else
-    hButton.Resize($iHeight, $iHeight - 4)
-  Endif
+  hButton.Resize($iHeight - 4, $iHeight - 4)          ' square, as small as the icon allows
 
 End
 
