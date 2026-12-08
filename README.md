@@ -38,7 +38,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   It stays in the background: `desklaunch --hidden` starts it at login, `desklaunch` shows it (the shortcut),
   `desklaunch -q` stops it. Drag the bar at its top to move it; it opens there next time (back in the middle of
   the active screen when that place is off every screen). Its own settings, the place, the pinned programs and
-  the use counts, are in `~/.gshdesktop/desklaunch.conf` (gb.settings), so they last without deskd.
+  the use counts, are in `~/.gshdesktop/config/desklaunch.conf` (gb.settings), so they last without deskd.
 - `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
 - `share/gsh-desklist.desktop` - starts the window list at login, 4 s after login. Starting `desklist` while one
   runs brings the running one to the front.
@@ -53,7 +53,11 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 Everything the desktop keeps is in `~/.gshdesktop`:
 
 - `<user>desk.image` - the saved desktop segment, such as the colour mode
-- `desklaunch.conf` - the launcher's settings: where it opens, pinned programs, use counts
+- `config/` - the settings, one gb.settings file for each program:
+  - `desktop.conf` - the desktop's: the colour mode. deskd loads it into the segment (`deskmode`) when it starts
+    and saves each change a program makes there.
+  - `desklaunch.conf` - the launcher's: where it opens, pinned programs, use counts
+  Support scripts keep their settings here too, as `config/<script>.conf`.
 - `handlers/` - your event scripts, see deskd
 - `deskd.log` - deskd's log: start, stop, failures and handler errors, with `-v` the events too. Started at
   login, all of deskd's output goes there. Over 1 MB it is moved to `deskd.log.1` when deskd starts.

@@ -18,7 +18,7 @@
 '
 ' Only one launcher runs: a second desklaunch shows the running one and ends. The colours follow the colour mode of
 ' the gsh desktop (deskmode, see desklist): dark unless set otherwise. Its own settings, the place it opens at, the
-' pinned programs and how often each was started, are in ~/.gshdesktop/desklaunch.conf (gb.settings).
+' pinned programs and how often each was started, are in ~/.gshdesktop/config/desklaunch.conf (gb.settings).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -64,7 +64,7 @@ Private $aRows As New String[]                          ' the desktop id of each
 Private $sMenuId As String
 Private $bLeft As Boolean                               ' the last button pressed in the list was the left one
 Private $bMenu As Boolean                               ' the right click menu is open: losing the focus to it is not leaving
-Private $hConf As Settings                              ' ~/.gshdesktop/desklaunch.conf
+Private $hConf As Settings                              ' ~/.gshdesktop/config/desklaunch.conf
 
 Private $aIconDirs As String[]                          ' the icon theme's application folders, best first
 Private $cIcons As New Collection                       ' icon name -> Picture, Null when none was found
@@ -112,8 +112,8 @@ Public Sub Main()
   Signal[Signal.SIGHUP].Catch
   Signal[Signal.SIGUSR1].Catch                          ' another desklaunch: show the launcher
 
-  If Not IsDir(User.Home &/ ".gshdesktop") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop"] Wait
-  $hConf = New Settings(User.Home &/ ".gshdesktop/desklaunch.conf", "gsh desktop launcher")
+  If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
+  $hConf = New Settings(User.Home &/ ".gshdesktop/config/desklaunch.conf", "gsh desktop launcher")
   $hFocus = New Timer As "Focus"
   $hFocus.Delay = 120
   MakeWindow()

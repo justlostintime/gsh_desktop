@@ -7,7 +7,9 @@
 '         deskd -p [segment]      print the variables it publishes
 '         deskd -l [segment]      print the path of its log file
 '
-' The desktop's files are in ~/.gshdesktop: the segment's image, the handlers and the log.
+' The desktop's files are in ~/.gshdesktop: the segment's image, the handlers, the log, and config/ for the settings.
+' The colour mode, deskmode, is kept in config/desktop.conf: deskd puts it into the segment when it starts and saves
+' it there each time a program (desklist) changes it.
 '
 ' The log, ~/.gshdesktop/deskd.log (deskd-<segment>.log for another segment), keeps when deskd started and
 ' stopped, every failure and handler error, and with -v the events. Started without a terminal, as at login, all
@@ -50,9 +52,10 @@
 ' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
 ' SPDX-License-Identifier: GPL-2.0-or-later
 
-Class Shm
-Class ShmMem
-Use "gb.desktop", "gb.desktop.x11", "westwood.shmmem:2.4", "gb.signal"
+' ClassRef, not Class: in a script with a Class ... End Class block a plain Class line starts another class
+ClassRef Shm
+ClassRef ShmMem
+Use "gb.desktop", "gb.desktop.x11", "gb.settings", "westwood.shmmem:2.4", "gb.signal"
 
 Extern isatty(iFd As Integer) As Integer In "libc:6"
 Extern dup2(iOld As Integer, iNew As Integer) As Integer In "libc:6"
@@ -70,6 +73,9 @@ Private $sPidFile As String
 Private $sHandlers As String                            ' ~/.gshdesktop/handlers
 Private $bVerbose As Boolean
 Private $bEnded As Boolean
+Private $hConf As Settings                              ' config/desktop.conf
+Private $hModeWatch As DeskModeWatch
+Private Const DeskModes As String = "dark,light,system"
 Private $hLog As File                                   ' the log, when deskd runs on a terminal; else stdout is the log
 Private $bLogOut As Boolean                             ' stdout and stderr are the log
 Private Const LogMax As Long = 1000000                  ' bytes: a bigger log is moved to .log.1 at the start
@@ -153,6 +159,7 @@ Public Sub Main()
   Shm["deskevent"] = ""
   ReadDesktop(False)                                    ' the desktop as it is now: no events for what is already there
   ReadTheme(False)
+  LoadSettings()
   Note("started, segment " & $sSegment & ", " & CStr($cWindows.Count) & " windows, handlers in " & $sHandlers)
 
   $hScan = New Timer As "Rescan"
@@ -177,6 +184,58 @@ Private Sub DeskDir() As String
 
   If Not Exist(sDir &/ "handlers") Then Try Exec ["mkdir", "-p", sDir &/ "handlers"] Wait
   Return sDir
+
+End
+
+'' The folder of the settings files, made when it is missing
+Private Sub ConfigDir() As String
+
+  Dim sDir As String = DeskDir() &/ "config"
+
+  If Not IsDir(sDir) Then Try Exec ["mkdir", "-p", sDir] Wait
+  Return sDir
+
+End
+
+'' The settings of the desktop: the colour mode from config/desktop.conf into the segment; then follow its changes
+Private Sub LoadSettings()
+
+  Dim sMode As String
+
+  If $sSegment = User.Name & "desk" Then              ' another segment, a test one, has its own
+    $hConf = New Settings(ConfigDir() &/ "desktop.conf", "gsh desktop")
+  Else
+    $hConf = New Settings(ConfigDir() &/ "desktop-" & $sSegment & ".conf", "gsh desktop")
+  Endif
+  sMode = $hConf["Desktop/Mode", ""]
+  If Split(DeskModes).Exist(sMode) Then
+    If Not Shm.Exist("deskmode") Or If Shm["deskmode"] <> sMode Then Shm["deskmode"] = sMode
+  Else If Shm.Exist("deskmode") Then
+    SaveMode(Shm["deskmode"])                           ' no settings file yet: keep the mode the image had
+  Else
+    Shm["deskmode"] = "dark"                            ' the default; it must exist to be followed
+    SaveMode("dark")
+  Endif
+  $hModeWatch = New DeskModeWatch
+  Try Shm.Notify("deskmode", $hModeWatch, "Changed")
+  If Error Then Note("cannot follow the colour mode: " & Error.Text)
+
+End
+
+'' A program changed deskmode: keep it
+Public Sub ModeChanged(Value As Variant)
+
+  SaveMode(CStr(Value))
+
+End
+
+Private Sub SaveMode(sMode As String)
+
+  If Not $hConf Or If Not Split(DeskModes).Exist(sMode) Then Return
+  If $hConf["Desktop/Mode", ""] = sMode Then Return
+  $hConf["Desktop/Mode"] = sMode
+  $hConf.Save()
+  Note("colour mode " & sMode)
 
 End
 
@@ -680,3 +739,14 @@ Private Sub Fail(sText As String)
   Quit 1
 
 End
+
+'' The notifications of the desktop's segment call a method of an object: this one passes deskmode's changes on
+Class DeskModeWatch
+
+  Public Sub Changed(Name As String, Value As Variant, TimedOut As Boolean)
+
+    If Not TimedOut Then MMain.ModeChanged(Value)
+
+  End
+
+End Class
