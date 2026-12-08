@@ -44,7 +44,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   a button for each window on the current workspace (click: to the front, or minimize when in front; right click:
   minimize/restore, maximize, close), the workspaces and a clock. A dock window: on every workspace, above the
   others, and maximized windows stay below it. `deskpanel -q` stops it. Settings in `config/deskpanel.conf`:
-  `Panel/Screen` (default 0), `Panel/Height` (32), `Clock/Format` ("ddd d mmm  hh:nn"). Not started at login yet.
+  `Panel/Screen` (default 0), `Panel/Height` (32), `Clock/Format` ("ddd d mmm  hh:nn").
+- `share/gsh-deskpanel.desktop` - starts the panel at login, after 4 s.
 - `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
 - `share/gsh-desklist.desktop` - starts the window list at login, 4 s after login. Starting `desklist` while one
   runs brings the running one to the front.

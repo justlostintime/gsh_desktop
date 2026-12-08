@@ -1,0 +1,12 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+[Desktop Entry]
+Type=Application
+Name=gsh desktop panel
+Comment=The panel of the gsh desktop: launcher, pinned programs, windows, workspaces, clock
+Exec=@BINDIR@/deskpanel
+Icon=gsh-desktop
+Terminal=false
+X-MATE-Autostart-enabled=true
+X-MATE-Autostart-Delay=4
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=4
