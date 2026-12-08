@@ -2,7 +2,8 @@
 # Install the gsh desktop for this user:
 #   bin/*                        -> ~/.local/bin
 #   share/*.desktop              -> ~/.config/autostart: deskd starts at login (after 2 s, once the window manager
-#                                   runs), the window list desklist after 4 s
+#                                   runs), the window list desklist after 4 s,
+#                                   the launcher desklaunch hidden after 5 s
 #
 #   ./install.sh              install, or update an installed copy
 #   ./install.sh --uninstall  stop deskd and remove what install.sh put there
@@ -21,6 +22,7 @@ ENTRIES=$(cd share && ls *.desktop)
 if [ "$1" = "--uninstall" ]; then
     [ -x "$BIN/deskd" ] && "$BIN/deskd" -q 2>/dev/null || true
     for p in $PROGRAMS; do rm -f "$BIN/$p"; done
+    [ -x "$BIN/desklaunch" ] && "$BIN/desklaunch" -q 2>/dev/null || true
     [ -n "$XDG_RUNTIME_DIR" ] && [ -f "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid" ] && kill "$(cat "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid")" 2>/dev/null || true
     for e in $ENTRIES; do rm -f "$AUTO/$e"; done
     echo "removed: $(echo $PROGRAMS) from $BIN, $(echo $ENTRIES) from $AUTO"
@@ -34,4 +36,4 @@ for p in $PROGRAMS; do install -m 755 "bin/$p" "$BIN/$p"; done
 for e in $ENTRIES; do sed "s#@BINDIR@#$BIN#" "share/$e" > "$AUTO/$e"; done
 echo "installed: $(echo $PROGRAMS) in $BIN, $(echo $ENTRIES) in $AUTO"
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "note: $BIN is not in PATH" ;; esac
-echo "deskd and desklist start at the next login; to start them now: $BIN/deskd > /dev/null & $BIN/desklist &"
+echo "deskd, desklist and desklaunch start at the next login; to start them now: $BIN/deskd > /dev/null & $BIN/desklist & $BIN/desklaunch --hidden &"

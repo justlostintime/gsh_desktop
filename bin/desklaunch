@@ -1,0 +1,881 @@
+#!/usr/bin/env -S gsh -u --
+' desklaunch: the launcher of the gsh desktop. Type part of a program's name, Enter starts it. A line that is no
+' program runs as a command.
+'
+' Usage:  desklaunch [segment]            show the launcher (start it when it does not run yet)
+'         desklaunch --hidden [segment]   start it without showing it, as at login: the next desklaunch shows it at once
+'         desklaunch -q                   stop the running launcher
+'
+' Keys: type to search, Up and Down choose, Enter starts, Escape closes. A click starts too; a right click pins a
+' program to the top of the list or unpins it. With nothing typed the list shows the pinned programs, then the ones
+' used most, then all of them.
+'
+' It searches the applications MATE's menu shows: the .desktop files in ~/.local/share/applications and the
+' applications folders of $XDG_DATA_DIRS, with their name, generic name, keywords, command and comment. Programs are
+' started with gio launch; a command runs with sh -c, without a terminal. The programs started get the environment
+' desklaunch was started with, not its own colours.
+'
+' Only one launcher runs: a second desklaunch shows the running one and ends. The colours follow the colour mode of
+' the gsh desktop (deskmode, see desklist): dark unless set otherwise. How often each program was started and the
+' pinned ones are kept in the desktop's segment (desklaunchcounts, desklaunchpinned), saved in its image by deskd.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+ClassRef Shm
+ClassRef ShmMem
+Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "westwood.shmmem:2.4", "gb.signal"
+
+Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+
+Private Const Modes As String = "dark,light,system"
+Private Const IconSize As Integer = 32
+Private Const MostUsed As Integer = 8                   ' how many of the most used programs head the empty list
+
+Private $sSegment As String
+Private $sPidFile As String
+Private $bAttached As Boolean
+Private $sPid As String                                 ' deskpid when the notifications were registered
+Private $hWatch As LaunchWatch
+
+Private $hWin As Window
+Private $hSearch As TextBox
+Private $hGrid As GridView
+Private $hStatus As Label
+Private $hMenu As Menu
+Private $hLaunchItem As Menu
+Private $hPinItem As Menu
+Private $hUnpinItem As Menu
+Private $hAttach As Timer
+Private $hRemode As Timer
+Private $hFocus As Timer
+
+Private $cApps As New Collection                        ' desktop id -> Collection of the entry's fields
+Private $sDirStamp As String                            ' the applications folders' times: read again when it changes
+Private $aRows As New String[]                          ' the desktop id of each row, "" for the command row
+Private $sMenuId As String
+Private $bLeft As Boolean                               ' the last button pressed in the list was the left one
+Private $bMenu As Boolean                               ' the right click menu is open: losing the focus to it is not leaving
+Private $cCounts As New Collection                      ' without the segment: the counts of this run only
+Private $aPinned As New String[]
+
+Private $aIconDirs As String[]                          ' the icon theme's application folders, best first
+Private $cIcons As New Collection                       ' icon name -> Picture, Null when none was found
+
+Public Sub Main()
+
+  Dim bHidden, bQuit As Boolean
+  Dim i As Integer
+
+  $sSegment = User.Name & "desk"
+  If Env["DESKLAUNCH_MODE"] = "" Then Env["DESKLAUNCH_SYSTEM_THEME"] = Env["GTK_THEME"]   ' the first start
+  For i = 1 To Args.Count - 1
+    Select Case Args[i]
+      Case "--hidden"
+        bHidden = True
+      Case "-q"
+        bQuit = True
+      Case "-h", "--help"
+        Print "desklaunch [segment]            show the launcher"
+        Print "desklaunch --hidden [segment]   start it without showing it"
+        Print "desklaunch -q                   stop the running launcher"
+        Quit 0
+      Case Else
+        If Args[i] Begins "-" Then Fail("unknown option " & Args[i])
+        $sSegment = Args[i]
+    End Select
+  Next
+  If Env["DESKLAUNCH_SHOW"] Then bHidden = Env["DESKLAUNCH_SHOW"] = "0"   ' started again with other colours
+
+  $sPidFile = Env["XDG_RUNTIME_DIR"] &/ "desklaunch-" & $sSegment & ".pid"
+  If Not Env["XDG_RUNTIME_DIR"] Then $sPidFile = File.Dir(Temp$()) &/ "desklaunch-" & $sSegment & ".pid"
+  If bQuit Then
+    If Not SignalRunning("TERM") Then Fail("not running")
+    Quit 0
+  Endif
+  If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+  If SignalRunning(IIf(bHidden, "", "USR1")) Then Quit 0
+
+  Attach()
+  Themed(Mode(), Not bHidden)                           ' does not return when it starts again with other colours
+  File.Save($sPidFile, CStr(Application.Id) & "\n")
+
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGHUP].Catch
+  Signal[Signal.SIGUSR1].Catch                          ' another desklaunch: show the launcher
+
+  $hFocus = New Timer As "Focus"
+  $hFocus.Delay = 120
+  MakeWindow()
+  ReadApps()
+  Watch()
+  $hAttach = New Timer As "Attach"
+  $hAttach.Delay = 2000
+  $hAttach.Start()
+  $hRemode = New Timer As "Remode"
+  $hRemode.Delay = 50
+  If Not bHidden Then ShowLauncher()
+
+End
+
+'' A launcher runs already: send it the signal (none: only ask) and tell if it runs
+Private Sub SignalRunning(sSignal As String) As Boolean
+
+  Dim sPid As String
+
+  If Not Exist($sPidFile) Then Return False
+  sPid = Trim(File.Load($sPidFile))
+  If sPid = CStr(Application.Id) Then Return False      ' ourselves, started again with other colours
+  If Not Exist("/proc" &/ sPid) Then Return False
+  If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "desklaunch") = 0 Then Return False
+  If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
+  Return True
+
+End
+
+Private Sub Attach() As Boolean
+
+  If $bAttached Then Return True
+  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Return False
+  Shm.Begin($sSegment, 0, 0, "", True)
+  $bAttached = True
+  Return True
+
+End
+
+Private Sub Mode() As String
+
+  Dim sMode As String
+
+  If $bAttached And If Shm.Exist("deskmode") Then sMode = Shm["deskmode"]
+  If Not Split(Modes).Exist(sMode) Then sMode = "dark"
+  Return sMode
+
+End
+
+'' GTK reads GTK_THEME only when it starts: for other colours the program starts again in the same process, as
+'' desklist does. bShow: show the launcher once started again
+Private Sub Themed(sMode As String, bShow As Boolean)
+
+  Dim aArgs, aDirs As String[]
+  Dim sDir As String
+  Dim pArgv As Pointer
+  Dim i As Integer
+
+  If Env["DESKLAUNCH_MODE"] = sMode Then Return
+  Env["DESKLAUNCH_MODE"] = sMode
+  Env["DESKLAUNCH_SHOW"] = IIf(bShow, "1", "0")
+  Select Case sMode
+    Case "dark"
+      Env["GTK_THEME"] = "Adwaita:dark"
+    Case "light"
+      Env["GTK_THEME"] = "Adwaita"
+    Case Else
+      Env["GTK_THEME"] = Env["DESKLAUNCH_SYSTEM_THEME"]
+  End Select
+  If $bAttached Then Shm.End(False)
+
+  ' exec keeps the pid: remove the Gambas temporary folders Quit would have removed, else gb.jit fails
+  aDirs = [Application.TempDir]
+  If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))
+  For Each sDir In aDirs
+    If sDir Ends "/" & CStr(Application.Id) Then Try Exec ["rm", "-rf", sDir] Wait
+  Next
+
+  aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
+  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
+  For i = 0 To aArgs.Max
+    Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
+  Next
+  Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
+  execv("/proc/self/exe", pArgv)
+  Fail("cannot start again with the " & sMode & " colours")
+
+End
+
+Private Sub MakeWindow()
+
+  $hWin = New Window As "Win"
+  $hWin.Title = "Launcher - gsh desktop"
+  $hWin.Border = False
+  $hWin.SkipTaskbar = True
+  $hWin.Stacking = Window.Above
+  $hWin.Arrangement = Arrange.Vertical
+  $hWin.Spacing = True
+  $hWin.Margin = True
+  $hWin.Resize(560, 440)
+
+  $hSearch = New TextBox($hWin) As "Search"
+  $hSearch.Font = Font["+2"]
+  $hSearch.Height = $hSearch.Font.Height + 16             ' without a height GTK gives it a few pixels
+  $hSearch.Placeholder = "Type to search, Enter to start"
+
+  $hGrid = New GridView($hWin) As "Grid"
+  $hGrid.Expand = True
+  $hGrid.Columns.Count = 2
+  $hGrid.Header = GridView.None
+  $hGrid.Grid = False
+  $hGrid.Mode = Select.Single
+  $hGrid.Columns[0].Width = IconSize + 12
+  $hGrid.Columns[1].Expand = True
+  $hGrid.Rows.Height = IconSize + 12
+
+  $hStatus = New Label($hWin)
+  $hStatus.AutoResize = True
+  $hStatus.Foreground = Color.LightForeground
+
+  $hMenu = New Menu($hWin, True)                        ' the right click menu of a program
+  $hLaunchItem = New Menu($hMenu) As "MenuLaunch"
+  $hLaunchItem.Text = "Start"
+  $hPinItem = New Menu($hMenu) As "MenuPin"
+  $hPinItem.Text = "Pin to the top"
+  $hUnpinItem = New Menu($hMenu) As "MenuUnpin"
+  $hUnpinItem.Text = "Unpin"
+
+End
+
+'' Show the launcher, empty, on the screen of the active window
+Private Sub ShowLauncher()
+
+  Dim hScreen, hOn As Screen
+  Dim hActive As DesktopWindow
+  Dim iX, iY As Integer
+
+  ReadApps()                                            ' only when an applications folder changed
+  $hSearch.Text = ""
+  Fill()
+  Try hActive = New DesktopWindow(Desktop.ActiveWindow)
+  If hActive Then
+    iX = hActive.X + hActive.Width / 2
+    iY = hActive.Y + hActive.Height / 2
+    For Each hScreen In Screens
+      If iX >= hScreen.X And iX < hScreen.X + hScreen.Width And iY >= hScreen.Y And iY < hScreen.Y + hScreen.Height Then hOn = hScreen
+    Next
+  Endif
+  If Not hOn Then hOn = Screens[0]
+  $hWin.Move(hOn.X + (hOn.Width - $hWin.Width) / 2, hOn.Y + (hOn.Height - $hWin.Height) / 3)
+  $hWin.Show()
+  $hWin.Activate()
+  Try X11.Flush()
+  $hSearch.SetFocus()
+  $hFocus.Start()                                       ' again once the window is on the screen
+
+End
+
+'' Shown from the background (the shortcut), the window manager may not give it the focus by itself: ask it through
+'' X11 as deskwin activate does, then put the cursor in the search box
+Public Sub Focus_Timer()
+
+  Dim hDesk As DesktopWindow
+
+  $hFocus.Stop()
+  If Not $hWin.Visible Then Return
+  Try hDesk = New DesktopWindow($hWin.Handle)
+  If hDesk Then Try hDesk.Activate()
+  Try X11.Flush()
+  $hSearch.SetFocus()
+
+End
+
+Private Sub HideLauncher()
+
+  $hWin.Hide()
+  $hSearch.Text = ""
+
+End
+
+Public Sub Win_Deactivate()
+
+  If $bMenu Then Return
+  HideLauncher()
+
+End
+
+Public Sub Win_Close()
+
+  HideLauncher()
+  Stop Event                                            ' Alt+F4 hides it, it stays ready for the next time
+
+End
+
+Public Sub Search_Change()
+
+  Fill()
+
+End
+
+Public Sub Search_KeyPress()
+
+  Select Case Key.Code
+    Case Key.Up
+      If $hGrid.Row > 0 Then $hGrid.Row -= 1
+      Stop Event
+    Case Key.Down
+      If $hGrid.Row < $hGrid.Rows.Count - 1 Then $hGrid.Row += 1
+      Stop Event
+    Case Key.PageUp
+      $hGrid.Row = Max(0, $hGrid.Row - 8)
+      Stop Event
+    Case Key.PageDown
+      $hGrid.Row = Min($hGrid.Rows.Count - 1, $hGrid.Row + 8)
+      Stop Event
+    Case Key.Return, Key.Enter
+      If $hGrid.Row >= 0 Then Start($hGrid.Row)
+      Stop Event
+    Case Key.Escape
+      HideLauncher()
+      Stop Event
+  End Select
+
+End
+
+Public Sub Grid_MouseDown()
+
+  $bLeft = Mouse.Left
+
+End
+
+Public Sub Grid_Click()
+
+  If $bLeft And If $hGrid.Row >= 0 Then Start($hGrid.Row)
+
+End
+
+Public Sub Grid_Menu()
+
+  Dim iRow As Integer = $hGrid.RowAt(Mouse.ScreenY - $hGrid.ScreenY)
+
+  Stop Event
+  If iRow < 0 Or If iRow >= $aRows.Count Then Return
+  $sMenuId = $aRows[iRow]
+  If Not $sMenuId Then Return                           ' the command row: nothing to pin
+  $hGrid.Row = iRow
+  $hPinItem.Visible = Not Pinned().Exist($sMenuId)
+  $hUnpinItem.Visible = Not $hPinItem.Visible
+  $bMenu = True
+  $hMenu.Popup()
+  $bMenu = False
+  $hSearch.SetFocus()
+
+End
+
+Public Sub MenuLaunch_Click()
+
+  Dim i As Integer = $aRows.Find($sMenuId)
+
+  If i >= 0 Then Start(i)
+
+End
+
+Public Sub MenuPin_Click()
+
+  Dim aPinned As String[] = Pinned()
+
+  If Not aPinned.Exist($sMenuId) Then aPinned.Add($sMenuId)
+  SavePinned(aPinned)
+  Fill()
+
+End
+
+Public Sub MenuUnpin_Click()
+
+  Dim aPinned As String[] = Pinned()
+
+  If aPinned.Exist($sMenuId) Then aPinned.Remove(aPinned.Find($sMenuId))
+  SavePinned(aPinned)
+  Fill()
+
+End
+
+'' Start the program of the row, or run the typed command
+Private Sub Start(iRow As Integer)
+
+  Dim sId As String
+  Dim aCmd As String[]
+  Dim cCounts As Collection
+
+  If iRow < 0 Or If iRow >= $aRows.Count Then Return
+  sId = $aRows[iRow]
+  aCmd = CleanEnv()
+  If sId Then
+    aCmd.Insert(["gio", "launch", $cApps[sId]["path"]])
+    cCounts = Counts()
+    cCounts[sId] = Used(cCounts, sId) + 1
+    SaveCounts(cCounts)
+  Else
+    If Not Trim($hSearch.Text) Then Return
+    aCmd.Insert(["setsid", "sh", "-c", $hSearch.Text])
+  Endif
+  HideLauncher()
+  Try Exec aCmd As "Started"
+  If Error Then Error "desklaunch: cannot start "; aCmd.Join(" "); ": "; Error.Text
+
+End
+
+'' env with the environment desklaunch was started with: not its colours, not its own variables
+Private Sub CleanEnv() As String[]
+
+  Dim aCmd As String[] = ["env", "-u", "DESKLAUNCH_MODE", "-u", "DESKLAUNCH_SHOW", "-u", "DESKLAUNCH_SYSTEM_THEME", "-u", "GTK_THEME"]
+
+  If Env["DESKLAUNCH_SYSTEM_THEME"] Then aCmd.Add("GTK_THEME=" & Env["DESKLAUNCH_SYSTEM_THEME"])
+  Return aCmd
+
+End
+
+Public Sub Started_Kill()
+
+  If Last.Value Then Error "desklaunch: exit code "; Last.Value; " from a start"
+
+End
+
+'' Fill the list for the search text
+Private Sub Fill()
+
+  Dim sText As String = LCase(Trim($hSearch.Text))
+  Dim aWords As String[]
+  Dim aFound As New String[]
+  Dim aScores As New Integer[]
+  Dim aOrder As String[]
+  Dim cCounts As Collection = Counts()
+  Dim aPinned As String[] = Pinned()
+  Dim cApp As Collection
+  Dim sId As String
+  Dim iScore, i, j As Integer
+  Dim aMost As New String[]
+
+  $aRows.Clear()
+  If sText Then
+    aWords = Split(sText, " ", "", True)
+    For Each cApp In $cApps
+      sId = $cApps.Key                                  ' now: reading $cApps[...] below changes $cApps.Key
+      iScore = Score(cApp, aWords)
+      If iScore = 0 Then Continue
+      iScore += Min(30, Used(cCounts, sId) * 3) + IIf(aPinned.Exist(sId), 10, 0)
+      ' keep aFound sorted by score, then name
+      For i = 0 To aFound.Max
+        If iScore > aScores[i] Or If iScore = aScores[i] And cApp["sort"] < $cApps[aFound[i]]["sort"] Then Break
+      Next
+      aFound.Add(sId, i)
+      aScores.Add(iScore, i)
+    Next
+    $aRows = aFound
+    $aRows.Add("")                                      ' the typed text as a command, last
+  Else
+    For Each sId In aPinned
+      If $cApps.Exist(sId) Then $aRows.Add(sId)
+    Next
+    For Each i In cCounts                               ' the most used, most first
+      sId = cCounts.Key
+      If Not $cApps.Exist(sId) Or If $aRows.Exist(sId) Then Continue
+      For j = 0 To aMost.Max
+        If i > Used(cCounts, aMost[j]) Then Break
+      Next
+      aMost.Add(sId, j)
+    Next
+    If aMost.Count > MostUsed Then aMost.Remove(MostUsed, -1)
+    $aRows.Insert(aMost)
+    aOrder = SortedIds()
+    For Each sId In aOrder
+      If Not $aRows.Exist(sId) Then $aRows.Add(sId)
+    Next
+  Endif
+
+  $hGrid.Rows.Count = $aRows.Count
+  For i = 0 To $aRows.Max
+    sId = $aRows[i]
+    If sId Then
+      cApp = $cApps[sId]
+      $hGrid[i, 0].Picture = Icon(cApp["icon"])
+      $hGrid[i, 1].RichText = "<b>" & Html(cApp["name"]) & "</b>" & IIf(aPinned.Exist(sId), "  <small>pinned</small>", "") & "<br><small>" & Html(If(cApp["comment"], cApp["comment"], cApp["generic"])) & "</small>"
+    Else
+      $hGrid[i, 0].Picture = Null
+      $hGrid[i, 1].RichText = "<b>Run</b>  <tt>" & Html($hSearch.Text) & "</tt><br><small>as a command, without a terminal</small>"
+    Endif
+  Next
+  If $aRows.Count Then $hGrid.Row = 0
+  $hStatus.Text = IIf(sText, CStr($aRows.Count - 1) & " found", CStr($cApps.Count) & " programs") & ", " & Mode() & " colours"
+
+End
+
+'' How well an entry matches: every word must match somewhere, a match in the name counts most
+Private Sub Score(cApp As Collection, aWords As String[]) As Integer
+
+  Dim sWord, sName As String
+  Dim iScore, iWord As Integer
+
+  sName = cApp["lname"]
+  For Each sWord In aWords
+    If sName Begins sWord Then
+      iWord = 100
+    Else If InStr(" " & sName, " " & sWord) Then
+      iWord = 80
+    Else If InStr(sName, sWord) Then
+      iWord = 60
+    Else If InStr(cApp["lkeys"], sWord) Then
+      iWord = 40
+    Else If InStr(cApp["lcomment"], sWord) Then
+      iWord = 20
+    Else
+      Return 0
+    Endif
+    iScore += iWord
+  Next
+  Return iScore
+
+End
+
+Private Sub SortedIds() As String[]
+
+  Dim aNames As New String[]
+  Dim aIds As New String[]
+  Dim cApp As Collection
+
+  For Each cApp In $cApps
+    aNames.Add(cApp["sort"] & "\x00" & $cApps.Key)
+  Next
+  aNames.Sort()
+  For Each sName As String In aNames
+    aIds.Add(Mid(sName, InStr(sName, "\x00") + 1))
+  Next
+  Return aIds
+
+End
+
+'' The applications: ~/.local/share/applications first, then $XDG_DATA_DIRS in order; the first entry of an id wins,
+'' a hidden one hides the ones after it too. Read again only when a folder changed
+Private Sub ReadApps()
+
+  Dim aDirs As New String[]
+  Dim sDir, sStamp As String
+  Dim cSeen As New Collection
+
+  aDirs.Add(If(Env["XDG_DATA_HOME"], Env["XDG_DATA_HOME"], User.Home &/ ".local/share") &/ "applications")
+  For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
+    aDirs.Add(sDir &/ "applications")
+  Next
+  For Each sDir In aDirs
+    If IsDir(sDir) Then sStamp &= sDir & CStr(Stat(sDir).LastModified) & ";"
+  Next
+  If sStamp = $sDirStamp Then Return
+  $sDirStamp = sStamp
+
+  $cApps.Clear()
+  For Each sDir In aDirs
+    If IsDir(sDir) Then ReadAppDir(sDir, "", cSeen)
+  Next
+
+End
+
+Private Sub ReadAppDir(sDir As String, sPrefix As String, cSeen As Collection)
+
+  Dim sFile, sId As String
+  Dim cApp As Collection
+
+  For Each sFile In Dir(sDir)
+    If IsDir(sDir &/ sFile) Then
+      ReadAppDir(sDir &/ sFile, sPrefix & sFile & "-", cSeen)
+      Continue
+    Endif
+    If Not (sFile Ends ".desktop") Then Continue
+    sId = sPrefix & sFile
+    If cSeen.Exist(sId) Then Continue
+    cSeen[sId] = True
+    Try cApp = ReadEntry(sDir &/ sFile)
+    If Error Then Continue
+    If cApp Then $cApps[sId] = cApp
+  Next
+
+End
+
+'' The [Desktop Entry] of a .desktop file, Null when it is not a program to show here
+Private Sub ReadEntry(sPath As String) As Collection
+
+  Dim cKeys As New Collection
+  Dim sLine, sKey, sValue, sDesktop, sTry As String
+  Dim bEntry As Boolean
+  Dim iPos As Integer
+  Dim cApp As Collection
+  Dim aLangs As String[] = Langs()
+  Dim aShow As String[]
+
+  For Each sLine In Split(File.Load(sPath), "\n")
+    If sLine Begins "[" Then
+      If bEntry Then Break
+      bEntry = Trim(sLine) = "[Desktop Entry]"
+      Continue
+    Endif
+    If Not bEntry Or If sLine Begins "#" Then Continue
+    iPos = InStr(sLine, "=")
+    If iPos = 0 Then Continue
+    cKeys[Trim(Left(sLine, iPos - 1))] = Trim(Mid(sLine, iPos + 1))
+  Next
+
+  If cKeys["Type"] <> "Application" Then Return
+  If cKeys["NoDisplay"] = "true" Or If cKeys["Hidden"] = "true" Then Return
+  If Not cKeys["Exec"] Then Return
+  If InStr(";" & cKeys["Categories"], ";Screensaver;") Then Return   ' not in MATE's menu either
+  aShow = Split(Env["XDG_CURRENT_DESKTOP"], ":", "", True)
+  If cKeys["OnlyShowIn"] Then
+    For Each sDesktop In Split(cKeys["OnlyShowIn"], ";", "", True)
+      If aShow.Exist(sDesktop) Then Break
+    Next
+    If Not aShow.Exist(sDesktop) Then Return
+  Endif
+  For Each sDesktop In Split(cKeys["NotShowIn"], ";", "", True)
+    If aShow.Exist(sDesktop) Then Return
+  Next
+  sTry = cKeys["TryExec"]
+  If sTry Then
+    If sTry Begins "/" Then
+      If Not Exist(sTry) Then Return
+    Else If Not System.Find(sTry) Then
+      Return
+    Endif
+  Endif
+
+  cApp = New Collection
+  cApp["path"] = sPath
+  cApp["name"] = Localized(cKeys, "Name", aLangs)
+  If Not cApp["name"] Then Return
+  cApp["generic"] = Localized(cKeys, "GenericName", aLangs)
+  cApp["comment"] = Localized(cKeys, "Comment", aLangs)
+  cApp["icon"] = cKeys["Icon"]
+  cApp["sort"] = LCase(cApp["name"])
+  cApp["lname"] = cApp["sort"]
+  sValue = Split(cKeys["Exec"], " ")[0]
+  cApp["lkeys"] = LCase(cApp["generic"] & " " & Replace(Localized(cKeys, "Keywords", aLangs), ";", " ") & " " & File.Name(Replace(sValue, "\"", "")))
+  cApp["lcomment"] = LCase(cApp["comment"])
+  Return cApp
+
+End
+
+'' Name[de_DE], then Name[de], then Name
+Private Sub Localized(cKeys As Collection, sKey As String, aLangs As String[]) As String
+
+  Dim sLang As String
+
+  For Each sLang In aLangs
+    If cKeys.Exist(sKey & "[" & sLang & "]") Then Return cKeys[sKey & "[" & sLang & "]"]
+  Next
+  Return cKeys[sKey]
+
+End
+
+Private Sub Langs() As String[]
+
+  Dim sLang As String = Env["LC_ALL"]
+
+  If Not sLang Then sLang = Env["LC_MESSAGES"]
+  If Not sLang Then sLang = Env["LANG"]
+  sLang = Split(Split(sLang, ".")[0], "@")[0]           ' en_US.UTF-8 -> en_US
+  If Not sLang Or If sLang = "C" Or If sLang = "POSIX" Then Return New String[]
+  If InStr(sLang, "_") Then Return [sLang, Split(sLang, "_")[0]]
+  Return [sLang]
+
+End
+
+'' The icon of an entry, through the user's icon theme and the themes it inherits, then hicolor and pixmaps
+Private Sub Icon(sIcon As String) As Picture
+
+  Dim sPath, sDir, sExt As String
+  Dim hImage As Image
+
+  If Not sIcon Then Return Null
+  If $cIcons.Exist(sIcon) Then Return $cIcons[sIcon]
+  If sIcon Begins "/" Then
+    sPath = sIcon
+  Else
+    If sIcon Ends ".png" Or If sIcon Ends ".svg" Or If sIcon Ends ".xpm" Then sIcon = Left(sIcon, -4)
+    If Not $aIconDirs Then IconDirs()
+    For Each sDir In $aIconDirs
+      For Each sExt In ["svg", "png", "xpm"]
+        If Exist(sDir &/ sIcon & "." & sExt) Then
+          sPath = sDir &/ sIcon & "." & sExt
+          Break
+        Endif
+      Next
+      If sPath Then Break
+    Next
+  Endif
+  If sPath Then
+    Try hImage = Image.Load(sPath)
+    If hImage And If hImage.Width <> IconSize Or hImage.Height <> IconSize Then hImage = hImage.Stretch(IconSize, IconSize)
+  Endif
+  If hImage Then
+    $cIcons[sIcon] = hImage.Picture
+  Else
+    $cIcons[sIcon] = Null
+  Endif
+  Return $cIcons[sIcon]
+
+End
+
+'' The folders application icons are in, best size first: the theme of MATE, the themes it inherits, hicolor
+Private Sub IconDirs()
+
+  Dim aBases As New String[]
+  Dim aThemes As New String[]
+  Dim sTheme, sBase, sSub, sLine, sDir As String
+  Dim i As Integer
+
+  aBases.Add(User.Home &/ ".local/share/icons")
+  aBases.Add(User.Home &/ ".icons")
+  For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
+    aBases.Add(sDir &/ "icons")
+  Next
+
+  Try sTheme = Trim(Replace(GSetting("org.mate.interface", "icon-theme"), "'", ""))
+  If sTheme Then aThemes.Add(sTheme)
+  While i < aThemes.Count                               ' the Inherits= of each theme, in order
+    For Each sBase In aBases
+      If Exist(sBase &/ aThemes[i] &/ "index.theme") Then
+        For Each sLine In Split(File.Load(sBase &/ aThemes[i] &/ "index.theme"), "\n")
+          If sLine Begins "Inherits=" Then
+            For Each sTheme In Split(Mid(sLine, 10), ",", "", True)
+              If Not aThemes.Exist(Trim(sTheme)) Then aThemes.Add(Trim(sTheme))
+            Next
+          Endif
+        Next
+        Break
+      Endif
+    Next
+    Inc i
+  Wend
+  If Not aThemes.Exist("hicolor") Then aThemes.Add("hicolor")
+
+  $aIconDirs = New String[]
+  For Each sTheme In aThemes
+    For Each sSub In ["32x32/apps", "scalable/apps", "48x48/apps", "apps/32", "apps/48", "apps/scalable", "64x64/apps", "apps/64", "128x128/apps", "256x256/apps", "24x24/apps", "apps/24", "22x22/apps", "apps/22", "16x16/apps", "apps/16"]
+      For Each sBase In aBases
+        If IsDir(sBase &/ sTheme &/ sSub) Then $aIconDirs.Add(sBase &/ sTheme &/ sSub)
+      Next
+    Next
+  Next
+  For Each sBase In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/share"), ":", "", True)
+    If IsDir(sBase &/ "pixmaps") Then $aIconDirs.Add(sBase &/ "pixmaps")
+  Next
+
+End
+
+Private Sub GSetting(sSchema As String, sKey As String) As String
+
+  Dim sValue As String
+
+  Exec ["gsettings", "get", sSchema, sKey] To sValue
+  Return Trim(sValue)
+
+End
+
+'' How often each program was started, from the desktop's segment when deskd runs
+Private Sub Counts() As Collection
+
+  If $bAttached And If Shm.Exist("desklaunchcounts") Then Return Shm["desklaunchcounts"]
+  Return $cCounts
+
+End
+
+'' How often a program was started, 0 when never: CInt(Null) is an error
+Private Sub Used(cCounts As Collection, sId As String) As Integer
+
+  If cCounts.Exist(sId) Then Return cCounts[sId]
+
+End
+
+Private Sub SaveCounts(cCounts As Collection)
+
+  $cCounts = cCounts
+  If $bAttached Then Shm["desklaunchcounts"] = cCounts
+
+End
+
+Private Sub Pinned() As String[]
+
+  If $bAttached And If Shm.Exist("desklaunchpinned") Then Return Shm["desklaunchpinned"]
+  Return $aPinned.Copy()
+
+End
+
+Private Sub SavePinned(aPinned As String[])
+
+  $aPinned = aPinned
+  If $bAttached Then Shm["desklaunchpinned"] = aPinned
+
+End
+
+'' Be told when the colour mode changes. Again after deskd started again
+Private Sub Watch()
+
+  If Not $bAttached Or If Not Shm.Exist("deskpid") Then Return
+  If $sPid = CStr(Shm["deskpid"]) Then Return
+  $sPid = CStr(Shm["deskpid"])
+  If Not $hWatch Then $hWatch = New LaunchWatch
+  Try Shm.Notify("deskmode", $hWatch, "Changed")
+
+End
+
+Public Sub Changed()
+
+  If Not $hRemode.Enabled Then $hRemode.Start()
+
+End
+
+Public Sub Remode_Timer()
+
+  $hRemode.Stop()
+  If Mode() <> Env["DESKLAUNCH_MODE"] Then Themed(Mode(), $hWin.Visible)
+
+End
+
+'' deskd started, stopped or started again
+Public Sub Attach_Timer()
+
+  If Not Attach() Then Return
+  If Mode() <> Env["DESKLAUNCH_MODE"] Then Themed(Mode(), $hWin.Visible)
+  If Shm.Exist("deskpid") Then Watch()
+
+End
+
+Public Sub Application_Signal(iSignal As Integer)
+
+  If iSignal = Signal.SIGUSR1 Then
+    ShowLauncher()
+    Return
+  Endif
+  Finish()
+  Quit 0
+
+End
+
+Private Sub Finish()
+
+  If $hAttach Then $hAttach.Stop()
+  If $sPidFile And If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
+  If $bAttached Then
+    $bAttached = False
+    Try Shm.End(False)
+  Endif
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "desklaunch: "; sText
+  Quit 1
+
+End
+
+'' The notifications of the desktop's segment call a method of an object: this one passes them on
+Class LaunchWatch
+
+  Public Sub Changed(Name As String, Value As Variant, TimedOut As Boolean)
+
+    MMain.Changed()
+
+  End
+
+End Class

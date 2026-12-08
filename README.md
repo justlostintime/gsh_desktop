@@ -31,6 +31,13 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   the MATE theme is), `light`, or `system` (the desktop theme as it is). desklist runs with
   `GTK_THEME=Adwaita:dark` or `Adwaita`, so its menus and scroll bars follow too; when the mode changes it starts
   again in the same process with the new colours (GTK reads `GTK_THEME` only when it starts).
+- `bin/desklaunch` - the launcher: type part of a program's name, Enter starts it; a line that is no program runs
+  as a command. Up/Down choose, Escape closes, a right click pins a program to the top. With nothing typed it shows
+  the pinned programs, then the most used, then all. It searches the applications MATE's menu shows, with icons from
+  your icon theme, and starts them with `gio launch`, in the environment it was started with, not its colours.
+  It stays in the background: `desklaunch --hidden` starts it at login, `desklaunch` shows it (the shortcut),
+  `desklaunch -q` stops it. Use counts and pinned programs are kept in the desktop segment.
+- `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
 - `share/gsh-desklist.desktop` - starts the window list at login, 4 s after login. Starting `desklist` while one
   runs brings the running one to the front.
 - `share/gsh-deskd.desktop` - the autostart entry: deskd starts at login, 2 s after the session, once the window
