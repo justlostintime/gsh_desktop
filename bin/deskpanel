@@ -60,6 +60,7 @@ Private $hRefresh As Timer
 Private $hAttach As Timer
 Private $hTick As Timer
 Private $sDrawn As String                               ' what the buttons show now: redraw only when it changes
+Private $bFilling As Boolean                            ' setting a toggle button's Value raises Click: not a user's click
 
 Private $aIconDirs As String[]
 Private $cIcons As New Collection
@@ -333,6 +334,7 @@ Private Sub Fill()
   Next
   If sKey = $sDrawn Then Return
   $sDrawn = sKey
+  $bFilling = True
 
   $hPinned.Children.Clear()
   For Each sId In aPinned
@@ -364,6 +366,11 @@ Private Sub Fill()
     hButton.Tooltip = "Workspace " & CStr(i + 1)
     hButton.Resize($iHeight - 4, $iHeight - 4)
   Next
+  $bFilling = False
+
+Catch
+  $bFilling = False
+  Error "deskpanel: drawing the buttons failed: "; Error.Text
 
 End
 
@@ -493,6 +500,7 @@ Public Sub WinButton_Click()
   Dim sId As String = Last.Tag
   Dim hDesk As DesktopWindow
 
+  If $bFilling Then Return
   Try hDesk = New DesktopWindow(Val("&H" & Mid$(sId, 3)))
   If Not hDesk Then Return
   Try hDesk.Refresh()
@@ -561,6 +569,7 @@ End
 
 Public Sub SpaceButton_Click()
 
+  If $bFilling Then Return
   Try Desktop.Current = Last.Tag
   X11.Flush()
   Changed()

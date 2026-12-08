@@ -494,7 +494,7 @@ Private Sub ReadDesktop(bEvents As Boolean)
   $iWorkspaces = iWorkspaces
 
 Catch                                                   ' an X11 error: the next event scans again. Not caught, Gambas
-  Note("reading the desktop failed: " & Error.Text & " " & Error.Where)   ' shows an error box and deskd stops working
+  Note("reading the desktop failed: " & Error.Text & " " & Error.Where & IIf(Error.Backtrace, ", called from " & Error.Backtrace.Join(" < "), ""))   ' shows an error box and deskd stops working
 
 End
 
