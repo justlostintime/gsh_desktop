@@ -1,0 +1,483 @@
+#!/usr/bin/env -S gsh -u --
+' desklist: the window list of the gsh desktop. It shows the windows deskd publishes, by workspace, the active one
+' highlighted; a click brings a window to the front, a right click offers minimize, maximize, move to another
+' workspace and close.
+'
+' Usage:  desklist [segment]                  open the window list
+'         desklist -m dark|light|system [segment]   set the desktop's colour mode and end
+'
+' Dark by default, whatever the MATE theme is. The mode is the variable deskmode in the desktop's segment, saved in
+' its image when deskd ends, so it lasts:
+'   dark     always dark
+'   light    always light
+'   system   the desktop theme as it is (desktheme says if that is dark or light)
+' The colours come from GTK: desklist runs with GTK_THEME=Adwaita:dark (or Adwaita), so its menus and scroll bars
+' are dark too. When the mode changes, desklist starts again with the new colours.
+'
+' Needs deskd running (it waits for it when it is not), X11, gb.gtk3, gb.desktop and gb.desktop.x11.
+
+ClassRef Shm
+ClassRef ShmMem
+Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "westwood.shmmem:2.4", "gb.signal"
+
+Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+
+Private Const Modes As String = "dark,light,system"
+
+Private $sSegment As String
+Private $hWin As Window
+Private $hGrid As GridView
+Private $hStatus As Label
+Private $hMenu As Menu
+Private $hSpaceMenu As Menu
+Private $hModeMenu As Menu
+Private $hWatch As DeskWatch
+Private $hRefresh As Timer                              ' coalesces the notifications: deskd writes several variables
+Private $hAttach As Timer                               ' finds deskd when it starts or starts again
+Private $sPid As String                                 ' deskpid when we registered the notifications
+Private $aRowIds As New String[]                        ' the window id of each row, "" for a workspace heading
+Private $sMenuId As String                              ' the window the right click menu is for
+Private $bAttached As Boolean
+
+Public Sub Main()
+
+  Dim sMode As String
+  Dim i As Integer
+
+  $sSegment = User.Name & "desk"
+  If Env["DESKLIST_MODE"] = "" Then Env["DESKLIST_SYSTEM_THEME"] = Env["GTK_THEME"]   ' the first start: the user's own
+  For i = 1 To Args.Count - 1
+    If Args[i] = "-m" Then
+      If i = Args.Count - 1 Then Fail("-m needs dark, light or system")
+      Inc i
+      sMode = LCase(Args[i])
+      If Not Split(Modes).Exist(sMode) Then Fail("the mode is dark, light or system, not " & Args[i])
+    Else If Args[i] = "-h" Or Args[i] = "--help" Then
+      Print "desklist [segment]                       the window list"
+      Print "desklist -m dark|light|system [segment]  set the colour mode of the gsh desktop"
+      Quit 0
+    Else If Args[i] Begins "-" Then
+      Fail("unknown option " & Args[i])
+    Else
+      $sSegment = Args[i]
+    Endif
+  Next
+
+  If sMode Then
+    If Not Attach() Then Fail("deskd is not running, no segment " & $sSegment)
+    Shm["deskmode"] = sMode
+    Print "desklist: mode "; sMode
+    Shm.End(False)
+    Quit 0
+  Endif
+
+  If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+  Attach()
+  Themed(Mode())                                        ' does not return when it starts again with other colours
+
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGHUP].Catch
+  MakeWindow()
+  $hRefresh = New Timer As "Refresh"
+  $hRefresh.Delay = 30
+  $hAttach = New Timer As "Attach"
+  $hAttach.Delay = 1000
+  $hAttach.Start()
+  Watch()
+  Fill()
+
+End
+
+'' Join the desktop's segment when deskd made it. Attach only: a missing segment would crash the JIT, so look first
+Private Sub Attach() As Boolean
+
+  If $bAttached Then Return True
+  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Return False
+  Shm.Begin($sSegment, 0, 0, "", True)
+  $bAttached = True
+  Return True
+
+End
+
+'' The colour mode: deskmode, dark when it is not set
+Private Sub Mode() As String
+
+  Dim sMode As String
+
+  If $bAttached And If Shm.Exist("deskmode") Then sMode = Shm["deskmode"]
+  If Not Split(Modes).Exist(sMode) Then sMode = "dark"
+  Return sMode
+
+End
+
+'' GTK reads GTK_THEME when it starts, before Main: to change it the program starts again, with the same command
+'' line in the same process (exec), with GTK_THEME set for the mode. DESKLIST_MODE says which mode it was started for
+Private Sub Themed(sMode As String)
+
+  Dim aArgs, aDirs As String[]
+  Dim sDir As String
+  Dim pArgv As Pointer
+  Dim i As Integer
+
+  If Env["DESKLIST_MODE"] = sMode Then Return
+  Env["DESKLIST_MODE"] = sMode
+  Select Case sMode
+    Case "dark"
+      Env["GTK_THEME"] = "Adwaita:dark"
+    Case "light"
+      Env["GTK_THEME"] = "Adwaita"
+    Case Else
+      Env["GTK_THEME"] = Env["DESKLIST_SYSTEM_THEME"]    ' the user's own, "" when none was set
+  End Select
+  If $bAttached Then Shm.End(False)
+
+  ' Quit removes the Gambas temporary folders of this pid, exec does not and the pid stays the same: the new start
+  ' would find the old files, gb.jit fails with File already exists. As gsh does before its own restart
+  aDirs = [Application.TempDir]
+  If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))   ' gb.jit's
+  For Each sDir In aDirs
+    If sDir Ends "/" & CStr(Application.Id) Then Try Exec ["rm", "-rf", sDir] Wait
+  Next
+
+  aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
+  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
+  For i = 0 To aArgs.Max
+    Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
+  Next
+  Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
+  execv("/proc/self/exe", pArgv)
+  Fail("cannot start again with the " & sMode & " colours")
+
+End
+
+Private Sub MakeWindow()
+
+  Dim hItem As Menu
+  Dim sMode As String
+
+  $hWin = New Window As "Win"
+  $hWin.Title = "Windows - gsh desktop"
+  $hWin.Arrangement = Arrange.Vertical
+  $hWin.Spacing = True
+  $hWin.Margin = True
+  $hWin.Resize(380, 460)
+
+  $hGrid = New GridView($hWin) As "Grid"
+  $hGrid.Expand = True
+  $hGrid.Columns.Count = 1
+  $hGrid.Header = GridView.None
+  $hGrid.Grid = False
+  $hGrid.Mode = Select.Single
+  $hGrid.Columns[0].Expand = True
+
+  $hStatus = New Label($hWin)
+  $hStatus.AutoResize = True
+  $hStatus.Foreground = Color.LightForeground
+
+  $hMenu = New Menu($hWin, True)                        ' the right click menu of a window
+  hItem = New Menu($hMenu) As "MenuActivate"
+  hItem.Text = "Bring to front"
+  hItem = New Menu($hMenu) As "MenuMinimize"
+  hItem.Text = "Minimize"
+  hItem = New Menu($hMenu) As "MenuMaximize"
+  hItem.Text = "Maximize"
+  $hSpaceMenu = New Menu($hMenu)
+  $hSpaceMenu.Text = "Move to workspace"
+  hItem = New Menu($hMenu)                              ' a separator
+  hItem = New Menu($hMenu) As "MenuClose"
+  hItem.Text = "Close"
+  hItem = New Menu($hMenu)
+  $hModeMenu = New Menu($hMenu)
+  $hModeMenu.Text = "Colours"
+  For Each sMode In Split(Modes)
+    With New Menu($hModeMenu) As "MenuMode"
+      .Text = UCase(Left(sMode)) & Mid(sMode, 2)
+      .Tag = sMode
+      .Toggle = True
+    End With
+  Next
+
+  $hWin.Show()
+
+End
+
+'' Ask deskd's segment to tell us when the windows change. Again after deskd started again: its variables are new
+Private Sub Watch()
+
+  If Not $bAttached Or If Not Shm.Exist("deskpid") Then Return
+  If $sPid = CStr(Shm["deskpid"]) Then Return
+  $sPid = CStr(Shm["deskpid"])
+  If Not $hWatch Then $hWatch = New DeskWatch
+  Try Shm.Notify("deskwindows", $hWatch, "Changed")
+  Try Shm.Notify("deskactive", $hWatch, "Changed")
+  Try Shm.Notify("deskmode", $hWatch, "Changed")
+
+End
+
+'' Called by DeskWatch for each change: one refresh after a burst
+Public Sub Changed()
+
+  If Not $hRefresh.Enabled Then $hRefresh.Start()
+
+End
+
+Public Sub Refresh_Timer()
+
+  $hRefresh.Stop()
+  If Mode() <> Env["DESKLIST_MODE"] Then Themed(Mode())
+  Fill()
+
+End
+
+'' Once a second: deskd started, stopped or started again
+Public Sub Attach_Timer()
+
+  If Not Attach() Then
+    Status("deskd is not running, waiting for it")
+    Return
+  Endif
+  If Mode() <> Env["DESKLIST_MODE"] Then Themed(Mode())   ' deskmode set by desklist -m, or before deskd ran
+  If Shm.Exist("deskpid") Then
+    If $sPid <> CStr(Shm["deskpid"]) Then
+      Watch()
+      Fill()
+    Endif
+  Else If $sPid Then
+    $sPid = ""
+    Fill()
+  Endif
+
+End
+
+'' Fill the list from deskd's variables: a heading for each workspace, its windows below it
+Private Sub Fill()
+
+  Dim cWindows, cWin As Collection
+  Dim aSpaces As New Integer[]
+  Dim sActive, sSelected, sId As String
+  Dim iSpace, iRow, iCount As Integer
+  Dim iOwn As Integer
+
+  If $hGrid.Row >= 0 And If $hGrid.Row < $aRowIds.Count Then sSelected = $aRowIds[$hGrid.Row]
+  $aRowIds.Clear()
+
+  If Not $bAttached Or If Not Shm.Exist("deskwindows") Then
+    $hGrid.Rows.Count = 0
+    Status(IIf($bAttached, "deskd stopped, waiting for it", "deskd is not running, waiting for it"))
+    Return
+  Endif
+
+  cWindows = Shm["deskwindows"]                         ' one copy: each read of a variable is a copy
+  sActive = Shm["deskactive"]
+  iOwn = $hWin.Handle
+  For Each cWin In cWindows
+    If Not aSpaces.Exist(cWin["desktop"]) Then aSpaces.Add(cWin["desktop"])
+  Next
+  aSpaces.Sort()
+
+  $hGrid.Rows.Count = 0
+  For Each iSpace In aSpaces
+    $aRowIds.Add("")
+    iRow = $hGrid.Rows.Count
+    $hGrid.Rows.Count = iRow + 1
+    $hGrid[iRow, 0].Text = IIf(iSpace < 0, "All workspaces", "Workspace " & CStr(iSpace + 1))
+    $hGrid[iRow, 0].Font = Font["Bold"]
+    $hGrid[iRow, 0].Foreground = Color.LightForeground
+    For Each cWin In cWindows
+      sId = cWindows.Key
+      If cWin["desktop"] <> iSpace Then Continue
+      If Val("&H" & Mid$(sId, 3)) = iOwn Then Continue  ' not the list itself
+      $aRowIds.Add(sId)
+      iRow = $hGrid.Rows.Count
+      $hGrid.Rows.Count = iRow + 1
+      $hGrid[iRow, 0].Text = "    " & cWin["title"] & IIf(cWin["minimized"], "   (minimized)", "")
+      If cWin["minimized"] Then $hGrid[iRow, 0].Foreground = Color.LightForeground
+      If sId = sActive Then
+        $hGrid[iRow, 0].Background = Color.SelectedBackground
+        $hGrid[iRow, 0].Foreground = Color.SelectedForeground
+      Endif
+      If sId = sSelected Then $hGrid.Row = iRow
+      Inc iCount
+    Next
+  Next
+  Status(CStr(iCount) & IIf(iCount = 1, " window", " windows") & ", " & Mode() & " colours")
+
+End
+
+Private Sub Status(sText As String)
+
+  $hStatus.Text = sText
+
+End
+
+'' The row's window, "" for a heading
+Private Sub RowId(iRow As Integer) As String
+
+  If iRow < 0 Or If iRow >= $aRowIds.Count Then Return ""
+  Return $aRowIds[iRow]
+
+End
+
+Public Sub Grid_Click()
+
+  Dim sId As String = RowId($hGrid.Row)
+
+  If sId Then Act(sId, "activate")
+
+End
+
+Public Sub Grid_Activate()
+
+  Grid_Click()
+
+End
+
+Public Sub Grid_Menu()
+
+  Dim iRow As Integer = $hGrid.RowAt(Mouse.ScreenY - $hGrid.ScreenY)   ' Mouse.Y is not set in a Menu event
+  Dim cWin As Collection
+  Dim hItem As Menu
+  Dim i, iCount As Integer
+
+  For Each hItem In $hModeMenu.Children                 ' the colour mode ticks
+    hItem.Checked = hItem.Tag = Mode()
+  Next
+
+  $sMenuId = RowId(iRow)
+  For Each hItem In $hMenu.Children                     ' the window actions need a window, the colours do not
+    If hItem <> $hModeMenu And If hItem.Text <> "" Then hItem.Enabled = $sMenuId <> ""
+  Next
+  If $sMenuId Then
+    $hGrid.Row = iRow
+    cWin = Shm["deskwindows"][$sMenuId]
+    If cWin Then
+      $hMenu.Children[1].Text = IIf(cWin["minimized"], "Restore", "Minimize")
+      $hMenu.Children[2].Text = IIf(cWin["maximized"], "Unmaximize", "Maximize")
+    Endif
+    $hSpaceMenu.Children.Clear()
+    iCount = Shm["deskworkspaces"]
+    For i = 0 To iCount - 1
+      With New Menu($hSpaceMenu) As "MenuSpace"
+        .Text = "Workspace " & CStr(i + 1)
+        .Tag = i
+        If cWin Then .Enabled = cWin["desktop"] <> i
+      End With
+    Next
+  Endif
+  $hMenu.Popup()
+  Stop Event
+
+End
+
+Public Sub MenuActivate_Click()
+
+  Act($sMenuId, "activate")
+
+End
+
+Public Sub MenuMinimize_Click()
+
+  Act($sMenuId, "minimize")
+
+End
+
+Public Sub MenuMaximize_Click()
+
+  Act($sMenuId, "maximize")
+
+End
+
+Public Sub MenuClose_Click()
+
+  Act($sMenuId, "close")
+
+End
+
+Public Sub MenuSpace_Click()
+
+  Act($sMenuId, "send", Last.Tag)
+
+End
+
+Public Sub MenuMode_Click()
+
+  If Not $bAttached Then Return
+  Shm["deskmode"] = Last.Tag
+  Changed()                                             ' starts again with the new colours
+
+End
+
+'' Do something to a window, through X11 as deskwin does. Try: it may have closed since the list was filled
+Private Sub Act(sId As String, sAction As String, Optional iSpace As Integer)
+
+  Dim hWin As DesktopWindow
+
+  If Not sId Then Return
+  Try hWin = New DesktopWindow(Val("&H" & Mid$(sId, 3)))
+  If Error Then
+    Status("that window is gone")
+    Return
+  Endif
+  Try hWin.Refresh()
+  Select Case sAction
+    Case "activate"
+      If hWin.Minimized Then Try hWin.Minimized = False
+      Try hWin.Activate()
+    Case "minimize"
+      Try hWin.Minimized = Not hWin.Minimized
+    Case "maximize"
+      Try hWin.Maximized = Not hWin.Maximized
+    Case "close"
+      Try hWin.Close()
+    Case "send"
+      Try hWin.Desktop = iSpace
+  End Select
+  If Error Then Status(sAction & " failed: " & Error.Text)
+  X11.Flush()
+
+End
+
+Public Sub Win_Close()
+
+  Finish()
+  Quit 0                                                ' the notification pipe would keep the program running
+
+End
+
+Public Sub Application_Signal((Signal) As Integer)
+
+  Finish()
+  Quit 0
+
+End
+
+Private Sub Finish()
+
+  If $hRefresh Then $hRefresh.Stop()
+  If $hAttach Then $hAttach.Stop()
+  If $bAttached Then
+    $bAttached = False
+    Try Shm.End(False)                                  ' the last program out removes the segment, no image here
+  Endif
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "desklist: "; sText
+  Quit 1
+
+End
+
+'' The notifications of the desktop's segment call a method of an object: this one passes them on
+Class DeskWatch
+
+  Public Sub Changed(Name As String, Value As Variant, TimedOut As Boolean)
+
+    MMain.Changed()
+
+  End
+
+End Class

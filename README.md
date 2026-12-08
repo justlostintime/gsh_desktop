@@ -14,6 +14,14 @@ A Linux desktop environment scripted with gsh. Work in progress: X11 inside MATE
   `workspaces [n]`, `showdesktop [on|off|toggle]`. `<window>` is `active`, an id (`0x03e00007`) or a piece of the
   title; a piece that matches several windows is an error listing them. Exit code 1 for an error, 2 for a wrong
   command line.
+- `bin/desklist` - the window list: the windows deskd publishes, by workspace, the active one highlighted. A click
+  brings a window to the front; a right click offers minimize/restore, maximize, move to another workspace, close,
+  and the colour mode. It waits for deskd when deskd is not running.
+  `desklist -m dark|light|system` sets the colour mode from the command line.
+- The colour mode, `deskmode` in the desktop's segment, saved in its image by deskd: `dark` (the default, whatever
+  the MATE theme is), `light`, or `system` (the desktop theme as it is). desklist runs with
+  `GTK_THEME=Adwaita:dark` or `Adwaita`, so its menus and scroll bars follow too; when the mode changes it starts
+  again in the same process with the new colours (GTK reads `GTK_THEME` only when it starts).
 - `share/gsh-deskd.desktop` - the autostart entry: deskd starts at login, 2 s after the session, once the window
   manager runs. MATE's Startup Applications shows it and can turn it off.
 - `install.sh` - copies `bin/*` to `~/.local/bin` and the autostart entry to `~/.config/autostart`;
@@ -61,6 +69,7 @@ A Linux desktop environment scripted with gsh. Work in progress: X11 inside MATE
 
 - deskd works on its own shmmem segment: events, `-p`, and the image keeping other programs' variables are tested.
 - deskwin: every action tested on a test window; `showdesktop` not tried on the live desktop.
+- desklist: dark and light tested in a test segment, the mode is kept in the image; the right click menu not tried yet.
 - Autostart: install and uninstall tested in a scratch folder, the entry validates; what deskd does when the X server
   ends at logout is not tested yet.
 - Not packaged yet, and not part of the gsh package.
