@@ -7,7 +7,7 @@
 '         desklaunch -q                   stop the running launcher
 '
 ' Keys: type to search, Up and Down choose, Enter starts, Escape closes. Drag the bar at the top to move it: it
-' opens there again next time (desklaunchpos), in the middle of the active window's screen when that is off screen.
+' opens there again next time, in the middle of the active window's screen when that is off screen.
 ' A click starts too; a right click pins a program to the top of the list or unpins it. With nothing typed the list shows the pinned programs, then the ones
 ' used most, then all of them.
 '
@@ -17,8 +17,8 @@
 ' desklaunch was started with, not its own colours.
 '
 ' Only one launcher runs: a second desklaunch shows the running one and ends. The colours follow the colour mode of
-' the gsh desktop (deskmode, see desklist): dark unless set otherwise. How often each program was started and the
-' pinned ones are kept in the desktop's segment (desklaunchcounts, desklaunchpinned), saved in its image by deskd.
+' the gsh desktop (deskmode, see desklist): dark unless set otherwise. Its own settings, the place it opens at, the
+' pinned programs and how often each was started, are in ~/.gshdesktop/desklaunch.conf (gb.settings).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -28,7 +28,7 @@
 
 ClassRef Shm
 ClassRef ShmMem
-Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "westwood.shmmem:2.4", "gb.signal"
+Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.settings", "westwood.shmmem:2.4", "gb.signal"
 
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 
@@ -64,8 +64,7 @@ Private $aRows As New String[]                          ' the desktop id of each
 Private $sMenuId As String
 Private $bLeft As Boolean                               ' the last button pressed in the list was the left one
 Private $bMenu As Boolean                               ' the right click menu is open: losing the focus to it is not leaving
-Private $cCounts As New Collection                      ' without the segment: the counts of this run only
-Private $aPinned As New String[]
+Private $hConf As Settings                              ' ~/.gshdesktop/desklaunch.conf
 
 Private $aIconDirs As String[]                          ' the icon theme's application folders, best first
 Private $cIcons As New Collection                       ' icon name -> Picture, Null when none was found
@@ -113,6 +112,8 @@ Public Sub Main()
   Signal[Signal.SIGHUP].Catch
   Signal[Signal.SIGUSR1].Catch                          ' another desklaunch: show the launcher
 
+  If Not IsDir(User.Home &/ ".gshdesktop") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop"] Wait
+  $hConf = New Settings(User.Home &/ ".gshdesktop/desklaunch.conf", "gsh desktop launcher")
   $hFocus = New Timer As "Focus"
   $hFocus.Delay = 120
   MakeWindow()
@@ -297,16 +298,11 @@ End
 '' Where it was moved to last, when that is still on a screen: a screen may have gone since
 Private Sub PlaceSaved() As Boolean
 
-  Dim aPos As New Integer[]
-  Dim sPart As String
+  Dim aPos As Variant[]
   Dim hScreen As Screen
 
-  If Not $bAttached Or If Not Shm.Exist("desklaunchpos") Then Return False
-  For Each sPart In Split(CStr(Shm["desklaunchpos"]), ",")   ' "x,y": text, an array comes back as another type
-    If Not IsInteger(sPart) Then Return False
-    aPos.Add(CInt(sPart))
-  Next
-  If aPos.Count <> 2 Then Return False
+  Try aPos = $hConf["Window/Position"]
+  If Error Or If Not aPos Or If aPos.Count <> 2 Then Return False
   For Each hScreen In Screens                           ' its title bar must be on a screen, to drag it back
     If aPos[0] + 40 >= hScreen.X And aPos[0] + 40 < hScreen.X + hScreen.Width And aPos[1] >= hScreen.Y And aPos[1] + 20 < hScreen.Y + hScreen.Height Then
       $hWin.Move(aPos[0], aPos[1])
@@ -337,7 +333,8 @@ Public Sub Handle_MouseUp()
 
   If Not $bDrag Then Return
   $bDrag = False
-  If $bAttached Then Shm["desklaunchpos"] = CStr($hWin.X) & "," & CStr($hWin.Y)
+  $hConf["Window/Position"] = [$hWin.X, $hWin.Y]
+  $hConf.Save()
   $hSearch.SetFocus()
 
 End
@@ -834,8 +831,11 @@ End
 '' How often each program was started, from the desktop's segment when deskd runs
 Private Sub Counts() As Collection
 
-  If $bAttached And If Shm.Exist("desklaunchcounts") Then Return Shm["desklaunchcounts"]
-  Return $cCounts
+  Dim cCounts As Collection
+
+  Try cCounts = $hConf["Launch/Counts"]
+  If Not cCounts Then cCounts = New Collection
+  Return cCounts
 
 End
 
@@ -848,22 +848,29 @@ End
 
 Private Sub SaveCounts(cCounts As Collection)
 
-  $cCounts = cCounts
-  If $bAttached Then Shm["desklaunchcounts"] = cCounts
+  $hConf["Launch/Counts"] = cCounts
+  $hConf.Save()
 
 End
 
 Private Sub Pinned() As String[]
 
-  If $bAttached And If Shm.Exist("desklaunchpinned") Then Return Shm["desklaunchpinned"]
-  Return $aPinned.Copy()
+  Dim aPinned As New String[]
+  Dim vList, vId As Variant
+
+  Try vList = $hConf["Launch/Pinned"]
+  If Not vList Then Return aPinned                      ' an empty or missing list reads as Null
+  For Each vId In vList
+    aPinned.Add(vId)
+  Next
+  Return aPinned
 
 End
 
 Private Sub SavePinned(aPinned As String[])
 
-  $aPinned = aPinned
-  If $bAttached Then Shm["desklaunchpinned"] = aPinned
+  $hConf["Launch/Pinned"] = aPinned
+  $hConf.Save()
 
 End
 

@@ -37,8 +37,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   your icon theme, and starts them with `gio launch`, in the environment it was started with, not its colours.
   It stays in the background: `desklaunch --hidden` starts it at login, `desklaunch` shows it (the shortcut),
   `desklaunch -q` stops it. Drag the bar at its top to move it; it opens there next time (back in the middle of
-  the active screen when that place is off every screen). Use counts, pinned programs and the place are kept in
-  the desktop segment.
+  the active screen when that place is off every screen). Its own settings, the place, the pinned programs and
+  the use counts, are in `~/.gshdesktop/desklaunch.conf` (gb.settings), so they last without deskd.
 - `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
 - `share/gsh-desklist.desktop` - starts the window list at login, 4 s after login. Starting `desklist` while one
   runs brings the running one to the front.
@@ -53,6 +53,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 Everything the desktop keeps is in `~/.gshdesktop`:
 
 - `<user>desk.image` - the saved desktop segment, such as the colour mode
+- `desklaunch.conf` - the launcher's settings: where it opens, pinned programs, use counts
 - `handlers/` - your event scripts, see deskd
 - `deskd.log` - deskd's log: start, stop, failures and handler errors, with `-v` the events too. Started at
   login, all of deskd's output goes there. Over 1 MB it is moved to `deskd.log.1` when deskd starts.
