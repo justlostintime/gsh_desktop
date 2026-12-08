@@ -86,6 +86,9 @@ Private $iIcon As Integer                               ' icon size: the height 
 Private $hWin As Window
 Private $hLauncher As ToolButton
 Private $hShowDesktop As ToolButton
+Private $hApps As ToolButton                            ' the launcher (desklaunch); the gsh logo opens the applications menu
+Private $hAppsMenu As Menu
+Private $sAppsStamp As String                           ' the folders' times when the menu was made: made again when they change
 Private $hPinned As Panel
 Private $hWindows As Panel
 Private $hSpaces As Panel
@@ -275,6 +278,8 @@ End
 
 Private Sub MakeWindow()
 
+  Dim sName As String
+
   Dim iScreen As Integer = $hConf["Panel/Screen", 0]
   Dim hSpring As Panel
   Dim iArrange As Integer
@@ -302,16 +307,25 @@ Private Sub MakeWindow()
     $hWin.Foreground = TextColor()
   Endif
 
-  $hLauncher = New ToolButton($hWin) As "Launcher"
+  $hLauncher = New ToolButton($hWin) As "Apps"
   $hLauncher.Picture = Icon("gsh-desktop")              ' the gsh logo, installed by install.sh
   If Not $hLauncher.Picture Then $hLauncher.Picture = Icon("system-run")
   If Not $hLauncher.Picture Then $hLauncher.Text = "Start"
-  $hLauncher.Tooltip = "The launcher (desklaunch)"
+  $hLauncher.Tooltip = "Applications, by category"
   If $bVertical Then
     $hLauncher.Resize($iHeight - 4, $iHeight + 4)
   Else
     $hLauncher.Resize($iHeight + 4, $iHeight - 4)
   Endif
+
+  $hApps = New ToolButton($hWin) As "Launcher"
+  For Each sName In ["system-search", "edit-find", "applications-other", "system-run"]
+    $hApps.Picture = Icon(sName)
+    If $hApps.Picture Then Break
+  Next
+  If Not $hApps.Picture Then $hApps.Text = "Run"
+  $hApps.Tooltip = "The launcher (desklaunch): type to find a program"
+  $hApps.Resize($iHeight - 4, $iHeight - 4)
 
   $hShowDesktop = New ToolButton($hWin) As "ShowDesktop"
   $hShowDesktop.Picture = Icon("user-desktop")
@@ -616,6 +630,184 @@ Public Sub Launcher_Click()
   If Not Exist(sLaunch) Then sLaunch = System.Find("desklaunch")
   If Not sLaunch Then Return
   Start([sLaunch])
+
+End
+
+'' The applications menu: MATE's categories, each program once per category it names, sorted by name
+Public Sub Apps_MouseDown()
+
+  Dim sStamp As String = AppsStamp()
+
+  If Not Mouse.Left Then Return
+  If Not $hAppsMenu Or If sStamp <> $sAppsStamp Then
+    MakeAppsMenu()
+    $sAppsStamp = sStamp
+  Endif
+  Select Case $sSide
+    Case "top"
+      $hAppsMenu.Popup($hLauncher.ScreenX, $hLauncher.ScreenY + $hLauncher.Height)
+    Case "left"
+      $hAppsMenu.Popup($hLauncher.ScreenX + $hLauncher.Width, $hLauncher.ScreenY)
+    Case Else
+      $hAppsMenu.Popup()                                ' at the pointer: GTK keeps it on the screen
+  End Select
+
+Catch
+  Error "deskpanel: the applications menu failed: "; Error.Text
+
+End
+
+Public Sub AppItem_Click()
+
+  Start(["gtk-launch", Replace(Last.Tag, ".desktop", "")])
+
+End
+
+'' The folders the programs come from, your own first, as the launcher searches them
+Private Sub AppDirs() As String[]
+
+  Dim aDirs As New String[]
+  Dim sDir As String
+
+  aDirs.Add(If(Env["XDG_DATA_HOME"], Env["XDG_DATA_HOME"], User.Home &/ ".local/share") &/ "applications")
+  For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
+    If Not aDirs.Exist(sDir &/ "applications") Then aDirs.Add(sDir &/ "applications")
+  Next
+  Return aDirs
+
+End
+
+Private Sub AppsStamp() As String
+
+  Dim sDir, sStamp As String
+
+  For Each sDir In AppDirs()
+    If IsDir(sDir) Then sStamp &= CStr(Stat(sDir).LastModified) & ";"
+  Next
+  Return sStamp
+
+End
+
+Private Sub MakeAppsMenu()
+
+  ' MATE's menu: its name, the categories it takes, the ones it leaves to another menu
+  Dim aGroups As String[][] = [["Accessories", "Utility", "Accessibility;System;Settings"], ["Education", "Education", ""], ["Games", "Game", ""], ["Graphics", "Graphics", ""], ["Internet", "Network", ""], ["Office", "Office", ""], ["Programming", "Development", ""], ["Science", "Science", ""], ["Sound & Video", "AudioVideo;Audio;Video", ""], ["System Tools", "System", ""], ["Universal Access", "Accessibility", ""], ["Preferences", "Settings", "System"], ["Other", "", ""]]
+  Dim cApps As New Collection                           ' desktop id -> [Name, Icon, Categories]
+  Dim cGroup As Collection
+  Dim aGroup, aApp As String[]
+  Dim sDir, sId, sCats, sCat As String
+  Dim aNames As String[]
+  Dim hGroupMenu, hItem As Menu
+  Dim bIn, bAny As Boolean
+  Dim cUsed As New Collection
+
+  For Each sDir In AppDirs()
+    ReadAppDir(sDir, "", cApps)
+  Next
+
+  If $hAppsMenu Then $hAppsMenu.Delete()
+  $hAppsMenu = New Menu($hWin, True)
+
+  For Each aGroup In aGroups
+    cGroup = New Collection
+    For Each aApp In cApps
+      If Not aApp Then Continue                         ' hidden: NoDisplay, or not for MATE
+      sId = cApps.Key
+      sCats = ";" & aApp[2] & ";"
+      If aGroup[1] Then
+        bIn = False
+        For Each sCat In Split(aGroup[1], ";")
+          If InStr(sCats, ";" & sCat & ";") Then bIn = True
+        Next
+        If aGroup[2] Then
+          For Each sCat In Split(aGroup[2], ";")
+            If InStr(sCats, ";" & sCat & ";") Then bIn = False
+          Next
+        Endif
+      Else
+        bIn = Not cUsed.Exist(sId)                      ' Other: what no menu above took
+      Endif
+      If Not bIn Then Continue
+      cUsed[sId] = True
+      cGroup[aApp[0] & "\t" & sId] = sId
+    Next
+    If cGroup.Count = 0 Then Continue
+    hGroupMenu = New Menu($hAppsMenu)
+    hGroupMenu.Text = aGroup[0]
+    aNames = New String[]
+    For Each sId In cGroup
+      aNames.Add(cGroup.Key)
+    Next
+    aNames.Sort(gb.IgnoreCase)
+    For Each sCat In aNames
+      sId = cGroup[sCat]
+      hItem = New Menu(hGroupMenu) As "AppItem"
+      hItem.Text = Replace(cApps[sId][0], "&", "&&")
+      hItem.Tag = sId
+      Try hItem.Picture = Icon(cApps[sId][1])
+    Next
+    bAny = True
+  Next
+  If Not bAny Then
+    hItem = New Menu($hAppsMenu)
+    hItem.Text = "No programs found"
+    hItem.Enabled = False
+  Endif
+
+End
+
+'' The programs of a folder and its subfolders; the first file of an id wins (your own folder comes first)
+Private Sub ReadAppDir(sDir As String, sPrefix As String, cApps As Collection)
+
+  Dim sFile, sId As String
+  Dim aApp As String[]
+
+  If Not IsDir(sDir) Then Return
+  For Each sFile In Dir(sDir)
+    If IsDir(sDir &/ sFile) Then
+      ReadAppDir(sDir &/ sFile, sPrefix & sFile & "-", cApps)
+      Continue
+    Endif
+    If Not (sFile Ends ".desktop") Then Continue
+    sId = sPrefix & sFile
+    If cApps.Exist(sId) Then Continue
+    aApp = AppEntry(sDir &/ sFile)
+    If aApp Then cApps[sId] = aApp Else cApps[sId] = Null
+  Next
+
+End
+
+'' [Name, Icon, Categories] of a program to show; Null for one MATE's menu does not show
+Private Sub AppEntry(sPath As String) As String[]
+
+  Dim cKeys As Collection = EntryKeys(sPath)
+  Dim sDesktop, sTry As String
+  Dim bShow As Boolean
+
+  If cKeys["Type"] <> "Application" Then Return
+  If cKeys["NoDisplay"] = "true" Or If cKeys["Hidden"] = "true" Then Return
+  If Not cKeys["Name"] Then Return
+  If InStr(";" & cKeys["Categories"], ";Screensaver;") Then Return
+  If cKeys["OnlyShowIn"] Then
+    For Each sDesktop In Split(cKeys["OnlyShowIn"], ";", "", True)
+      If sDesktop = "MATE" Then bShow = True
+    Next
+    If Not bShow Then Return
+  Endif
+  If cKeys["NotShowIn"] Then
+    For Each sDesktop In Split(cKeys["NotShowIn"], ";", "", True)
+      If sDesktop = "MATE" Then Return
+    Next
+  Endif
+  sTry = cKeys["TryExec"]
+  If sTry Then
+    If sTry Begins "/" Then
+      If Not Exist(sTry) Then Return
+    Else If Not System.Find(sTry) Then
+      Return
+    Endif
+  Endif
+  Return [cKeys["Name"], cKeys["Icon"], cKeys["Categories"]]
 
 End
 
