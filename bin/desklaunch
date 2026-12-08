@@ -19,6 +19,8 @@
 ' Only one launcher runs: a second desklaunch shows the running one and ends. The colours follow the colour mode of
 ' the gsh desktop (deskmode, see desklist): dark unless set otherwise. Its own settings, the place it opens at, the
 ' pinned programs and how often each was started, are in ~/.gshdesktop/config/desklaunch.conf (gb.settings).
+' The pinned programs and the counts are also published in the desktop's segment for other programs:
+' desklaunchpinned (desktop ids, String[]) and desklaunchcounts (Collection: desktop id -> times started).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -298,11 +300,11 @@ End
 '' Where it was moved to last, when that is still on a screen: a screen may have gone since
 Private Sub PlaceSaved() As Boolean
 
-  Dim aPos As Variant[]
+  Dim aPos As Variant                                  ' Integer[] or Variant[], as read back
   Dim hScreen As Screen
 
-  Try aPos = $hConf["Window/Position"]
-  If Error Or If Not aPos Or If aPos.Count <> 2 Then Return False
+  aPos = $hConf["Window/Position", [-1, -1]]
+  If aPos.Count <> 2 Or If aPos[0] = -1 Then Return False   ' never moved yet
   For Each hScreen In Screens                           ' its title bar must be on a screen, to drag it back
     If aPos[0] + 40 >= hScreen.X And aPos[0] + 40 < hScreen.X + hScreen.Width And aPos[1] >= hScreen.Y And aPos[1] + 20 < hScreen.Y + hScreen.Height Then
       $hWin.Move(aPos[0], aPos[1])
@@ -831,11 +833,9 @@ End
 '' How often each program was started, from the desktop's segment when deskd runs
 Private Sub Counts() As Collection
 
-  Dim cCounts As Collection
+  Dim cNone As New Collection
 
-  Try cCounts = $hConf["Launch/Counts"]
-  If Not cCounts Then cCounts = New Collection
-  Return cCounts
+  Return $hConf["Launch/Counts", cNone]
 
 End
 
@@ -850,17 +850,17 @@ Private Sub SaveCounts(cCounts As Collection)
 
   $hConf["Launch/Counts"] = cCounts
   $hConf.Save()
+  Publish()
 
 End
 
 Private Sub Pinned() As String[]
 
   Dim aPinned As New String[]
-  Dim vList, vId As Variant
+  Dim aNone As New String[]
+  Dim vId As Variant
 
-  Try vList = $hConf["Launch/Pinned"]
-  If Not vList Then Return aPinned                      ' an empty or missing list reads as Null
-  For Each vId In vList
+  For Each vId In $hConf["Launch/Pinned", aNone]   ' an empty list reads back as Variant[]: copy it
     aPinned.Add(vId)
   Next
   Return aPinned
@@ -871,6 +871,17 @@ Private Sub SavePinned(aPinned As String[])
 
   $hConf["Launch/Pinned"] = aPinned
   $hConf.Save()
+  Publish()
+
+End
+
+'' What other programs may use goes into the desktop's segment too: the pinned programs (a panel could show them)
+'' and the use counts. The settings file keeps them, the segment shares them
+Private Sub Publish()
+
+  If Not $bAttached Then Return
+  Try Shm["desklaunchpinned"] = Pinned()
+  Try Shm["desklaunchcounts"] = Counts()
 
 End
 
@@ -880,6 +891,7 @@ Private Sub Watch()
   If Not $bAttached Or If Not Shm.Exist("deskpid") Then Return
   If $sPid = CStr(Shm["deskpid"]) Then Return
   $sPid = CStr(Shm["deskpid"])
+  Publish()                                             ' a new segment, or the first time
   If Not $hWatch Then $hWatch = New LaunchWatch
   Try Shm.Notify("deskmode", $hWatch, "Changed")
 

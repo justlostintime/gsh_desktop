@@ -57,7 +57,10 @@ Everything the desktop keeps is in `~/.gshdesktop`:
   - `desktop.conf` - the desktop's: the colour mode. deskd loads it into the segment (`deskmode`) when it starts
     and saves each change a program makes there.
   - `desklaunch.conf` - the launcher's: where it opens, pinned programs, use counts
-  Support scripts keep their settings here too, as `config/<script>.conf`.
+  Support scripts keep their settings here too, as `config/<script>.conf`: read with a default
+  (`hConf["Group/Key", default]`), so a missing file or key just gives the default. What other programs may use is
+  also put into the desktop segment: the settings file keeps it, the segment shares it (`deskmode`,
+  `desklaunchpinned`, `desklaunchcounts`).
 - `handlers/` - your event scripts, see deskd
 - `deskd.log` - deskd's log: start, stop, failures and handler errors, with `-v` the events too. Started at
   login, all of deskd's output goes there. Over 1 MB it is moved to `deskd.log.1` when deskd starts.
