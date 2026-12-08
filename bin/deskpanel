@@ -86,6 +86,7 @@ Private $iIcon As Integer                               ' icon size: the height 
 Private $hWin As Window
 Private $hLauncher As ToolButton
 Private $hShowDesktop As ToolButton
+Private $hWinList As ToolButton                         ' opens the window list (desklist), or brings it to the front
 Private $hApps As ToolButton                            ' the launcher (desklaunch); the gsh logo opens the applications menu
 Private $hAppsMenu As Menu
 Private $sAppsStamp As String                           ' the folders' times when the menu was made: made again when they change
@@ -342,6 +343,15 @@ Private Sub MakeWindow()
   If Not $hShowDesktop.Picture Then $hShowDesktop.Text = "D"
   $hShowDesktop.Tooltip = "Show the desktop, or bring the windows back"
   $hShowDesktop.Resize($iHeight - 4, $iHeight - 4)
+
+  $hWinList = New ToolButton($hWin) As "WinList"
+  For Each sName In ["preferences-system-windows", "view-list", "window-new"]
+    $hWinList.Picture = Icon(sName)
+    If $hWinList.Picture Then Break
+  Next
+  If Not $hWinList.Picture Then $hWinList.Text = "W"
+  $hWinList.Tooltip = "The window list (desklist)"
+  $hWinList.Resize($iHeight - 4, $iHeight - 4)
 
   $hPinned = New Panel($hWin)
   $hPinned.Arrangement = iArrange
@@ -1348,6 +1358,17 @@ Private Sub AppEntry(sPath As String) As String[]
     Endif
   Endif
   Return [cKeys["Name"], cKeys["Icon"], cKeys["Categories"], cKeys["Name"] & "\n" & cKeys["GenericName"] & "\n" & cKeys["Comment"] & "\n" & cKeys["Keywords"] & "\n" & cKeys["Exec"], cKeys["Comment"]]
+
+End
+
+'' desklist itself brings a running list to the front instead of starting a second one
+Public Sub WinList_Click()
+
+  Dim sList As String = Application.Path &/ "desklist"
+
+  If Not Exist(sList) Then sList = System.Find("desklist")
+  If Not sList Then Return
+  Start([sList])
 
 End
 
