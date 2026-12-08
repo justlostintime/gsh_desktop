@@ -1,0 +1,745 @@
+#!/usr/bin/env -S gsh -u --
+' deskpanel: the panel of the gsh desktop. A bar along the top of a screen with the launcher button, the pinned
+' programs, a button for each window on the current workspace, the workspaces and a clock.
+'
+' Usage:  deskpanel [segment]     run the panel
+'         deskpanel -q [segment]  stop it
+'
+' Clicks: the launcher button opens desklaunch; a pinned program starts it; a window button brings that window to
+' the front, or minimizes it when it is in front already; a workspace button switches to it. A right click on a
+' window button: minimize or restore, maximize, close.
+'
+' The panel is a dock window: the window manager keeps it above the others, on every workspace, and windows
+' maximize below it (it reserves its height at the top of its screen). It follows what deskd publishes in the
+' desktop's segment (deskwindows, deskactive, deskworkspace, deskworkspaces) and what the launcher publishes
+' (desklaunchpinned), and the colour mode (deskmode) as desklist does. Pinning is done in desklaunch.
+'
+' Settings, ~/.gshdesktop/config/deskpanel.conf:
+'   Panel/Screen    the screen it is on, from 0 (default 0, the first one)
+'   Panel/Height    its height in pixels (default 32)
+'   Clock/Format    the clock's format, Gambas Format() (default "ddd d mmm  hh:nn")
+'
+' Needs deskd, X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.settings and gtk-launch.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+ClassRef Shm
+ClassRef ShmMem
+Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.settings", "westwood.shmmem:2.4", "gb.signal"
+
+Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+
+Private Const Modes As String = "dark,light,system"
+Private Const Watched As String = "deskwindows,deskactive,deskworkspace,deskworkspaces,deskmode,desklaunchpinned"
+
+Private $sSegment As String
+Private $sPidFile As String
+Private $bAttached As Boolean
+Private $sPid As String                                 ' deskpid when the notifications were registered
+Private $hWatch As PanelWatch
+Private $hConf As Settings
+
+Private $iHeight As Integer
+Private $iIcon As Integer                               ' icon size: the height less a margin
+Private $hWin As Window
+Private $hLauncher As ToolButton
+Private $hPinned As HBox
+Private $hWindows As HBox
+Private $hSpaces As HBox
+Private $hClock As Label
+Private $hMenu As Menu
+Private $hMinItem As Menu
+Private $hMaxItem As Menu
+Private $sMenuId As String
+
+Private $hRefresh As Timer
+Private $hAttach As Timer
+Private $hTick As Timer
+Private $sDrawn As String                               ' what the buttons show now: redraw only when it changes
+
+Private $aIconDirs As String[]
+Private $cIcons As New Collection
+Private $cWinIcons As New Collection                    ' window id -> its own icon
+
+Public Sub Main()
+
+  Dim bQuit As Boolean
+  Dim i As Integer
+
+  $sSegment = User.Name & "desk"
+  If Env["DESKPANEL_MODE"] = "" Then Env["DESKPANEL_SYSTEM_THEME"] = Env["GTK_THEME"]
+  For i = 1 To Args.Count - 1
+    Select Case Args[i]
+      Case "-q"
+        bQuit = True
+      Case "-h", "--help"
+        Print "deskpanel [segment]     run the panel"
+        Print "deskpanel -q [segment]  stop it"
+        Quit 0
+      Case Else
+        If Args[i] Begins "-" Then Fail("unknown option " & Args[i])
+        $sSegment = Args[i]
+    End Select
+  Next
+  $sPidFile = If(Env["XDG_RUNTIME_DIR"], Env["XDG_RUNTIME_DIR"], File.Dir(Temp$())) &/ "deskpanel-" & $sSegment & ".pid"
+  If bQuit Then
+    If Not SignalRunning("TERM") Then Fail("not running")
+    Quit 0
+  Endif
+  If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+  If SignalRunning("") Then Fail("already running")
+
+  Attach()
+  Themed(Mode())
+  File.Save($sPidFile, CStr(Application.Id) & "\n")
+
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGHUP].Catch
+
+  If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
+  If $sSegment = User.Name & "desk" Then
+    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskpanel.conf", "gsh desktop panel")
+  Else
+    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskpanel-" & $sSegment & ".conf", "gsh desktop panel")
+  Endif
+  $iHeight = Max(20, CInt($hConf["Panel/Height", 32]))
+  $iIcon = $iHeight - 10
+
+  $hRefresh = New Timer As "Refresh"
+  $hRefresh.Delay = 40
+  $hAttach = New Timer As "Attach"
+  $hAttach.Delay = 2000
+  $hAttach.Start()
+  $hTick = New Timer As "Tick"
+  $hTick.Delay = 1000
+  $hTick.Start()
+
+  MakeWindow()
+  Watch()
+  Fill()
+  Tick_Timer()
+
+End
+
+Private Sub SignalRunning(sSignal As String) As Boolean
+
+  Dim sPid As String
+
+  If Not Exist($sPidFile) Then Return False
+  sPid = Trim(File.Load($sPidFile))
+  If sPid = CStr(Application.Id) Then Return False      ' ourselves, started again with other colours
+  If Not Exist("/proc" &/ sPid) Then Return False
+  If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "deskpanel") = 0 Then Return False
+  If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
+  Return True
+
+End
+
+Private Sub Attach() As Boolean
+
+  If $bAttached Then Return True
+  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Return False
+  Shm.Begin($sSegment, 0, 0, "", True)
+  $bAttached = True
+  Return True
+
+End
+
+Private Sub Mode() As String
+
+  Dim sMode As String
+
+  If $bAttached And If Shm.Exist("deskmode") Then sMode = Shm["deskmode"]
+  If Not Split(Modes).Exist(sMode) Then sMode = "dark"
+  Return sMode
+
+End
+
+'' GTK reads GTK_THEME only when it starts: for other colours the panel starts again in the same process
+Private Sub Themed(sMode As String)
+
+  Dim aArgs, aDirs As String[]
+  Dim sDir As String
+  Dim pArgv As Pointer
+  Dim i As Integer
+
+  If Env["DESKPANEL_MODE"] = sMode Then Return
+  Env["DESKPANEL_MODE"] = sMode
+  Select Case sMode
+    Case "dark"
+      Env["GTK_THEME"] = "Adwaita:dark"
+    Case "light"
+      Env["GTK_THEME"] = "Adwaita"
+    Case Else
+      Env["GTK_THEME"] = Env["DESKPANEL_SYSTEM_THEME"]
+  End Select
+  If $bAttached Then Shm.End(False)
+
+  ' exec keeps the pid: remove the Gambas temporary folders Quit would have removed, else gb.jit fails
+  aDirs = [Application.TempDir]
+  If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))
+  For Each sDir In aDirs
+    If sDir Ends "/" & CStr(Application.Id) Then Try Exec ["rm", "-rf", sDir] Wait
+  Next
+
+  aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
+  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
+  For i = 0 To aArgs.Max
+    Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
+  Next
+  Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
+  execv("/proc/self/exe", pArgv)
+  Fail("cannot start again with the " & sMode & " colours")
+
+End
+
+Private Sub MakeWindow()
+
+  Dim hScreen As Screen
+  Dim iScreen As Integer = $hConf["Panel/Screen", 0]
+  Dim hSpring As Panel
+
+  If iScreen < 0 Or If iScreen >= Screens.Count Then iScreen = 0
+  hScreen = Screens[iScreen]
+
+  $hWin = New Window As "Win"
+  $hWin.Title = "Panel - gsh desktop"
+  $hWin.Border = False
+  $hWin.SkipTaskbar = True
+  $hWin.Arrangement = Arrange.Horizontal
+  $hWin.Spacing = True
+  $hWin.Padding = 2
+
+  $hLauncher = New ToolButton($hWin) As "Launcher"
+  $hLauncher.Picture = Icon("system-run")
+  If Not $hLauncher.Picture Then $hLauncher.Text = "Start"
+  $hLauncher.Tooltip = "The launcher (desklaunch)"
+  $hLauncher.Resize($iHeight + 4, $iHeight - 4)
+
+  $hPinned = New HBox($hWin)
+  $hPinned.AutoResize = True
+  $hPinned.Spacing = True
+
+  $hWindows = New HBox($hWin)
+  $hWindows.Expand = True
+  $hWindows.Spacing = True
+
+  hSpring = New Panel($hWin)                            ' a little room before the workspaces
+  hSpring.Width = 8
+
+  $hSpaces = New HBox($hWin)
+  $hSpaces.AutoResize = True
+  $hSpaces.Spacing = True
+
+  $hClock = New Label($hWin)
+  $hClock.AutoResize = True
+  $hClock.Alignment = Align.Center
+  $hClock.Padding = 6
+
+  $hMenu = New Menu($hWin, True)                        ' the right click menu of a window button
+  $hMinItem = New Menu($hMenu) As "MenuMin"
+  $hMaxItem = New Menu($hMenu) As "MenuMax"
+  With New Menu($hMenu) As "MenuClose"
+    .Text = "Close"
+  End With
+
+  $hWin.Move(hScreen.X, hScreen.Y, hScreen.Width, $iHeight)
+  $hWin.Show()
+  MakeDock(hScreen)
+
+End
+
+'' Tell the window manager this is a dock along the top of its screen: above the others, on every workspace, its
+'' height kept free of maximized windows. The type is read when a window is mapped: hide and show it again
+Private Sub MakeDock(hScreen As Screen)
+
+  Dim iWin As Integer = $hWin.Handle
+
+  X11.SetWindowProperty(iWin, "_NET_WM_WINDOW_TYPE", "ATOM", [X11.InternAtom("_NET_WM_WINDOW_TYPE_DOCK", True)])
+  ' left, right, top, bottom; then the start and end of each: left y, right y, top x, bottom x
+  X11.SetWindowProperty(iWin, "_NET_WM_STRUT", "CARDINAL", [0, 0, hScreen.Y + $iHeight, 0])
+  X11.SetWindowProperty(iWin, "_NET_WM_STRUT_PARTIAL", "CARDINAL", [0, 0, hScreen.Y + $iHeight, 0, 0, 0, 0, 0, hScreen.X, hScreen.X + hScreen.Width - 1, 0, 0])
+  X11.SetWindowProperty(iWin, "_NET_WM_DESKTOP", "CARDINAL", [&HFFFFFFFF])
+  $hWin.Hide()
+  X11.Flush()
+  $hWin.Show()
+  $hWin.Move(hScreen.X, hScreen.Y, hScreen.Width, $iHeight)
+  X11.Flush()
+
+End
+
+Public Sub Launcher_Click()
+
+  Dim sLaunch As String = Application.Path &/ "desklaunch"
+
+  If Not Exist(sLaunch) Then sLaunch = System.Find("desklaunch")
+  If Not sLaunch Then Return
+  Start([sLaunch])
+
+End
+
+'' Start a program with the environment the panel was started with: not its colours, not its own variables
+Private Sub Start(aProgram As String[])
+
+  Dim aCmd As String[] = ["env", "-u", "DESKPANEL_MODE", "-u", "DESKPANEL_SYSTEM_THEME", "-u", "GTK_THEME"]
+
+  If Env["DESKPANEL_SYSTEM_THEME"] Then aCmd.Add("GTK_THEME=" & Env["DESKPANEL_SYSTEM_THEME"])
+  aCmd.Insert(aProgram)
+  Try Exec aCmd
+  If Error Then Error "deskpanel: cannot start "; aProgram.Join(" "); ": "; Error.Text
+
+End
+
+'' Draw the buttons from the segment: pinned programs, the windows of the current workspace, the workspaces.
+'' Only when something they show changed: deskwindows changes with every move of a window
+Private Sub Fill()
+
+  Dim cWindows, cWin As Collection
+  Dim sActive, sId, sKey As String
+  Dim iSpace, iSpaces, i As Integer
+  Dim aPinned As New String[]
+  Dim vId As Variant
+  Dim aIds As New String[]
+  Dim hButton As ToolButton
+
+  If $bAttached And If Shm.Exist("deskwindows") Then
+    cWindows = Shm["deskwindows"]                       ' one copy: each read is a copy
+    sActive = Shm["deskactive"]
+    iSpace = Shm["deskworkspace"]
+    iSpaces = Shm["deskworkspaces"]
+  Else
+    cWindows = New Collection
+  Endif
+  If $bAttached And If Shm.Exist("desklaunchpinned") Then
+    For Each vId In Shm["desklaunchpinned"]             ' a ShmArray: copy it
+      aPinned.Add(vId)
+    Next
+  Endif
+
+  For Each cWin In cWindows
+    If cWin["desktop"] <> iSpace And If cWin["desktop"] <> -1 Then Continue
+    aIds.Add(cWindows.Key)
+  Next
+  sKey = aPinned.Join(";") & "|" & sActive & "|" & CStr(iSpace) & "/" & CStr(iSpaces) & "|"
+  For Each sId In aIds
+    sKey &= sId & "=" & cWindows[sId]["title"] & IIf(cWindows[sId]["minimized"], "~", "") & ";"
+  Next
+  If sKey = $sDrawn Then Return
+  $sDrawn = sKey
+
+  $hPinned.Children.Clear()
+  For Each sId In aPinned
+    MakePinned(sId)
+  Next
+
+  $hWindows.Children.Clear()
+  For Each sId In aIds
+    cWin = cWindows[sId]
+    hButton = New ToolButton($hWindows) As "WinButton"
+    hButton.Tag = sId
+    hButton.Tooltip = cWin["title"]
+    hButton.Picture = WindowIcon(sId)
+    hButton.Toggle = True
+    hButton.Value = sId = sActive
+    hButton.Width = Min(240, Max(120, ($hWindows.Width - 4 * aIds.Count) / Max(1, aIds.Count)))
+    hButton.Text = Shorten(cWin["title"], hButton.Font, hButton.Width - $iIcon - 20)
+    hButton.Height = $iHeight - 4
+    If cWin["minimized"] Then hButton.Foreground = Color.LightForeground
+  Next
+
+  $hSpaces.Children.Clear()
+  For i = 0 To iSpaces - 1
+    hButton = New ToolButton($hSpaces) As "SpaceButton"
+    hButton.Tag = i
+    hButton.Text = CStr(i + 1)
+    hButton.Toggle = True
+    hButton.Value = i = iSpace
+    hButton.Tooltip = "Workspace " & CStr(i + 1)
+    hButton.Resize($iHeight - 4, $iHeight - 4)
+  Next
+
+End
+
+'' The text cut to fit the width, with … at the end: a button would clip a long title at both ends
+Private Sub Shorten(sText As String, hFont As Font, iWidth As Integer) As String
+
+  Dim iLen As Integer = String.Len(sText)
+
+  If hFont.TextWidth(sText) <= iWidth Then Return sText
+  While iLen > 1 And hFont.TextWidth(String.Left(sText, iLen) & "…") > iWidth
+    Dec iLen
+  Wend
+  Return RTrim(String.Left(sText, iLen)) & "…"
+
+End
+
+'' A button for a pinned program: its icon, its name as the tooltip. Programs not found are left out
+Private Sub MakePinned(sId As String)
+
+  Dim sPath As String = DesktopFile(sId)
+  Dim cKeys As Collection
+  Dim hButton As ToolButton
+
+  If Not sPath Then Return
+  cKeys = EntryKeys(sPath)
+  hButton = New ToolButton($hPinned) As "PinButton"
+  hButton.Tag = sId
+  hButton.Picture = Icon(cKeys["Icon"])
+  If Not hButton.Picture Then hButton.Text = Left(cKeys["Name"], 2)
+  hButton.Tooltip = cKeys["Name"]
+  hButton.Resize($iHeight, $iHeight - 4)
+
+End
+
+'' The .desktop file of a desktop id, as the launcher found it: your own folder first, then $XDG_DATA_DIRS
+Private Sub DesktopFile(sId As String) As String
+
+  Dim sDir, sTry As String
+  Dim aDirs As New String[]
+
+  aDirs.Add(If(Env["XDG_DATA_HOME"], Env["XDG_DATA_HOME"], User.Home &/ ".local/share") &/ "applications")
+  For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
+    aDirs.Add(sDir &/ "applications")
+  Next
+  For Each sDir In aDirs
+    sTry = sDir &/ sId
+    If Exist(sTry) Then Return sTry
+    sTry = sDir &/ Replace(sId, "-", "/")               ' an id of a file in a subfolder: kde-foo.desktop is kde/foo.desktop
+    If Exist(sTry) Then Return sTry
+  Next
+
+End
+
+'' The keys of the [Desktop Entry] group, Name localized as the launcher does
+Private Sub EntryKeys(sPath As String) As Collection
+
+  Dim cKeys As New Collection
+  Dim sLine, sLang As String
+  Dim bEntry As Boolean
+  Dim iPos As Integer
+
+  Try sLine = File.Load(sPath)
+  For Each sLine In Split(sLine, "\n")
+    If sLine Begins "[" Then
+      If bEntry Then Break
+      bEntry = Trim(sLine) = "[Desktop Entry]"
+      Continue
+    Endif
+    If Not bEntry Then Continue
+    iPos = InStr(sLine, "=")
+    If iPos Then cKeys[Trim(Left(sLine, iPos - 1))] = Trim(Mid(sLine, iPos + 1))
+  Next
+  sLang = Split(Split(If(Env["LC_MESSAGES"], Env["LC_MESSAGES"], Env["LANG"]), ".")[0], "@")[0]
+  If cKeys.Exist("Name[" & sLang & "]") Then
+    cKeys["Name"] = cKeys["Name[" & sLang & "]"]
+  Else If InStr(sLang, "_") And If cKeys.Exist("Name[" & Split(sLang, "_")[0] & "]") Then
+    cKeys["Name"] = cKeys["Name[" & Split(sLang, "_")[0] & "]"]
+  Endif
+  Return cKeys
+
+End
+
+'' The window's own icon (_NET_WM_ICON), kept while the window lives
+Private Sub WindowIcon(sId As String) As Picture
+
+  Dim hPicture As Picture
+
+  Dim iId As Integer = Val("&H" & Mid$(sId, 3))
+  Dim aData As Integer[]
+  Dim hImage As Image
+  Dim sClass As String
+
+  If $cWinIcons.Exist(sId) Then Return $cWinIcons[sId]
+  ' the icon the window offers, any size: DesktopWindow.GetIcon(w, h) wants that exact size and gives up
+  Try aData = X11.GetWindowProperty(iId, "_NET_WM_ICON")
+  If aData Then Try hImage = X11.MakeIcon(aData)
+  If hImage Then
+    hPicture = hImage.Stretch($iIcon, $iIcon).Picture
+  Else
+    ' none: the theme icon named after its class, google-chrome, org.gnome.gedit...
+    Try sClass = X11.GetWindowProperty(iId, "WM_CLASS")
+    If sClass Then hPicture = Icon(LCase(Split(sClass, "\x00")[0]))
+  Endif
+  $cWinIcons[sId] = hPicture
+  Return hPicture
+
+End
+
+Public Sub PinButton_Click()
+
+  Start(["gtk-launch", Replace(Last.Tag, ".desktop", "")])
+
+End
+
+Public Sub WinButton_MouseDown()
+
+  If Mouse.Right Then
+    $sMenuId = Last.Tag
+    WindowMenu()
+    Stop Event
+  Endif
+
+End
+
+Public Sub WinButton_Click()
+
+  Dim sId As String = Last.Tag
+  Dim hDesk As DesktopWindow
+
+  Try hDesk = New DesktopWindow(Val("&H" & Mid$(sId, 3)))
+  If Not hDesk Then Return
+  Try hDesk.Refresh()
+  If $bAttached And If Shm["deskactive"] = sId And If Not hDesk.Minimized Then
+    Try hDesk.Minimized = True                          ' in front already: away with it
+  Else
+    If hDesk.Minimized Then Try hDesk.Minimized = False
+    Try hDesk.Activate()
+  Endif
+  X11.Flush()
+  Changed()
+
+End
+
+Private Sub WindowMenu()
+
+  Dim hDesk As DesktopWindow
+
+  Try hDesk = New DesktopWindow(Val("&H" & Mid$($sMenuId, 3)))
+  If Not hDesk Then Return
+  Try hDesk.Refresh()
+  $hMinItem.Text = IIf(hDesk.Minimized, "Restore", "Minimize")
+  $hMaxItem.Text = IIf(hDesk.Maximized, "Unmaximize", "Maximize")
+  $hMenu.Popup()
+
+End
+
+Public Sub MenuMin_Click()
+
+  WindowAction("minimize")
+
+End
+
+Public Sub MenuMax_Click()
+
+  WindowAction("maximize")
+
+End
+
+Public Sub MenuClose_Click()
+
+  WindowAction("close")
+
+End
+
+'' After the menu closed: while it is open it holds the mouse, as in desklist
+Private Sub WindowAction(sAction As String)
+
+  Dim hDesk As DesktopWindow
+
+  Wait 0.1
+  Try hDesk = New DesktopWindow(Val("&H" & Mid$($sMenuId, 3)))
+  If Not hDesk Then Return
+  Try hDesk.Refresh()
+  Select Case sAction
+    Case "minimize"
+      Try hDesk.Minimized = Not hDesk.Minimized
+    Case "maximize"
+      Try hDesk.Maximized = Not hDesk.Maximized
+    Case "close"
+      Try hDesk.Close()
+  End Select
+  X11.Flush()
+
+End
+
+Public Sub SpaceButton_Click()
+
+  Try Desktop.Current = Last.Tag
+  X11.Flush()
+  Changed()
+
+End
+
+Public Sub Tick_Timer()
+
+  $hClock.Text = Format(Now, $hConf["Clock/Format", "ddd d mmm  hh:nn"])
+  $hClock.Tooltip = Format(Now, "dddd d mmmm yyyy")
+
+End
+
+'' Be told when deskd's variables change; again after deskd started again (its variables are new then)
+Private Sub Watch()
+
+  Dim sName As String
+
+  If Not $bAttached Or If Not Shm.Exist("deskpid") Then Return
+  If $sPid = CStr(Shm["deskpid"]) Then Return
+  $sPid = CStr(Shm["deskpid"])
+  If Not $hWatch Then $hWatch = New PanelWatch
+  For Each sName In Split(Watched)
+    Try Shm.Notify(sName, $hWatch, "Changed")           ' desklaunchpinned only exists once the launcher ran
+  Next
+
+End
+
+Public Sub Changed()
+
+  If Not $hRefresh.Enabled Then $hRefresh.Start()
+
+End
+
+Public Sub Refresh_Timer()
+
+  $hRefresh.Stop()
+  If Mode() <> Env["DESKPANEL_MODE"] Then Themed(Mode())
+  Fill()
+
+End
+
+Public Sub Attach_Timer()
+
+  If Not Attach() Then Return
+  If Mode() <> Env["DESKPANEL_MODE"] Then Themed(Mode())
+  If Shm.Exist("deskpid") And If $sPid <> CStr(Shm["deskpid"]) Then
+    Watch()
+    Fill()
+  Endif
+  If Shm.Exist("desklaunchpinned") Then
+    Try Shm.Notify("desklaunchpinned", $hWatch, "Changed")   ' the launcher may have started after us
+    Fill()
+  Endif
+
+End
+
+Public Sub Win_Close()
+
+  Stop Event                                            ' Alt+F4 on the panel: it stays; deskpanel -q ends it
+
+End
+
+Public Sub Application_Signal((Signal) As Integer)
+
+  Finish()
+  Quit 0
+
+End
+
+Private Sub Finish()
+
+  If $hAttach Then $hAttach.Stop()
+  If $hTick Then $hTick.Stop()
+  If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
+  If $bAttached Then
+    $bAttached = False
+    Try Shm.End(False)
+  Endif
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "deskpanel: "; sText
+  Quit 1
+
+End
+
+'' The icon of a program through the user's icon theme, as desklaunch finds it
+Private Sub Icon(sIcon As String) As Picture
+
+  Dim sPath, sDir, sExt As String
+  Dim hImage As Image
+
+  If Not sIcon Then Return Null
+  If $cIcons.Exist(sIcon) Then Return $cIcons[sIcon]
+  If sIcon Begins "/" Then
+    sPath = sIcon
+  Else
+    If sIcon Ends ".png" Or If sIcon Ends ".svg" Or If sIcon Ends ".xpm" Then sIcon = Left(sIcon, -4)
+    If Not $aIconDirs Then IconDirs()
+    For Each sDir In $aIconDirs
+      For Each sExt In ["svg", "png", "xpm"]
+        If Exist(sDir &/ sIcon & "." & sExt) Then
+          sPath = sDir &/ sIcon & "." & sExt
+          Break
+        Endif
+      Next
+      If sPath Then Break
+    Next
+  Endif
+  If sPath Then
+    Try hImage = Image.Load(sPath)
+    If hImage And If hImage.Width <> $iIcon Or hImage.Height <> $iIcon Then hImage = hImage.Stretch($iIcon, $iIcon)
+  Endif
+  If hImage Then
+    $cIcons[sIcon] = hImage.Picture
+  Else
+    $cIcons[sIcon] = Null
+  Endif
+  Return $cIcons[sIcon]
+
+End
+
+'' The folders icons are in, best size first: the theme of MATE, the themes it inherits, hicolor, pixmaps
+Private Sub IconDirs()
+
+  Dim aBases As New String[]
+  Dim aThemes As New String[]
+  Dim sTheme, sBase, sSub, sLine, sDir, sValue As String
+  Dim i As Integer
+
+  aBases.Add(User.Home &/ ".local/share/icons")
+  aBases.Add(User.Home &/ ".icons")
+  For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
+    aBases.Add(sDir &/ "icons")
+  Next
+
+  Try Exec ["gsettings", "get", "org.mate.interface", "icon-theme"] To sValue
+  sTheme = Trim(Replace(sValue, "'", ""))
+  If sTheme Then aThemes.Add(sTheme)
+  While i < aThemes.Count
+    For Each sBase In aBases
+      If Exist(sBase &/ aThemes[i] &/ "index.theme") Then
+        For Each sLine In Split(File.Load(sBase &/ aThemes[i] &/ "index.theme"), "\n")
+          If sLine Begins "Inherits=" Then
+            For Each sTheme In Split(Mid(sLine, 10), ",", "", True)
+              If Not aThemes.Exist(Trim(sTheme)) Then aThemes.Add(Trim(sTheme))
+            Next
+          Endif
+        Next
+        Break
+      Endif
+    Next
+    Inc i
+  Wend
+  If Not aThemes.Exist("hicolor") Then aThemes.Add("hicolor")
+
+  $aIconDirs = New String[]
+  For Each sTheme In aThemes
+    For Each sSub In ["24x24/apps", "22x22/apps", "apps/24", "apps/22", "scalable/apps", "apps/scalable", "32x32/apps", "apps/32", "48x48/apps", "apps/48", "64x64/apps", "128x128/apps", "256x256/apps", "16x16/apps", "apps/16", "24x24/actions", "22x22/actions", "actions/24", "actions/22", "scalable/actions"]
+      For Each sBase In aBases
+        If IsDir(sBase &/ sTheme &/ sSub) Then $aIconDirs.Add(sBase &/ sTheme &/ sSub)
+      Next
+    Next
+  Next
+  For Each sBase In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/share"), ":", "", True)
+    If IsDir(sBase &/ "pixmaps") Then $aIconDirs.Add(sBase &/ "pixmaps")
+  Next
+
+End
+
+'' The notifications of the desktop's segment call a method of an object: this one passes them on
+Class PanelWatch
+
+  Public Sub Changed(Name As String, Value As Variant, TimedOut As Boolean)
+
+    MMain.Changed()
+
+  End
+
+End Class
