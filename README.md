@@ -15,7 +15,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 
 - `bin/deskd` - the desktop daemon. It watches the X11 desktop (windows, the active window, workspaces and the
   light/dark theme), publishes the state as variables in the desktop's segment and runs handler scripts in
-  `~/vars/desk/` when something happens. `deskd [-v] [segment]` runs it, `deskd -q [segment]` stops it,
+  `~/.gshdesktop/handlers/` when something happens. `deskd [-v] [segment]` runs it, `deskd -q [segment]` stops it,
   `deskd -p [segment]` prints what it publishes. It refuses a Wayland session.
 - `bin/deskwin` - window actions, straight through X11 (deskd does not have to run):
   `list`, `activate`, `close`, `minimize|maximize|fullscreen|sticky|shade <window> [on|off|toggle]`,
@@ -39,10 +39,22 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `install.sh --uninstall` stops deskd and removes them. The installed programs are copies: install again after
   a change.
 
+## Files
+
+Everything the desktop keeps is in `~/.gshdesktop`:
+
+- `<user>desk.image` - the saved desktop segment, such as the colour mode
+- `handlers/` - your event scripts, see deskd
+- `deskd.log` - deskd's log: start, stop, failures and handler errors, with `-v` the events too. Started at
+  login, all of deskd's output goes there. Over 1 MB it is moved to `deskd.log.1` when deskd starts.
+  `deskd -l` prints its path.
+
+The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptied at logout.
+
 ## The desktop segment
 
 - The desktop has its own shmmem segment, `<user>desk`, apart from gsh's sharedmem segment, and its own image,
-  `~/vars/<user>desk.image`. gsh is not changed: desktop programs use the shmmem library through their own `Use` line.
+  `~/.gshdesktop/<user>desk.image`. gsh is not changed: desktop programs use the shmmem library through their own `Use` line.
 - deskd makes the segment (8 MB, 2000 variables) and loads the image when the segment does not exist yet. When it
   ends it frees its own variables (deskwindows, deskactive, deskactivetitle, deskworkspace, deskworkspaces,
   desktheme, deskthemename, deskevent, deskpid) and saves the image, so only what other desktop programs keep there

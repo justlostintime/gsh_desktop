@@ -7,12 +7,14 @@
 '         deskd -p [segment]      print the variables it publishes
 '         deskd -l [segment]      print the path of its log file
 '
-' The log, ~/.local/state/gsh_desktop/deskd-<segment>.log ($XDG_STATE_HOME when set), keeps when deskd started and
+' The desktop's files are in ~/.gshdesktop: the segment's image, the handlers and the log.
+'
+' The log, ~/.gshdesktop/deskd.log (deskd-<segment>.log for another segment), keeps when deskd started and
 ' stopped, every failure and handler error, and with -v the events. Started without a terminal, as at login, all
 ' its output goes there, Gambas's own error messages too. A log over 1 MB is moved to .log.1 when deskd starts.
 '
 ' The segment is User.Name & "desk" unless one is named. It is a shmmem segment of its own, apart from gsh's sharedmem
-' segment, with its own image, ~/vars/<segment>.image: loaded when deskd makes the segment, saved when deskd ends,
+' segment, with its own image, ~/.gshdesktop/<segment>.image: loaded when deskd makes the segment, saved when deskd ends,
 ' after its own variables are freed, so what other desktop programs keep in the segment lasts. A program reads it with
 '   Use "westwood.shmmem:2.4"
 '   If Exist("/dev/shm/" & User.Name & "desk_Data") Then Shm.Begin(User.Name & "desk", 0, 0, "", True)
@@ -34,7 +36,7 @@
 '
 ' Events: window_opened, window_closed, window_activated, window_title, window_state (minimized, maximized or
 ' fullscreen changed), workspace_changed, workspaces_changed, theme_changed. For each, deskd runs
-' ~/vars/desk/<event> and then ~/vars/desk/any when they exist and are executable, without waiting for them. A
+' ~/.gshdesktop/handlers/<event> and then ~/.gshdesktop/handlers/any when they exist and are executable, without waiting for them. A
 ' window event passes the window id and title as arguments, a workspace event the number, theme_changed dark or
 ' light and the GTK theme; any gets the event name first. The environment has DESK_EVENT, DESK_WINDOW,
 ' DESK_TITLE, DESK_WORKSPACE and DESK_THEME. A handler can be any program; one written as a Gambas script
@@ -65,7 +67,7 @@ Private Const Variables As String = "deskwindows,deskactive,deskactivetitle,desk
 
 Private $sSegment As String
 Private $sPidFile As String
-Private $sHandlers As String                            ' ~/vars/desk
+Private $sHandlers As String                            ' ~/.gshdesktop/handlers
 Private $bVerbose As Boolean
 Private $bEnded As Boolean
 Private $hLog As File                                   ' the log, when deskd runs on a terminal; else stdout is the log
@@ -108,11 +110,11 @@ Public Sub Main()
       Case "-l"
         bLogPath = True
       Case "-h", "--help"
-        Print "deskd [-v] [segment]    watch the desktop, publish the desk... variables, run ~/vars/desk handlers"
+        Print "deskd [-v] [segment]    watch the desktop, publish the desk... variables, run ~/.gshdesktop/handlers"
         Print "deskd -q [segment]      stop the deskd of that segment"
         Print "deskd -p [segment]      print the variables it publishes"
         Print "deskd -l [segment]      print the path of its log file"
-        Print "The segment is "; User.Name; "desk unless one is named, its image ~/vars/<segment>.image"
+        Print "The segment is "; User.Name; "desk unless one is named; its image, handlers and log are in ~/.gshdesktop"
         Quit 0
       Default
         If sArg Begins "-" Then Fail("unknown option " & sArg)
@@ -141,7 +143,7 @@ Public Sub Main()
   OpenLog()
 
   Open()
-  $sHandlers = User.Home &/ "vars/desk"
+  $sHandlers = DeskDir() &/ "handlers"
 
   Signal[Signal.SIGINT].Catch                           ' Ctrl-C, kill, the session ending: free the variables, end
   Signal[Signal.SIGTERM].Catch
@@ -168,10 +170,28 @@ Public Sub Main()
 
 End
 
-'' Join the desktop's segment, or make it and load its image (~/vars/<segment>.image) when there is one
+'' The folder of the desktop's files, made when it is missing, with its handlers folder
+Private Sub DeskDir() As String
+
+  Dim sDir As String = User.Home &/ ".gshdesktop"
+
+  If Not Exist(sDir &/ "handlers") Then Try Exec ["mkdir", "-p", sDir &/ "handlers"] Wait
+  Return sDir
+
+End
+
+'' The image of the segment. A full path: shmmem loads the image while it makes the segment, before the Directory
+'' given to Begin is set, so a bare name would be looked for in ~/vars
+Private Sub ImagePath() As String
+
+  Return DeskDir() &/ $sSegment & ".image"
+
+End
+
+'' Join the desktop's segment, or make it and load its image (~/.gshdesktop/<segment>.image) when there is one
 Private Sub Open()
 
-  Shm.Begin($sSegment, DeskMemSize, DeskSymbols, $sSegment & ".image")
+  Shm.Begin($sSegment, DeskMemSize, DeskSymbols, ImagePath(), False, DeskDir())
 
 End
 
@@ -553,7 +573,7 @@ Private Sub Finish()
   For Each sName In Split(Variables, ",")
     If Shm.Exist(sName) Then Try Shm.Free(sName)
   Next
-  Try Shm.Mem.SaveImage($sSegment & ".image")           ' what is left: what other desktop programs keep here
+  Try Shm.Mem.SaveImage(ImagePath())           ' what is left: what other desktop programs keep here
   If Error Then Note("cannot save the image: " & Error.Text)
   Try Shm.End(False)                                    ' the last program out removes the segment
   If $sPidFile Then Try Kill $sPidFile
@@ -620,10 +640,8 @@ End
 
 Private Sub LogPath() As String
 
-  Dim sDir As String = Env["XDG_STATE_HOME"]
-
-  If Not sDir Then sDir = User.Home &/ ".local/state"
-  Return sDir &/ "gsh_desktop" &/ "deskd-" & $sSegment & ".log"
+  If $sSegment = User.Name & "desk" Then Return DeskDir() &/ "deskd.log"
+  Return DeskDir() &/ "deskd-" & $sSegment & ".log"
 
 End
 
@@ -633,7 +651,6 @@ Private Sub OpenLog()
 
   Dim sPath As String = LogPath()
 
-  Try Exec ["mkdir", "-p", File.Dir(sPath)] Wait
   If Exist(sPath) And If Stat(sPath).Size > LogMax Then
     Try Kill sPath & ".1"
     Try Move sPath To sPath & ".1"

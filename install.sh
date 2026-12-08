@@ -24,6 +24,7 @@ if [ "$1" = "--uninstall" ]; then
     [ -n "$XDG_RUNTIME_DIR" ] && [ -f "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid" ] && kill "$(cat "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid")" 2>/dev/null || true
     for e in $ENTRIES; do rm -f "$AUTO/$e"; done
     echo "removed: $(echo $PROGRAMS) from $BIN, $(echo $ENTRIES) from $AUTO"
+    [ -d "$HOME/.gshdesktop" ] && echo "kept: ~/.gshdesktop (the saved desktop, your handlers and the log); delete it to start afresh"
     exit 0
 fi
 [ -n "$1" ] && { echo "install.sh [--uninstall]" >&2; exit 2; }
