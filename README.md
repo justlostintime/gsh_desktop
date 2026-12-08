@@ -39,8 +39,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `desklaunch -q` stops it. Drag the bar at its top to move it; it opens there next time (back in the middle of
   the active screen when that place is off every screen). Its own settings, the place, the pinned programs and
   the use counts, are in `~/.gshdesktop/config/desklaunch.conf` (gb.settings), so they last without deskd.
-- `bin/deskpanel` - the panel: a dark bar along the top of a screen with the launcher button (the gsh logo,
-  `share/icons/gsh-desktop.svg`, installed as the icon `gsh-desktop`), a show desktop button, the pinned programs,
+- `bin/deskpanel` - the panel: a dark bar along the top of a screen with the gsh logo (`share/icons/gsh-desktop.svg`,
+  installed as the icon `gsh-desktop`) for the applications menu by category, as MATE's, with a search by regular
+  expression, the launcher button, a show desktop button, the pinned programs,
   a button for each window on the current workspace (click: to the front, or minimize when in front; right click:
   minimize/restore, maximize, close), the workspaces, the system tray (the XApp status icons from D-Bus, and the
   old X11 tray, taken over from any other tray) and a clock. A dock window: on every workspace, above the
