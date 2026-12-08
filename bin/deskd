@@ -5,6 +5,11 @@
 ' Usage:  deskd [-v] [segment]    run it; -v prints the events
 '         deskd -q [segment]      stop the deskd running for that segment
 '         deskd -p [segment]      print the variables it publishes
+'         deskd -l [segment]      print the path of its log file
+'
+' The log, ~/.local/state/gsh_desktop/deskd-<segment>.log ($XDG_STATE_HOME when set), keeps when deskd started and
+' stopped, every failure and handler error, and with -v the events. Started without a terminal, as at login, all
+' its output goes there, Gambas's own error messages too. A log over 1 MB is moved to .log.1 when deskd starts.
 '
 ' The segment is User.Name & "desk" unless one is named. It is a shmmem segment of its own, apart from gsh's sharedmem
 ' segment, with its own image, ~/vars/<segment>.image: loaded when deskd makes the segment, saved when deskd ends,
@@ -47,6 +52,9 @@ Class Shm
 Class ShmMem
 Use "gb.desktop", "gb.desktop.x11", "westwood.shmmem:2.4", "gb.signal"
 
+Extern isatty(iFd As Integer) As Integer In "libc:6"
+Extern dup2(iOld As Integer, iNew As Integer) As Integer In "libc:6"
+
 Private Const DeskMemSize As Long = 8000000             ' the segment, when deskd makes it: bytes for the values
 Private Const DeskSymbols As Integer = 2000             ' and how many variables
 Private Const ScanDelay As Integer = 25                 ' ms: events come in bursts, often twice; one scan after them
@@ -60,6 +68,9 @@ Private $sPidFile As String
 Private $sHandlers As String                            ' ~/vars/desk
 Private $bVerbose As Boolean
 Private $bEnded As Boolean
+Private $hLog As File                                   ' the log, when deskd runs on a terminal; else stdout is the log
+Private $bLogOut As Boolean                             ' stdout and stderr are the log
+Private Const LogMax As Long = 1000000                  ' bytes: a bigger log is moved to .log.1 at the start
 
 Private $hWatcher As DesktopWatcher
 Private $hScan As Timer
@@ -80,7 +91,7 @@ Private $aMonitors As New Process[]                     ' gsettings monitor: tel
 
 Public Sub Main()
 
-  Dim bQuit, bPrint As Boolean
+  Dim bQuit, bPrint, bLogPath As Boolean
   Dim sArg As String
   Dim i As Integer
 
@@ -94,10 +105,13 @@ Public Sub Main()
         bQuit = True
       Case "-p"
         bPrint = True
+      Case "-l"
+        bLogPath = True
       Case "-h", "--help"
         Print "deskd [-v] [segment]    watch the desktop, publish the desk... variables, run ~/vars/desk handlers"
         Print "deskd -q [segment]      stop the deskd of that segment"
         Print "deskd -p [segment]      print the variables it publishes"
+        Print "deskd -l [segment]      print the path of its log file"
         Print "The segment is "; User.Name; "desk unless one is named, its image ~/vars/<segment>.image"
         Quit 0
       Default
@@ -115,11 +129,16 @@ Public Sub Main()
     PrintVariables()
     Quit 0
   Endif
+  If bLogPath Then
+    Print LogPath()
+    Quit 0
+  Endif
 
   If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
   ' a Wayland session has DISPLAY for Xwayland, but only the X11 programs would be seen
   If Env["XDG_SESSION_TYPE"] = "wayland" Then Fail("a Wayland session: the windows of Wayland programs can not be watched, deskd needs X11")
   If Running() Then Quit 1
+  OpenLog()
 
   Open()
   $sHandlers = User.Home &/ "vars/desk"
@@ -587,8 +606,54 @@ End
 
 Private Sub Note(sText As String)
 
-  Print Format(Now, "hh:nn:ss"); " deskd: "; sText
+  Dim sLine As String = Format(Now, "hh:nn:ss") & " deskd: " & sText
+
+  If $bLogOut Then sLine = Format(Now, "yyyy-mm-dd ") & sLine   ' stdout is the log
+  Print sLine
   Flush
+  If $hLog Then
+    Print #$hLog, Format(Now, "yyyy-mm-dd ") & sLine
+    Flush #$hLog
+  Endif
+
+End
+
+Private Sub LogPath() As String
+
+  Dim sDir As String = Env["XDG_STATE_HOME"]
+
+  If Not sDir Then sDir = User.Home &/ ".local/state"
+  Return sDir &/ "gsh_desktop" &/ "deskd-" & $sSegment & ".log"
+
+End
+
+'' Open the log. Without a terminal (started at login) stdout and stderr go into it, so Gambas's own messages, such
+'' as an error it could not hand to us, are kept too. On a terminal Note writes both
+Private Sub OpenLog()
+
+  Dim sPath As String = LogPath()
+
+  Try Exec ["mkdir", "-p", File.Dir(sPath)] Wait
+  If Exist(sPath) And If Stat(sPath).Size > LogMax Then
+    Try Kill sPath & ".1"
+    Try Move sPath To sPath & ".1"
+  Endif
+  Try $hLog = Open sPath For Append
+  If Error Then
+    Error "deskd: cannot open the log "; sPath; ": "; Error.Text
+    Return
+  Endif
+  If isatty(1) Then
+    Print #$hLog, ""
+    Return
+  Endif
+  Print #$hLog, ""
+  Flush #$hLog
+  dup2($hLog.Handle, 1)
+  dup2($hLog.Handle, 2)
+  Close #$hLog
+  $hLog = Null
+  $bLogOut = True
 
 End
 
