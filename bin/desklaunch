@@ -7,8 +7,8 @@
 '         desklaunch -q                   stop the running launcher
 '
 ' Keys: type to search, Up and Down choose, Enter starts, Escape closes. Drag the bar at the top to move it: it
-' opens there again next time (desklaunchpos), in the middle of the active window's screen when that is off screen. A click starts too; a right click pins a
-' program to the top of the list or unpins it. With nothing typed the list shows the pinned programs, then the ones
+' opens there again next time (desklaunchpos), in the middle of the active window's screen when that is off screen.
+' A click starts too; a right click pins a program to the top of the list or unpins it. With nothing typed the list shows the pinned programs, then the ones
 ' used most, then all of them.
 '
 ' It searches the applications MATE's menu shows: the .desktop files in ~/.local/share/applications and the
