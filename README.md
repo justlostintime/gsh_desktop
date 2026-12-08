@@ -49,7 +49,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   old X11 tray, taken over from any other tray) and a clock. A dock window: on every workspace, above the
   others, and maximized windows stay clear of it. `deskpanel -q` stops it. A right click on an empty part: its
   screen, position (top, bottom, left, right: only sides at the desktop's edge), size, background (colour mode,
-  system theme or a colour) and the desktop's colour mode (dark, light, system). Settings in `config/deskpanel.conf`: `Panel/Screen` (default 0), `Panel/Position`
+  system theme or a colour) and the desktop's colour mode (dark, light, system). Settings in `config/deskpanel.conf`: `Panel/Screen` (a connector such as `HDMI-A-1`, made the system's primary screen; default the primary one), `Panel/Position`
   ("top"), `Panel/Height` (32), `Panel/Background` (-1), `Clock/Format` ("ddd d mmm  hh:nn").
 - `share/gsh-deskpanel.desktop` - starts the panel at login, after 4 s.
 - `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
