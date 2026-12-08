@@ -1,20 +1,30 @@
 #!/usr/bin/env -S gsh -u --
-' deskd: the desktop daemon of gsh. It watches the X11 desktop and publishes its state as shared variables, so every
-' gsh session and script sees it, and runs your handler scripts when something happens.
+' deskd: the desktop daemon of the gsh desktop. It watches the X11 desktop, publishes its state as variables in the
+' desktop's own shmmem segment, and runs your handler scripts when something happens.
 '
-' Usage:  deskd [-v] [segment]    run it, in gsh's segment (User.Name & "gsh") or the one named; -v prints the events
+' Usage:  deskd [-v] [segment]    run it; -v prints the events
 '         deskd -q [segment]      stop the deskd running for that segment
+'         deskd -p [segment]      print the variables it publishes
+'
+' The segment is User.Name & "desk" unless one is named. It is a shmmem segment of its own, apart from gsh's sharedmem
+' segment, with its own image, ~/vars/<segment>.image: loaded when deskd makes the segment, saved when deskd ends,
+' after its own variables are freed, so what other desktop programs keep in the segment lasts. A program reads it with
+'   Use "westwood.shmmem:2.4"
+'   If Exist("/dev/shm/" & User.Name & "desk_Data") Then Shm.Begin(User.Name & "desk", 0, 0, "", True)
+'   Print Shm["deskactivetitle"]
+'   Shm.End(False)
+' Check that the segment exists first: attaching to a missing segment crashes the Gambas JIT instead of raising an error.
 '
 ' Variables, kept up to date while deskd runs and freed when it ends:
-'   $deskwindows       Collection: window id -> Collection of title, desktop, x, y, w, h, minimized, maximized,
+'   deskwindows        Collection: window id -> Collection of title, desktop, x, y, w, h, minimized, maximized,
 '                      fullscreen. Windows with skip taskbar set (the desktop, panels) are left out
-'   $deskactive        id of the active window, "" when none; $deskactivetitle its title
-'   $deskworkspace     the current workspace, from 0; $deskworkspaces how many there are
-'   $desktheme         dark or light: the color-scheme the desktop portal reports (org.gnome.desktop.interface
+'   deskactive         id of the active window, "" when none; deskactivetitle its title
+'   deskworkspace      the current workspace, from 0; deskworkspaces how many there are
+'   desktheme          dark or light: the color-scheme the desktop portal reports (org.gnome.desktop.interface
 '                      color-scheme) when it is set, else dark when MATE's GTK theme has dark in its name.
-'                      $deskthemename is that GTK theme. Everything of the gsh desktop follows $desktheme
-'   $deskevent         the last event, "window_opened 0x03e00007" and so on
-'   $deskpid           the process id of deskd
+'                      deskthemename is that GTK theme. Everything of the gsh desktop follows desktheme
+'   deskevent          the last event, "window_opened 0x03e00007" and so on
+'   deskpid            the process id of deskd
 ' Window ids are written the way wmctrl writes them, 0x and 8 hex digits.
 '
 ' Events: window_opened, window_closed, window_activated, window_title, window_state (minimized, maximized or
@@ -22,19 +32,17 @@
 ' ~/vars/desk/<event> and then ~/vars/desk/any when they exist and are executable, without waiting for them. A
 ' window event passes the window id and title as arguments, a workspace event the number, theme_changed dark or
 ' light and the GTK theme; any gets the event name first. The environment has DESK_EVENT, DESK_WINDOW,
-' DESK_TITLE, DESK_WORKSPACE and DESK_THEME. A handler can be a gsh script
-' (#!/usr/bin/env gsh), which reads the variables above with $.
+' DESK_TITLE, DESK_WORKSPACE and DESK_THEME. A handler can be any program; one written as a Gambas script
+' (#!/usr/bin/env -S gsh -u --) reads the variables above as shown.
 '
 ' X11 only: on Wayland other programs' windows can not be watched. Needs gb.desktop and gb.desktop.x11.
 
-Class SharedMem
-Class SharedMemSymbol
-Class SharedMemWaitQueue
-Class Mem
-Use "gb.desktop", "gb.desktop.x11", "westwood.sharedmem:3", "gb.signal"
+Class Shm
+Class ShmMem
+Use "gb.desktop", "gb.desktop.x11", "westwood.shmmem:2.4", "gb.signal"
 
-Private Const GshMemSize As Integer = 20512000          ' gsh's defaults for a segment it makes, gsh -M and -D
-Private Const GshDictSize As Integer = 2512000
+Private Const DeskMemSize As Long = 8000000             ' the segment, when deskd makes it: bytes for the values
+Private Const DeskSymbols As Integer = 2000             ' and how many variables
 Private Const ScanDelay As Integer = 25                 ' ms: events come in bursts, often twice; one scan after them
 Private Const SettleDelay As Integer = 300              ' ms: a new window often gets its title just after it shows
 Private Const Variables As String = "deskwindows,deskactive,deskactivetitle,deskworkspace,deskworkspaces,desktheme,deskthemename,deskevent,deskpid"
@@ -62,14 +70,11 @@ Private $aMonitors As New Process[]                     ' gsettings monitor: tel
 
 Public Sub Main()
 
-  Dim bQuit As Boolean
+  Dim bQuit, bPrint As Boolean
   Dim sArg As String
   Dim i As Integer
 
-  Env["SHAREDMEM_PRIVATE"] = ""                         ' names as they are stored: started from gsh, private names
-  Env["SHAREDMEM_PRIVATE_TAG"] = ""                     ' would belong to that gsh. Read when SharedMem loads, below
-
-  $sSegment = User.Name & "gsh"
+  $sSegment = User.Name & "desk"
   For i = 1 To Args.Count - 1
     sArg = Args[i]
     Select Case sArg
@@ -77,9 +82,13 @@ Public Sub Main()
         $bVerbose = True
       Case "-q"
         bQuit = True
+      Case "-p"
+        bPrint = True
       Case "-h", "--help"
-        Print "deskd [-v] [segment]    watch the desktop, publish $desk... variables, run ~/vars/desk handlers"
+        Print "deskd [-v] [segment]    watch the desktop, publish the desk... variables, run ~/vars/desk handlers"
         Print "deskd -q [segment]      stop the deskd of that segment"
+        Print "deskd -p [segment]      print the variables it publishes"
+        Print "The segment is "; User.Name; "desk unless one is named, its image ~/vars/<segment>.image"
         Quit 0
       Default
         If sArg Begins "-" Then Fail("unknown option " & sArg)
@@ -90,6 +99,10 @@ Public Sub Main()
 
   If bQuit Then
     StopRunning()
+    Quit 0
+  Endif
+  If bPrint Then
+    PrintVariables()
     Quit 0
   Endif
 
@@ -103,8 +116,8 @@ Public Sub Main()
   Signal[Signal.SIGTERM].Catch
   Signal[Signal.SIGHUP].Catch
 
-  SharedMem["deskpid"] = Application.Id
-  SharedMem["deskevent"] = ""
+  Shm["deskpid"] = Application.Id
+  Shm["deskevent"] = ""
   ReadDesktop(False)                                    ' the desktop as it is now: no events for what is already there
   ReadTheme(False)
   Note("started, segment " & $sSegment & ", " & CStr($cWindows.Count) & " windows, handlers in " & $sHandlers)
@@ -122,17 +135,38 @@ Public Sub Main()
 
 End
 
-'' Join the segment, or make it as gsh does, from its image, like varwatch: a gsh started later finds its variables
+'' Join the desktop's segment, or make it and load its image (~/vars/<segment>.image) when there is one
 Private Sub Open()
 
-  Dim sImage As String = If($sSegment = User.Name & "gsh", "gsh.image", $sSegment & ".image")
-  Dim bImage As Boolean = Exist(SharedMem.DefaultSaveLocation & sImage)
+  Shm.Begin($sSegment, DeskMemSize, DeskSymbols, $sSegment & ".image")
 
-  If Not Exist("/dev/shm/" & $sSegment) And If Not bImage And If $sSegment <> User.Name & "gsh" Then
-    Fail("no shared memory segment " & $sSegment & " and no image " & SharedMem.DefaultSaveLocation & sImage & " to make it from")
-  Endif
-  SharedMem.CollectMemLen = GshDictSize                 ' used only when this process makes the segment
-  SharedMem.BeginNamed($sSegment, GshMemSize, False, If(bImage, sImage, ""))
+End
+
+'' deskd -p: the variables deskd publishes, as they are now
+Private Sub PrintVariables()
+
+  Dim sName As String
+  Dim cWindows, cWin As Collection
+
+  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Fail("no segment " & $sSegment & ", deskd is not running")
+  Shm.Begin($sSegment, 0, 0, "", True)                  ' attach only: checked above, a failed attach crashes the JIT
+  For Each sName In Split(Variables, ",")
+    If Not Shm.Exist(sName) Then Continue
+    If sName = "deskwindows" Then
+      Print sName
+      cWindows = Shm[sName]                             ' each read gives a copy: one copy, for its Key
+      For Each cWin In cWindows
+        Print "  "; cWindows.Key; "  "; cWin["title"]; "  desktop "; cWin["desktop"]; "  "; cWin["x"]; ","; cWin["y"]; " "; cWin["w"]; "x"; cWin["h"];
+        If cWin["minimized"] Then Print "  minimized";
+        If cWin["maximized"] Then Print "  maximized";
+        If cWin["fullscreen"] Then Print "  fullscreen";
+        Print
+      Next
+    Else
+      Print sName; "  "; Shm[sName]
+    Endif
+  Next
+  Shm.End(False)
 
 End
 
@@ -182,8 +216,8 @@ Private Sub ReadTheme(bEvents As Boolean)
     sTheme = "light"
   Endif
 
-  SharedMem["desktheme"] = sTheme
-  SharedMem["deskthemename"] = sName
+  Shm["desktheme"] = sTheme
+  Shm["deskthemename"] = sName
   If bEvents And If (sTheme <> $sTheme Or sName <> $sThemeName) Then
     $sTheme = sTheme
     $sThemeName = sName
@@ -295,15 +329,15 @@ Private Sub ReadDesktop(bEvents As Boolean)
   iWorkspace = Desktop.Current
   iWorkspaces = Desktop.Count
 
-  SharedMem["deskwindows"] = cNow
-  SharedMem["deskactive"] = sActive
+  Shm["deskwindows"] = cNow
+  Shm["deskactive"] = sActive
   If sActive Then                                       ' not If(): it evaluates both values, cNow[""] is Null
-    SharedMem["deskactivetitle"] = cNow[sActive]["title"]
+    Shm["deskactivetitle"] = cNow[sActive]["title"]
   Else
-    SharedMem["deskactivetitle"] = ""
+    Shm["deskactivetitle"] = ""
   Endif
-  SharedMem["deskworkspace"] = iWorkspace
-  SharedMem["deskworkspaces"] = iWorkspaces
+  Shm["deskworkspace"] = iWorkspace
+  Shm["deskworkspaces"] = iWorkspaces
 
   If bEvents Then
     $iCurrent = iWorkspace                              ' DESK_WORKSPACE of the handlers run below
@@ -349,7 +383,7 @@ Private Sub Fire(sEvent As String, aArgs As String[], Optional sWindow As String
   Dim sLine As String = sEvent & " " & aArgs[0]
   Dim aAny As String[]
 
-  SharedMem["deskevent"] = sLine
+  Shm["deskevent"] = sLine
   If $bVerbose Then
     If aArgs.Count > 1 And If aArgs[1] Then sLine &= "  " & aArgs[1]
     Note(sLine)
@@ -424,9 +458,11 @@ Private Sub Finish()
   Next
   $hWatcher = Null
   For Each sName In Split(Variables, ",")
-    If SharedMem.Exist(sName) Then Try SharedMem.Free(sName)
+    If Shm.Exist(sName) Then Try Shm.Free(sName)
   Next
-  Try SharedMem.End()                                   ' no image is saved
+  Try Shm.Mem.SaveImage($sSegment & ".image")           ' what is left: what other desktop programs keep here
+  If Error Then Note("cannot save the image: " & Error.Text)
+  Try Shm.End(False)                                    ' the last program out removes the segment
   If $sPidFile Then Try Kill $sPidFile
 
 End
