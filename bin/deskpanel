@@ -999,7 +999,7 @@ Private Sub SessionItems()
       bLine = True
     Endif
     hItem = New Menu($hAppsMenu) As "SessionItem"
-    hItem.Text = aItem[1]
+    hItem.Text = SessionText(aItem[0])
     hItem.Tag = aItem[0]
     Try hItem.Picture = Icon(aItem[2])
   Next
@@ -1009,6 +1009,26 @@ End
 Private Sub SessionList() As String[][]
 
   Return [["lock", "Lock Screen", "system-lock-screen"], ["switch", "Switch User", "system-users"], ["logout", "Log Out…", "system-log-out"], ["suspend", "Suspend", "system-suspend"], ["reboot", "Restart…", "system-reboot"], ["shutdown", "Shut Down…", "system-shutdown"]]
+
+End
+
+'' The menu's text of an item: what it does and to whom
+Private Sub SessionText(sAction As String) As String
+
+  Select Case sAction
+    Case "lock"
+      Return "Lock the Screen"
+    Case "switch"
+      Return "Switch to Another User"
+    Case "logout"
+      Return "Log Out " & User.Name & "…"
+    Case "suspend"
+      Return "Suspend " & System.Host & "…"
+    Case "reboot"
+      Return "Restart " & System.Host & "…"
+    Case "shutdown"
+      Return "Shut Down " & System.Host & "…"
+  End Select
 
 End
 
@@ -1036,11 +1056,23 @@ Public Sub Apps_Menu()
     hItem.Toggle = True
     hItem.Checked = Not SessionHidden(aItem[0])
   Next
+  hItem = New Menu(hMenu)                               ' a line
+  hItem = New Menu(hMenu) As "LockOnSuspend"
+  hItem.Text = "Lock the screen on suspend"
+  hItem.Toggle = True
+  hItem.Checked = LockOnSuspend()
   hMenu.Popup()
   Stop Event
 
 Catch
   Error "deskpanel: the logo's menu failed: "; Error.Text
+
+End
+
+Public Sub LockOnSuspend_Click()
+
+  $hConf["Session/LockOnSuspend"] = Not LockOnSuspend()
+  $hConf.Save()
 
 End
 
@@ -1084,26 +1116,25 @@ Public Sub SessionItem_Click()
 
   Select Case sAction
     Case "logout"
-      sQuestion = "Log out now?\n\nPrograms are asked to close first."
+      sQuestion = "Log out " & Who() & " now?\n\nPrograms are asked to close first."
+    Case "suspend"
+      sQuestion = "Suspend " & System.Host & " now?\n\nA key or the power button wakes it" & If(LockOnSuspend(), "; your password unlocks it.", ".")
     Case "reboot"
-      sQuestion = "Restart the computer now?"
+      sQuestion = "Restart " & System.Host & " now?\n\nEveryone logged in to it is logged out."
     Case "shutdown"
-      sQuestion = "Shut the computer down now?"
+      sQuestion = "Shut " & System.Host & " down now?\n\nEveryone logged in to it is logged out."
   End Select
   If sQuestion Then
-    If Message.Question(sQuestion, Mid(Last.Text, 1, Len(Last.Text) - 1), "Cancel") <> 1 Then Return
+    If Not Confirm(sQuestion, Replace(SessionText(sAction), "…", "")) Then Return
   Endif
 
   Select Case sAction
     Case "lock"
-      If System.Find("mate-screensaver-command") Then
-        Exec ["mate-screensaver-command", "-l"]
-      Else
-        Exec ["xdg-screensaver", "lock"]
-      Endif
+      LockScreen()
     Case "switch"
       Exec ["dm-tool", "switch-to-greeter"]
     Case "suspend"
+      If LockOnSuspend() Then LockScreen()                ' as MATE's power manager does: locked when it wakes
       Exec ["systemctl", "suspend"]
     Case "logout"
       If Not Session("Logout", "uint32 1") Then Exec ["loginctl", "terminate-session", Env["XDG_SESSION_ID"]]   ' 1: no second question
@@ -1115,6 +1146,108 @@ Public Sub SessionItem_Click()
 
 Catch
   Error "deskpanel: "; sAction; " failed: "; Error.Text
+
+End
+
+'' The user: the login name, and the full name when the account has one (brian (Brian G))
+Private Sub Who() As String
+
+  Dim sLine, sFull As String
+
+  Try sLine = File.Load("/etc/passwd")
+  For Each sLine In Split(sLine, "\n")
+    If sLine Begins User.Name & ":" Then
+      sFull = Trim(Split(Split(sLine, ":")[4], ",")[0])
+      Break
+    Endif
+  Next
+  If sFull And If sFull <> User.Name Then Return User.Name & " (" & sFull & ")"
+  Return User.Name
+
+Catch
+  Return User.Name
+
+End
+
+'' A question with its own buttons: the one to go ahead (the default, Enter) mild green-grey, Cancel (Esc). Every
+'' button has its text colour set: gb.gtk3 draws a button's default text in the theme's selected colour while the
+'' pointer is over it (a GtkStateType tested as GtkStateFlags), dark on a dark button, as Message.Question showed
+Private Sub Confirm(sText As String, sYes As String) As Boolean
+
+  Dim hBox As Window
+  Dim hText As Label
+  Dim hButtons As Panel
+  Dim hYes, hNo As Button
+  Dim hSpring As Panel
+
+  hBox = New Window
+  hBox.Title = sYes & " - " & User.Name & " on " & System.Host
+  hBox.Arrangement = Arrange.Vertical
+  hBox.Spacing = True
+  hBox.Margin = True
+  hBox.Resizable = False
+  hBox.SkipTaskbar = True
+  hBox.Stacking = Window.Above
+
+  hText = New Label(hBox)
+  hText.Text = sText
+  hText.AutoResize = True
+  hText.Font = Font["+1"]
+
+  hButtons = New Panel(hBox)
+  hButtons.Arrangement = Arrange.Horizontal
+  hButtons.Spacing = True
+  hButtons.Height = 34
+  hSpring = New Panel(hButtons)                         ' the buttons at the right
+  hSpring.Expand = True
+
+  hYes = New Button(hButtons) As "ConfirmYes"
+  hYes.Text = sYes
+  hYes.Width = Max(110, hYes.Font.TextWidth(sYes) + 32)
+  hYes.Background = &H4A6152                            ' mild green-grey
+  hYes.Foreground = &HF0F0F0
+  hYes.Default = True
+
+  hNo = New Button(hButtons) As "ConfirmNo"
+  hNo.Text = "Cancel"
+  hNo.Width = Max(110, hNo.Font.TextWidth("Cancel") + 32)
+  hNo.Foreground = Color.ButtonForeground
+  hNo.Cancel = True
+
+  hBox.Resize(Max(360, hText.Width + 40), hText.Height + 34 + 40)
+  hBox.Center()
+  hYes.SetFocus()
+  Return hBox.ShowModal() = 1
+
+End
+
+Public Sub ConfirmYes_Click()
+
+  Last.Window.Close(1)
+
+End
+
+Public Sub ConfirmNo_Click()
+
+  Last.Window.Close(0)
+
+End
+
+Private Sub LockScreen()
+
+  If System.Find("mate-screensaver-command") Then
+    Exec ["mate-screensaver-command", "-l"] Wait        ' locked before anything that follows (a suspend)
+  Else
+    Exec ["xdg-screensaver", "lock"] Wait
+  Endif
+  Wait 1                                                ' the lock window is up before the screen goes dark
+
+End
+
+'' Session/LockOnSuspend in deskpanel.conf, on unless turned off in the logo's right click menu
+Private Sub LockOnSuspend() As Boolean
+
+  Return $hConf["Session/LockOnSuspend", True]
 
 End
 
