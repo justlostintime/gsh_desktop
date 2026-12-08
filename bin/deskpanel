@@ -42,7 +42,7 @@
 
 ClassRef Shm
 ClassRef ShmMem
-Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.dbus", "gb.settings", "westwood.shmmem:2.4", "gb.signal"
+Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.dbus", "gb.settings", "gb.pcre", "westwood.shmmem:2.4", "gb.signal"
 
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 ' only to find the X11 tray's window: the owner of its selection
@@ -89,6 +89,13 @@ Private $hShowDesktop As ToolButton
 Private $hApps As ToolButton                            ' the launcher (desklaunch); the gsh logo opens the applications menu
 Private $hAppsMenu As Menu
 Private $sAppsStamp As String                           ' the folders' times when the menu was made: made again when they change
+Private $cApps As Collection                            ' desktop id -> [Name, Icon, Categories, the text the search looks in]
+Private $hFind As Window                                ' the menu's search: a regular expression, the programs it matches
+Private $hFindBox As TextBox
+Private $hFindList As GridView
+Private $hFindStatus As Label
+Private $hFindFocus As Timer
+Private $aFound As String[]                             ' the desktop ids in the list, in its order
 Private $hPinned As Panel
 Private $hWindows As Panel
 Private $hSpaces As Panel
@@ -657,6 +664,200 @@ Catch
 
 End
 
+Public Sub AppSearch_Click()
+
+  If Not $hFind Then MakeFind()
+  $hFindBox.Text = ""
+  FindFill()
+  PlaceFind()
+  $hFind.Show()
+  $hFind.Activate()
+  Try X11.Flush()
+  $hFindBox.SetFocus()
+  $hFindFocus.Start()                                   ' again once it is on the screen: the window manager may not focus it
+
+Catch
+  Error "deskpanel: the search failed: "; Error.Text
+
+End
+
+Private Sub MakeFind()
+
+  $hFind = New Window As "Find"
+  $hFind.Title = "Search - gsh desktop"
+  $hFind.Border = False
+  $hFind.SkipTaskbar = True
+  $hFind.Stacking = Window.Above
+  $hFind.Arrangement = Arrange.Vertical
+  $hFind.Spacing = True
+  $hFind.Margin = True
+  $hFind.Resize(460, 420)
+
+  $hFindBox = New TextBox($hFind) As "FindBox"
+  $hFindBox.Height = $hFindBox.Font.Height + 14         ' without a height GTK gives it a few pixels
+  $hFindBox.Placeholder = "A regular expression: name, description, command"
+
+  $hFindList = New GridView($hFind) As "FindList"
+  $hFindList.Expand = True
+  $hFindList.Columns.Count = 2
+  $hFindList.Header = GridView.None
+  $hFindList.Grid = False
+  $hFindList.Mode = Select.Single
+  $hFindList.Columns[0].Width = $iIcon + 12
+  $hFindList.Columns[1].Expand = True
+  $hFindList.Rows.Height = $iIcon + 10
+
+  $hFindStatus = New Label($hFind)
+  $hFindStatus.AutoResize = True
+  $hFindStatus.Foreground = Color.LightForeground
+
+  $hFindFocus = New Timer As "FindFocus"
+  $hFindFocus.Delay = 150
+
+End
+
+'' Under the logo along the top, beside it at a side, above it at the bottom; always on the panel's screen
+Private Sub PlaceFind()
+
+  Dim iX, iY As Integer
+
+  Select Case $sSide
+    Case "top"
+      iX = $hLauncher.ScreenX
+      iY = $hWin.Y + $hWin.Height
+    Case "bottom"
+      iX = $hLauncher.ScreenX
+      iY = $hWin.Y - $hFind.Height
+    Case "left"
+      iX = $hWin.X + $hWin.Width
+      iY = $hLauncher.ScreenY
+    Case Else
+      iX = $hWin.X - $hFind.Width
+      iY = $hLauncher.ScreenY
+  End Select
+  iX = Max($hScreen.X, Min(iX, $hScreen.X + $hScreen.Width - $hFind.Width))
+  iY = Max($hScreen.Y, Min(iY, $hScreen.Y + $hScreen.Height - $hFind.Height))
+  $hFind.Move(iX, iY)
+
+End
+
+Public Sub FindFocus_Timer()
+
+  Dim hDesk As DesktopWindow
+
+  $hFindFocus.Stop()
+  If Not $hFind.Visible Then Return
+  Try hDesk = New DesktopWindow($hFind.Handle)
+  If hDesk Then Try hDesk.Activate()
+  Try X11.Flush()
+  $hFindBox.SetFocus()
+
+End
+
+'' The programs whose text matches the expression, ignoring case, sorted by name; all of them when it is empty
+Private Sub FindFill()
+
+  Dim sPattern As String = Trim($hFindBox.Text)
+  Dim aApp As String[]
+  Dim aKeys As New String[]
+  Dim cFound As New Collection
+  Dim sKey, sId As String
+  Dim iRow As Integer
+  Dim bMatch As Boolean
+
+  $hFindStatus.Text = ""
+  For Each aApp In $cApps
+    If Not aApp Then Continue
+    If sPattern Then
+      bMatch = RegExp.Match(aApp[3] & "\n" & $cApps.Key, sPattern, RegExp.Caseless)
+      If Not bMatch Then Continue
+    Endif
+    sKey = aApp[0] & "\t" & $cApps.Key
+    cFound[sKey] = $cApps.Key
+    aKeys.Add(sKey)
+  Next
+  aKeys.Sort(gb.IgnoreCase)
+  $aFound = New String[]
+  For Each sKey In aKeys
+    $aFound.Add(cFound[sKey])
+  Next
+
+  $hFindList.Rows.Count = $aFound.Count
+  For iRow = 0 To $aFound.Count - 1
+    sId = $aFound[iRow]
+    Try $hFindList[iRow, 0].Picture = Icon($cApps[sId][1])
+    $hFindList[iRow, 1].Text = $cApps[sId][0] & If($cApps[sId][4], "  —  " & $cApps[sId][4], "")
+  Next
+  If $aFound.Count Then $hFindList.Row = 0
+  $hFindStatus.Text = If($aFound.Count = 1, "1 program", CStr($aFound.Count) & " programs") & "   Enter starts the selected one, Esc closes"
+  Return
+
+Catch
+  ' a pattern still being typed: (abc, [a-
+  $hFindList.Rows.Count = 0
+  $aFound = New String[]
+  $hFindStatus.Text = "Not a complete expression yet: " & Error.Text
+
+End
+
+Public Sub FindBox_Change()
+
+  FindFill()
+
+End
+
+Public Sub FindBox_KeyPress()
+
+  Select Case Key.Code
+    Case Key.Escape
+      $hFind.Hide()
+      Stop Event
+    Case Key.Enter, Key.Return
+      FindStart($hFindList.Row)
+      Stop Event
+    Case Key.Down
+      If $hFindList.Row < $aFound.Count - 1 Then $hFindList.Row += 1
+      Stop Event
+    Case Key.Up
+      If $hFindList.Row > 0 Then $hFindList.Row -= 1
+      Stop Event
+    Case Key.PageDown
+      $hFindList.Row = Min($aFound.Count - 1, $hFindList.Row + 10)
+      Stop Event
+    Case Key.PageUp
+      If $aFound.Count Then $hFindList.Row = Max(0, $hFindList.Row - 10)
+      Stop Event
+  End Select
+
+End
+
+Public Sub FindList_Click()
+
+  FindStart($hFindList.Row)
+
+End
+
+Public Sub FindList_KeyPress()
+
+  If Key.Code = Key.Enter Or Key.Code = Key.Return Then FindStart($hFindList.Row)
+  If Key.Code = Key.Escape Then $hFind.Hide()
+
+End
+
+Private Sub FindStart(iRow As Integer)
+
+  If iRow < 0 Or iRow >= $aFound.Count Then Return
+  $hFind.Hide()
+  Start(["gtk-launch", Replace($aFound[iRow], ".desktop", "")])
+
+End
+
+Public Sub Find_Deactivate()
+
+  $hFind.Hide()
+
+End
+
 Public Sub AppItem_Click()
 
   Start(["gtk-launch", Replace(Last.Tag, ".desktop", "")])
@@ -692,7 +893,7 @@ Private Sub MakeAppsMenu()
 
   ' MATE's menu: its name, the categories it takes, the ones it leaves to another menu
   Dim aGroups As String[][] = [["Accessories", "Utility", "Accessibility;System;Settings"], ["Education", "Education", ""], ["Games", "Game", ""], ["Graphics", "Graphics", ""], ["Internet", "Network", ""], ["Office", "Office", ""], ["Programming", "Development", ""], ["Science", "Science", ""], ["Sound & Video", "AudioVideo;Audio;Video", ""], ["System Tools", "System", ""], ["Universal Access", "Accessibility", ""], ["Preferences", "Settings", "System"], ["Other", "", ""]]
-  Dim cApps As New Collection                           ' desktop id -> [Name, Icon, Categories]
+  Dim cApps As New Collection                           ' desktop id -> [Name, Icon, Categories, search text]
   Dim cGroup As Collection
   Dim aGroup, aApp As String[]
   Dim sDir, sId, sCats, sCat As String
@@ -705,8 +906,13 @@ Private Sub MakeAppsMenu()
     ReadAppDir(sDir, "", cApps)
   Next
 
+  $cApps = cApps
   If $hAppsMenu Then $hAppsMenu.Delete()
   $hAppsMenu = New Menu($hWin, True)
+  hItem = New Menu($hAppsMenu) As "AppSearch"
+  hItem.Text = "Search…"
+  Try hItem.Picture = Icon("system-search")
+  hItem = New Menu($hAppsMenu)                          ' a line
 
   For Each aGroup In aGroups
     cGroup = New Collection
@@ -807,7 +1013,7 @@ Private Sub AppEntry(sPath As String) As String[]
       Return
     Endif
   Endif
-  Return [cKeys["Name"], cKeys["Icon"], cKeys["Categories"]]
+  Return [cKeys["Name"], cKeys["Icon"], cKeys["Categories"], cKeys["Name"] & "\n" & cKeys["GenericName"] & "\n" & cKeys["Comment"] & "\n" & cKeys["Keywords"] & "\n" & cKeys["Exec"], cKeys["Comment"]]
 
 End
 
