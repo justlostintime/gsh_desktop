@@ -108,6 +108,8 @@ Private $hClock As Label
 Private $hMenu As Menu
 Private $hMinItem As Menu
 Private $hMaxItem As Menu
+Private $hSpaceMenu As Menu                             ' a window button's Move to Workspace: the other workspaces
+Private $iSendTo As Integer
 Private $sMenuId As String
 
 Private $hRefresh As Timer
@@ -377,6 +379,8 @@ Private Sub MakeWindow()
   $hMenu = New Menu($hWin, True)                        ' the right click menu of a window button
   $hMinItem = New Menu($hMenu) As "MenuMin"
   $hMaxItem = New Menu($hMenu) As "MenuMax"
+  $hSpaceMenu = New Menu($hMenu)
+  $hSpaceMenu.Text = "Move to Workspace"
   With New Menu($hMenu) As "MenuClose"
     .Text = "Close"
   End With
@@ -421,6 +425,14 @@ Private Sub MakeWindow()
     .Text = "Colour…"
     .Tag = "colour"
   End With
+  hMenu = New Menu($hPanelMenu)                         ' the whole desktop's, as desklist -m sets it
+  hMenu.Text = "Desktop Colour Mode"
+  For Each sItem In Split(Modes)
+    With New Menu(hMenu) As "PanelMode"
+      .Text = UCase(Left(sItem)) & Mid(sItem, 2)
+      .Tag = "mode-" & sItem
+    End With
+  Next
 
   $hWin.Show()
   MakeDock()
@@ -575,6 +587,8 @@ Private Sub PanelMenu()
           hSub.Visible = hSub.Tag <> "screen" & CStr($iScreen)
         Case Like "size*"
           hSub.Visible = hSub.Tag <> "size" & CStr($iHeight)
+        Case Like "mode-*"
+          hSub.Visible = $bAttached And hSub.Tag <> "mode-" & DeskMode()
       End Select
     Next
   Next
@@ -625,6 +639,25 @@ Public Sub PanelColour_Click()
   $hConf["Panel/Background"] = Dialog.Color
   If $iBack = -2 Then Env["DESKPANEL_MODE"] = "change"    ' from the system theme back to the colour mode's
   Restart()
+
+End
+
+'' The desktop's colour mode, deskmode: every gsh desktop program follows it, the panel too (unless its background is
+'' the system theme or a colour of its own)
+Public Sub PanelMode_Click()
+
+  If Not $bAttached Then Return
+  Shm["deskmode"] = Mid(Last.Tag, 6)
+
+End
+
+Private Sub DeskMode() As String
+
+  Dim sMode As String
+
+  If $bAttached And If Shm.Exist("deskmode") Then sMode = Shm["deskmode"]
+  If Not Split(Modes).Exist(sMode) Then sMode = "dark"
+  Return sMode
 
 End
 
@@ -1566,12 +1599,24 @@ End
 Private Sub WindowMenu()
 
   Dim hDesk As DesktopWindow
+  Dim iSpace As Integer
 
   Try hDesk = New DesktopWindow(Val("&H" & Mid$($sMenuId, 3)))
   If Not hDesk Then Return
   Try hDesk.Refresh()
   $hMinItem.Text = IIf(hDesk.Minimized, "Restore", "Minimize")
   $hMaxItem.Text = IIf(hDesk.Maximized, "Unmaximize", "Maximize")
+  $hSpaceMenu.Children.Clear()
+  If $bAttached And If Shm.Exist("deskworkspaces") Then
+    For iSpace = 0 To CInt(Shm["deskworkspaces"]) - 1
+      If iSpace = hDesk.Desktop Then Continue          ' not the one it is on
+      With New Menu($hSpaceMenu) As "MenuSpace"
+        .Text = "Workspace " & CStr(iSpace + 1)
+        .Tag = CStr(iSpace)
+      End With
+    Next
+  Endif
+  $hSpaceMenu.Visible = $hSpaceMenu.Children.Count > 0   ' hidden with only one workspace
   $hMenu.Popup()
 
 End
@@ -1594,6 +1639,13 @@ Public Sub MenuClose_Click()
 
 End
 
+Public Sub MenuSpace_Click()
+
+  $iSendTo = CInt(Last.Tag)
+  WindowAction("send")
+
+End
+
 '' After the menu closed: while it is open it holds the mouse, as in desklist
 Private Sub WindowAction(sAction As String)
 
@@ -1610,6 +1662,8 @@ Private Sub WindowAction(sAction As String)
       Try hDesk.Maximized = Not hDesk.Maximized
     Case "close"
       Try hDesk.Close()
+    Case "send"
+      Try hDesk.Desktop = $iSendTo
   End Select
   X11.Flush()
 

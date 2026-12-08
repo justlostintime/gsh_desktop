@@ -3,8 +3,8 @@
 #   bin/*                        -> ~/.local/bin
 #   share/icons/gsh-desktop.svg  -> ~/.local/share/icons/hicolor/scalable/apps, the gsh logo as the icon gsh-desktop
 #   share/*.desktop              -> ~/.config/autostart: deskd starts at login (after 2 s, once the window manager
-#                                   runs), the window list desklist after 4 s,
-#                                   the launcher desklaunch hidden after 5 s, the panel deskpanel after 4 s
+#                                   runs), the panel deskpanel after 4 s, the launcher desklaunch hidden after 5 s.
+#                                   The window list desklist is installed but not started: run it when you want it
 #
 #   ./install.sh              install, or update an installed copy
 #   ./install.sh --uninstall  stop deskd and remove what install.sh put there
@@ -41,4 +41,5 @@ for e in $ENTRIES; do sed "s#@BINDIR@#$BIN#" "share/$e" > "$AUTO/$e"; done
 mkdir -p "$ICONS" && install -m 644 share/icons/gsh-desktop.svg "$ICONS/gsh-desktop.svg"
 echo "installed: $(echo $PROGRAMS) in $BIN, $(echo $ENTRIES) in $AUTO"
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "note: $BIN is not in PATH" ;; esac
-echo "deskd, desklist, deskpanel and desklaunch start at the next login; to start them now: $BIN/deskd > /dev/null & $BIN/desklist & $BIN/deskpanel & $BIN/desklaunch --hidden &"
+echo "deskd, deskpanel and desklaunch start at the next login; to start them now: $BIN/deskd > /dev/null & $BIN/deskpanel & $BIN/desklaunch --hidden &"
+echo "the window list starts when you run it: $BIN/desklist &"

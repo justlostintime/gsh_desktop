@@ -25,7 +25,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   command line.
 - `bin/desklist` - the window list: the windows deskd publishes, by workspace, the active one highlighted. A click
   brings a window to the front; a right click offers minimize/restore, maximize, move to another workspace, close,
-  and the colour mode. It waits for deskd when deskd is not running.
+  and the colour mode. It waits for deskd when deskd is not running. It does not start at login (the panel has
+  the same actions); run it when you want the list.
   `desklist -m dark|light|system` sets the colour mode from the command line.
 - The colour mode, `deskmode` in the desktop's segment, saved in its image by deskd: `dark` (the default, whatever
   the MATE theme is), `light`, or `system` (the desktop theme as it is). desklist runs with
@@ -44,16 +45,14 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   expression and the session items (lock, switch user, log out, suspend, restart, shut down; a right click on the
   logo leaves some out), the launcher button, a show desktop button, the pinned programs,
   a button for each window on the current workspace (click: to the front, or minimize when in front; right click:
-  minimize/restore, maximize, close), the workspaces, the system tray (the XApp status icons from D-Bus, and the
+  minimize/restore, maximize, move to another workspace, close), the workspaces, the system tray (the XApp status icons from D-Bus, and the
   old X11 tray, taken over from any other tray) and a clock. A dock window: on every workspace, above the
   others, and maximized windows stay clear of it. `deskpanel -q` stops it. A right click on an empty part: its
-  screen, position (top, bottom, left, right: only sides at the desktop's edge), size and background (colour mode,
-  system theme or a colour). Settings in `config/deskpanel.conf`: `Panel/Screen` (default 0), `Panel/Position`
+  screen, position (top, bottom, left, right: only sides at the desktop's edge), size, background (colour mode,
+  system theme or a colour) and the desktop's colour mode (dark, light, system). Settings in `config/deskpanel.conf`: `Panel/Screen` (default 0), `Panel/Position`
   ("top"), `Panel/Height` (32), `Panel/Background` (-1), `Clock/Format` ("ddd d mmm  hh:nn").
 - `share/gsh-deskpanel.desktop` - starts the panel at login, after 4 s.
 - `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
-- `share/gsh-desklist.desktop` - starts the window list at login, 4 s after login. Starting `desklist` while one
-  runs brings the running one to the front.
 - `share/gsh-deskd.desktop` - the autostart entry: deskd starts at login, 2 s after the session, once the window
   manager runs. MATE's Startup Applications shows it and can turn it off.
 - `install.sh` - copies `bin/*` to `~/.local/bin` and the autostart entry to `~/.config/autostart`;
