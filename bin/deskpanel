@@ -1,6 +1,6 @@
 #!/usr/bin/env -S gsh -u --
 ' deskpanel: the panel of the gsh desktop. A bar along the top of a screen with the launcher button, the pinned
-' programs, a button for each window on the current workspace, the workspaces, the system tray and a clock.
+' programs, a button for each window on the current workspace, the workspaces, a clock and the system tray.
 '
 ' Usage:  deskpanel [segment]     run the panel
 '         deskpanel -q [segment]  stop it
@@ -12,8 +12,10 @@
 '
 ' The system tray shows the status icons programs publish on the session D-Bus (org.x.StatusIcon, the XApp status
 ' icons): MATE's own applets do, and xapp-sn-watcher turns the KDE/Ayatana ones into them. The panel registers as a
-' status icon monitor (org.x.StatusIconMonitor.deskpanel_<pid>), so the icons stay on D-Bus while it runs. It does
-' not take the old X11 tray (_NET_SYSTEM_TRAY): MATE's notification area keeps that.
+' status icon monitor (org.x.StatusIconMonitor.deskpanel_<pid>), so the icons stay on D-Bus while it runs. After
+' them comes the old X11 tray (_NET_SYSTEM_TRAY_S0, gb.desktop.x11's X11Systray): the panel takes it over from any
+' other tray, MATE's notification area included, and the icons of programs that only know it (IBus, the display
+' icon of mate-settings-daemon) are embedded in the panel.
 '
 ' The panel is a dock window: the window manager keeps it above the others, on every workspace, and windows
 ' maximize below it (it reserves its height at the top of its screen). It follows what deskd publishes in the
@@ -38,6 +40,11 @@ ClassRef ShmMem
 Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.dbus", "gb.settings", "westwood.shmmem:2.4", "gb.signal"
 
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+' only to find the X11 tray's window: the owner of its selection
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XInternAtom(pDisplay As Pointer, sName As String, iOnlyIfExists As Integer) As Long In "libX11:6"
+Extern XGetSelectionOwner(pDisplay As Pointer, iAtom As Long) As Long In "libX11:6"
+Extern XCloseDisplay(pDisplay As Pointer) As Integer In "libX11:6"
 
 Private Const Modes As String = "dark,light,system"
 Private Const Watched As String = "deskwindows,deskactive,deskworkspace,deskworkspaces,deskmode,desklaunchpinned"
@@ -61,6 +68,8 @@ Private $hPinned As HBox
 Private $hWindows As HBox
 Private $hSpaces As HBox
 Private $hTray As HBox
+Private $hXTray As DrawingArea                          ' the old X11 tray: its icons are embedded in it
+Private $hXTrayStart As Timer
 Private $hClock As Label
 Private $hMenu As Menu
 Private $hMinItem As Menu
@@ -145,6 +154,9 @@ Public Sub Main()
   Fill()
   Tick_Timer()
   TrayStart()
+  $hXTrayStart = New Timer As "XTrayStart"            ' once the panel is laid out and mapped: the tray needs its window
+  $hXTrayStart.Delay = 500
+  $hXTrayStart.Start()
 
 End
 
@@ -260,16 +272,19 @@ Private Sub MakeWindow()
   $hSpaces.AutoResize = True
   $hSpaces.Spacing = True
 
-  hSpring = New Panel($hWin)                            ' and before the tray
+  hSpring = New Panel($hWin)                            ' and before the clock
   hSpring.Width = 8
-
-  $hTray = New HBox($hWin)
-  $hTray.AutoResize = True
 
   $hClock = New Label($hWin)
   $hClock.AutoResize = True
   $hClock.Alignment = Align.Center
   $hClock.Padding = 6
+
+  $hTray = New HBox($hWin)                              ' the trays last: the X11 tray's window goes to the end anyway
+  $hTray.AutoResize = True
+
+  $hXTray = New DrawingArea($hWin) As "XTray"
+  $hXTray.Width = 1                                     ' it needs a window of its own from the start
 
   $hMenu = New Menu($hWin, True)                        ' the right click menu of a window button
   $hMinItem = New Menu($hMenu) As "MenuMin"
@@ -669,6 +684,61 @@ Private Sub TrayStart()
 
 Catch
   Error "deskpanel: no system tray: "; Error.Text
+
+End
+
+'' The old X11 tray: take it over and tell the icons the colours to draw symbolic icons in, as the theme's text
+Public Sub XTrayStart_Timer()
+
+  Dim pDisplay As Pointer
+  Dim iOwner As Long
+  Dim aColors As New Integer[]
+  Dim iColor As Integer
+
+  $hXTrayStart.Stop()
+  X11Systray.Show($hXTray.Handle, Color.Background)
+  X11.Flush()
+  pDisplay = XOpenDisplay(Null)
+  If Not pDisplay Then Return
+  iOwner = XGetSelectionOwner(pDisplay, XInternAtom(pDisplay, "_NET_SYSTEM_TRAY_S0", 0))
+  XCloseDisplay(pDisplay)
+  If iOwner = 0 Then
+    Error "deskpanel: the X11 tray did not start"
+    Return
+  Endif
+  ' foreground, error, warning, success: red, green, blue each 0 to 65535
+  For Each iColor In [Color.Foreground, &HE01B24, &HF5C211, &H33D17A]
+    aColors.Add(Color[iColor].Red * 257)
+    aColors.Add(Color[iColor].Green * 257)
+    aColors.Add(Color[iColor].Blue * 257)
+  Next
+  X11.SetWindowProperty(CInt(iOwner), "_NET_SYSTEM_TRAY_COLORS", "CARDINAL", aColors)
+  X11.Flush()
+
+Catch
+  Error "deskpanel: no X11 tray: "; Error.Text
+
+End
+
+'' Called by X11Systray when its icons change: a square for each, side by side; the tray as wide as they are
+Public Sub X11Systray_Arrange()
+
+  Dim i, x, iSize, iWidth As Integer
+
+  iSize = $iIcon
+  For i = 0 To X11Systray.Count - 1
+    X11Systray[i].Move(x, ($hXTray.Height - iSize) \ 2, iSize, iSize)
+    x += iSize + 4
+  Next
+  iWidth = Max(0, x - 4)
+  If $hXTray.Width <> iWidth Then $hXTray.Width = iWidth
+  X11Systray.Move(0, 0, Max(1, iWidth), $hXTray.Height)
+
+End
+
+Public Sub XTray_Arrange()
+
+  X11Systray.Move(0, 0, Max(1, $hXTray.Width), $hXTray.Height)
 
 End
 
