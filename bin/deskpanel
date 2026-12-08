@@ -1,13 +1,19 @@
 #!/usr/bin/env -S gsh -u --
 ' deskpanel: the panel of the gsh desktop. A bar along the top of a screen with the launcher button, the pinned
-' programs, a button for each window on the current workspace, the workspaces and a clock.
+' programs, a button for each window on the current workspace, the workspaces, the system tray and a clock.
 '
 ' Usage:  deskpanel [segment]     run the panel
 '         deskpanel -q [segment]  stop it
 '
 ' Clicks: the launcher button opens desklaunch; a pinned program starts it; a window button brings that window to
 ' the front, or minimizes it when it is in front already; a workspace button switches to it. A right click on a
-' window button: minimize or restore, maximize, close.
+' window button: minimize or restore, maximize, close. Clicks and the wheel on a tray icon go to its program, which
+' shows its own menu.
+'
+' The system tray shows the status icons programs publish on the session D-Bus (org.x.StatusIcon, the XApp status
+' icons): MATE's own applets do, and xapp-sn-watcher turns the KDE/Ayatana ones into them. The panel registers as a
+' status icon monitor (org.x.StatusIconMonitor.deskpanel_<pid>), so the icons stay on D-Bus while it runs. It does
+' not take the old X11 tray (_NET_SYSTEM_TRAY): MATE's notification area keeps that.
 '
 ' The panel is a dock window: the window manager keeps it above the others, on every workspace, and windows
 ' maximize below it (it reserves its height at the top of its screen). It follows what deskd publishes in the
@@ -19,7 +25,7 @@
 '   Panel/Height    its height in pixels (default 32)
 '   Clock/Format    the clock's format, Gambas Format() (default "ddd d mmm  hh:nn")
 '
-' Needs deskd, X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.settings and gtk-launch.
+' Needs deskd, X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.dbus, gb.settings and gtk-launch.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -29,12 +35,16 @@
 
 ClassRef Shm
 ClassRef ShmMem
-Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.settings", "westwood.shmmem:2.4", "gb.signal"
+Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.dbus", "gb.settings", "westwood.shmmem:2.4", "gb.signal"
 
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 
 Private Const Modes As String = "dark,light,system"
 Private Const Watched As String = "deskwindows,deskactive,deskworkspace,deskworkspaces,deskmode,desklaunchpinned"
+Private Const TrayName As String = "org.x.StatusIcon."   ' the bus names of the status icons, one per program
+Private Const TrayPath As String = "/org/x/StatusIcon"   ' its icons are the objects Icon, Icon_1... below this
+Private Const TrayInterface As String = "org.x.StatusIcon"
+Private Const TrayTop As Integer = 2                     ' the panel's side for the icon's menu: GtkPositionType TOP
 
 Private $sSegment As String
 Private $sPidFile As String
@@ -50,6 +60,7 @@ Private $hLauncher As ToolButton
 Private $hPinned As HBox
 Private $hWindows As HBox
 Private $hSpaces As HBox
+Private $hTray As HBox
 Private $hClock As Label
 Private $hMenu As Menu
 Private $hMinItem As Menu
@@ -62,8 +73,17 @@ Private $hTick As Timer
 Private $sDrawn As String                               ' what the buttons show now: redraw only when it changes
 Private $bFilling As Boolean                            ' setting a toggle button's Value raises Click: not a user's click
 
+Private $hTrayScan As Timer
+Private $hTrayProps As DBusObserver
+Private $hTrayNames As DBusObserver
+Private $hTrayObjects As DBusObserver
+Private $sTrayDrawn As String                           ' what the tray shows now: redraw only when it changes
+
+Private $aThemes As String[]
 Private $aIconDirs As String[]
+Private $aTrayDirs As String[]
 Private $cIcons As New Collection
+Private $cTrayIcons As New Collection
 Private $cWinIcons As New Collection                    ' window id -> its own icon
 
 Public Sub Main()
@@ -124,6 +144,7 @@ Public Sub Main()
   Watch()
   Fill()
   Tick_Timer()
+  TrayStart()
 
 End
 
@@ -238,6 +259,12 @@ Private Sub MakeWindow()
   $hSpaces = New HBox($hWin)
   $hSpaces.AutoResize = True
   $hSpaces.Spacing = True
+
+  hSpring = New Panel($hWin)                            ' and before the tray
+  hSpring.Width = 8
+
+  $hTray = New HBox($hWin)
+  $hTray.AutoResize = True
 
   $hClock = New Label($hWin)
   $hClock.AutoResize = True
@@ -627,6 +654,223 @@ Public Sub Attach_Timer()
 
 End
 
+'' The system tray: be told when a status icon appears, changes or goes away, then read them all again
+Private Sub TrayStart()
+
+  $hTrayScan = New Timer As "TrayScan"
+  $hTrayScan.Delay = 250
+  ' a signal is sent to everyone: "*" as the destination, else gb.dbus only sees what is sent to the panel itself
+  $hTrayProps = New DBusObserver(DBus.Session, DBus.Signal, "", "PropertiesChanged", "org.freedesktop.DBus.Properties", "*") As "TrayProps"
+  $hTrayNames = New DBusObserver(DBus.Session, DBus.Signal, "/org/freedesktop/DBus", "NameOwnerChanged", "org.freedesktop.DBus", "*") As "TrayNames"
+  $hTrayObjects = New DBusObserver(DBus.Session, DBus.Signal, TrayPath, "", "org.freedesktop.DBus.ObjectManager", "*") As "TrayObjects"
+  ' with a monitor on the bus the programs keep their icons there (else they fall back to the old X11 tray)
+  If DBus.Session._RequestName("org.x.StatusIconMonitor.deskpanel_" & CStr(Application.Id), False) Then Error "deskpanel: cannot register as a status icon monitor"
+  TrayScan_Timer()
+
+Catch
+  Error "deskpanel: no system tray: "; Error.Text
+
+End
+
+Public Sub TrayProps_Message()
+
+  If $hTrayProps.Message.Object Begins TrayPath And If $hTrayProps.Message.Arguments[0] = TrayInterface Then TrayChanged()
+
+End
+
+Public Sub TrayNames_Message()
+
+  If $hTrayNames.Message.Arguments[0] Begins TrayName Then TrayChanged()
+
+End
+
+Public Sub TrayObjects_Message()
+
+  TrayChanged()
+
+End
+
+Private Sub TrayChanged()
+
+  If Not $hTrayScan.Enabled Then $hTrayScan.Start()
+
+End
+
+'' Read every status icon from the bus and draw the visible ones: coloured icons first, then the symbolic ones
+Public Sub TrayScan_Timer()
+
+  Dim sApp, sLine, sXml, sPath, sKey, sIcon As String
+  Dim cProps As Collection
+  Dim cFound As New Collection
+  Dim aOrder As New String[]
+  Dim hButton As ToolButton
+  Dim hPicture As Picture
+
+  $hTrayScan.Stop()
+  For Each sApp In DBus.Session.Applications
+    If Not (sApp Begins TrayName) Then Continue
+    sXml = ""
+    Try sXml = DBus.Session._Introspect(sApp, TrayPath)  ' a program may have gone in the meantime
+    For Each sLine In Split(sXml, "\n")
+      If InStr(sLine, "<node name=\"Icon") = 0 Then Continue
+      sPath = TrayPath &/ Scan(sLine, "*<node name=\"*\"*")[1]
+      cProps = Null
+      Try cProps = DBus.Session._CallMethod(sApp, sPath, "org.freedesktop.DBus.Properties", "GetAll", "s", "a{sv}", [TrayInterface])
+      If Not cProps Then Continue
+      If Not cProps["Visible"] Then Continue
+      cProps["App"] = sApp
+      cProps["Path"] = sPath
+      sIcon = Trim(cProps["IconName"])
+      cProps["IconName"] = sIcon
+      sKey = IIf(sIcon Ends "-symbolic", "1", "0") & LCase(cProps["Name"]) & "\t" & sApp & sPath
+      cFound[sKey] = cProps
+      aOrder.Add(sKey)
+    Next
+  Next
+  aOrder.Sort()
+
+  sKey = ""
+  For Each sLine In aOrder
+    cProps = cFound[sLine]
+    sKey &= sLine & "|" & cProps["IconName"] & "|" & cProps["TooltipText"] & "|" & cProps["Label"] & ";"
+  Next
+  If sKey = $sTrayDrawn Then Return
+  $sTrayDrawn = sKey
+
+  $hTray.Children.Clear()
+  For Each sLine In aOrder
+    cProps = cFound[sLine]
+    hButton = New ToolButton($hTray) As "TrayButton"
+    hButton.Tag = [cProps["App"], cProps["Path"]]
+    hButton.Tooltip = PlainText(cProps["TooltipText"])
+    If Not hButton.Tooltip Then hButton.Tooltip = cProps["Name"]
+    hPicture = TrayIcon(cProps["IconName"])
+    hButton.Picture = hPicture
+    If cProps["Label"] Then
+      hButton.Text = cProps["Label"]
+      hButton.AutoResize = True
+      hButton.Height = $iHeight - 4
+    Else
+      If Not hPicture Then hButton.Text = String.Left(cProps["Name"], 1)
+      hButton.Resize($iHeight - 4, $iHeight - 4)
+    Endif
+  Next
+
+Catch
+  Error "deskpanel: reading the system tray failed: "; Error.Text
+
+End
+
+'' A tooltip is Pango markup: the text without its tags and entities
+Private Sub PlainText(sMarkup As String) As String
+
+  Dim sText As String
+  Dim iPos, iEnd As Integer
+
+  sText = sMarkup
+  Do
+    iPos = InStr(sText, "<")
+    If iPos = 0 Then Break
+    iEnd = InStr(sText, ">", iPos)
+    If iEnd = 0 Then Break
+    sText = Left(sText, iPos - 1) & Mid(sText, iEnd + 1)
+  Loop
+  sText = Replace(Replace(Replace(Replace(sText, "&lt;", "<"), "&gt;", ">"), "&quot;", "\""), "&apos;", "'")
+  Return Trim(Replace(sText, "&amp;", "&"))
+
+End
+
+'' Press and release go to the icon's program as the MATE applet sends them: the point below the icon where its
+'' menu opens, the button, the time of the X event, the panel's side
+Public Sub TrayButton_MouseDown()
+
+  TrayMouse(Last, "ButtonPress")
+
+End
+
+Public Sub TrayButton_MouseUp()
+
+  TrayMouse(Last, "ButtonRelease")
+
+End
+
+Private Sub TrayMouse(hButton As ToolButton, sMethod As String)
+
+  If Mouse.Button < 1 Or If Mouse.Button > 3 Then Return
+  Try DBus.Session._CallMethod(hButton.Tag[0], hButton.Tag[1], TrayInterface, sMethod, "iiuui", "", [hButton.ScreenX, hButton.ScreenY + hButton.Height, Mouse.Button, X11.Time, TrayTop])
+  If Error Then Error "deskpanel: the tray icon of "; hButton.Tag[0]; " did not take the click: "; Error.Text
+
+End
+
+'' The wheel: XApp wants a step of -1 or 1 and the direction, up 0, down 1, left 2, right 3
+Public Sub TrayButton_MouseWheel()
+
+  Dim hButton As ToolButton = Last
+  Dim iDelta, iWay As Integer
+
+  If Mouse.Orientation = Mouse.Vertical Then
+    iDelta = IIf(Mouse.Delta > 0, -1, 1)
+    iWay = IIf(Mouse.Delta > 0, 0, 1)
+  Else
+    iDelta = IIf(Mouse.Delta > 0, 1, -1)
+    iWay = IIf(Mouse.Delta > 0, 3, 2)
+  Endif
+  Try DBus.Session._CallMethod(hButton.Tag[0], hButton.Tag[1], TrayInterface, "Scroll", "iiu", "", [iDelta, iWay, X11.Time])
+
+End
+
+'' The picture of a status icon: a file, or a theme icon from the status, device and panel folders. A symbolic icon
+'' is drawn in the colour of the text, as GTK does: as found it is grey, made for a light background
+Private Sub TrayIcon(sIcon As String) As Picture
+
+  Dim sPath, sDir, sExt, sName As String
+  Dim hImage As Image
+  Dim iSize As Integer = $iIcon
+  Dim iColor, x, y As Integer
+
+  If Not sIcon Then Return Null
+  If $cTrayIcons.Exist(sIcon) Then Return $cTrayIcons[sIcon]
+  If sIcon Begins "/" Then
+    If Exist(sIcon) Then sPath = sIcon
+  Else
+    If Not $aTrayDirs Then $aTrayDirs = ThemeDirs(["symbolic/status", "symbolic/devices", "symbolic/apps", "symbolic/actions", "22x22/panel", "24x24/panel", "scalable/status", "status/scalable", "status/symbolic", "24x24/status", "22x22/status", "status/24", "status/22", "scalable/devices", "devices/scalable", "24x24/devices", "22x22/devices", "devices/24", "devices/22", "scalable/apps", "apps/scalable", "24x24/apps", "22x22/apps", "apps/24", "apps/22", "48x48/apps", "16x16/panel", "16x16/status", "status/16", "scalable/actions", "24x24/actions", "22x22/actions"], True)
+    ' the name itself, then without -symbolic as GTK falls back
+    For Each sName In [sIcon, Replace(sIcon, "-symbolic", "")]
+      For Each sDir In $aTrayDirs
+        For Each sExt In ["svg", "png", "xpm"]
+          If Exist(sDir &/ sName & "." & sExt) Then
+            sPath = sDir &/ sName & "." & sExt
+            Break
+          Endif
+        Next
+        If sPath Then Break
+      Next
+      If sPath Then Break
+    Next
+  Endif
+
+  If sPath Then
+    If sPath Like "*-symbolic.*" Then iSize = $iIcon - 4
+    Try hImage = Image.Load(sPath)
+    If hImage And If hImage.Width <> iSize Or hImage.Height <> iSize Then hImage = hImage.Stretch(iSize, iSize)
+    If hImage And If sPath Like "*-symbolic.*" Then
+      iColor = Color.Foreground
+      For y = 0 To hImage.Height - 1
+        For x = 0 To hImage.Width - 1
+          hImage[x, y] = Color.SetAlpha(iColor, Color.GetAlpha(hImage[x, y]))
+        Next
+      Next
+    Endif
+  Endif
+  If hImage Then
+    $cTrayIcons[sIcon] = hImage.Picture
+  Else
+    $cTrayIcons[sIcon] = Null
+  Endif
+  Return $cTrayIcons[sIcon]
+
+End
+
 Public Sub Win_Close()
 
   Stop Event                                            ' Alt+F4 on the panel: it stays; deskpanel -q ends it
@@ -671,7 +915,7 @@ Private Sub Icon(sIcon As String) As Picture
     sPath = sIcon
   Else
     If sIcon Ends ".png" Or If sIcon Ends ".svg" Or If sIcon Ends ".xpm" Then sIcon = Left(sIcon, -4)
-    If Not $aIconDirs Then IconDirs()
+    If Not $aIconDirs Then $aIconDirs = ThemeDirs(["24x24/apps", "22x22/apps", "apps/24", "apps/22", "scalable/apps", "apps/scalable", "32x32/apps", "apps/32", "48x48/apps", "apps/48", "64x64/apps", "128x128/apps", "256x256/apps", "16x16/apps", "apps/16", "24x24/actions", "22x22/actions", "actions/24", "actions/22", "scalable/actions"])
     For Each sDir In $aIconDirs
       For Each sExt In ["svg", "png", "xpm"]
         If Exist(sDir &/ sIcon & "." & sExt) Then
@@ -695,30 +939,25 @@ Private Sub Icon(sIcon As String) As Picture
 
 End
 
-'' The folders icons are in, best size first: the theme of MATE, the themes it inherits, hicolor, pixmaps
-Private Sub IconDirs()
+'' The icon themes in the order they are searched: the theme of MATE, the themes it inherits, then hicolor
+Private Sub Themes() As String[]
 
-  Dim aBases As New String[]
-  Dim aThemes As New String[]
-  Dim sTheme, sBase, sSub, sLine, sDir, sValue As String
+  Dim aBases As String[] = IconBases()
+  Dim sTheme, sBase, sLine, sValue As String
   Dim i As Integer
 
-  aBases.Add(User.Home &/ ".local/share/icons")
-  aBases.Add(User.Home &/ ".icons")
-  For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
-    aBases.Add(sDir &/ "icons")
-  Next
-
+  If $aThemes Then Return $aThemes
+  $aThemes = New String[]
   Try Exec ["gsettings", "get", "org.mate.interface", "icon-theme"] To sValue
   sTheme = Trim(Replace(sValue, "'", ""))
-  If sTheme Then aThemes.Add(sTheme)
-  While i < aThemes.Count
+  If sTheme Then $aThemes.Add(sTheme)
+  While i < $aThemes.Count
     For Each sBase In aBases
-      If Exist(sBase &/ aThemes[i] &/ "index.theme") Then
-        For Each sLine In Split(File.Load(sBase &/ aThemes[i] &/ "index.theme"), "\n")
+      If Exist(sBase &/ $aThemes[i] &/ "index.theme") Then
+        For Each sLine In Split(File.Load(sBase &/ $aThemes[i] &/ "index.theme"), "\n")
           If sLine Begins "Inherits=" Then
             For Each sTheme In Split(Mid(sLine, 10), ",", "", True)
-              If Not aThemes.Exist(Trim(sTheme)) Then aThemes.Add(Trim(sTheme))
+              If Not $aThemes.Exist(Trim(sTheme)) Then $aThemes.Add(Trim(sTheme))
             Next
           Endif
         Next
@@ -727,19 +966,45 @@ Private Sub IconDirs()
     Next
     Inc i
   Wend
-  If Not aThemes.Exist("hicolor") Then aThemes.Add("hicolor")
+  If Not $aThemes.Exist("hicolor") Then $aThemes.Add("hicolor")
+  Return $aThemes
 
-  $aIconDirs = New String[]
-  For Each sTheme In aThemes
-    For Each sSub In ["24x24/apps", "22x22/apps", "apps/24", "apps/22", "scalable/apps", "apps/scalable", "32x32/apps", "apps/32", "48x48/apps", "apps/48", "64x64/apps", "128x128/apps", "256x256/apps", "16x16/apps", "apps/16", "24x24/actions", "22x22/actions", "actions/24", "actions/22", "scalable/actions"]
+End
+
+'' The folders icon themes are in: your own first, then $XDG_DATA_DIRS
+Private Sub IconBases() As String[]
+
+  Dim aBases As New String[]
+  Dim sDir As String
+
+  aBases.Add(User.Home &/ ".local/share/icons")
+  aBases.Add(User.Home &/ ".icons")
+  For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
+    aBases.Add(sDir &/ "icons")
+  Next
+  Return aBases
+
+End
+
+'' The folders of every theme that has these subfolders, in the order given; the pixmaps folders last
+Private Sub ThemeDirs(aSubs As String[], Optional bNoPixmaps As Boolean) As String[]
+
+  Dim aDirs As New String[]
+  Dim aBases As String[] = IconBases()
+  Dim sTheme, sSub, sBase As String
+
+  For Each sTheme In Themes()
+    For Each sSub In aSubs
       For Each sBase In aBases
-        If IsDir(sBase &/ sTheme &/ sSub) Then $aIconDirs.Add(sBase &/ sTheme &/ sSub)
+        If IsDir(sBase &/ sTheme &/ sSub) Then aDirs.Add(sBase &/ sTheme &/ sSub)
       Next
     Next
   Next
+  If bNoPixmaps Then Return aDirs
   For Each sBase In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/share"), ":", "", True)
-    If IsDir(sBase &/ "pixmaps") Then $aIconDirs.Add(sBase &/ "pixmaps")
+    If IsDir(sBase &/ "pixmaps") Then aDirs.Add(sBase &/ "pixmaps")
   Next
+  Return aDirs
 
 End
 
