@@ -8,7 +8,9 @@
 ' Clicks: the launcher button opens desklaunch; the desktop button hides every window to show the desktop, and a
 ' second click brings them back; a pinned program starts it; a window button brings that window to
 ' the front, or minimizes it when it is in front already; a workspace button switches to it. A right click on a
-' window button: minimize or restore, maximize, close. Clicks and the wheel on a tray icon go to its program, which
+' window button: minimize or restore, maximize, close. A right click on an empty part of the panel: its position (top,
+' bottom, left or right of its screen, only the sides at the edge of the whole desktop), its size, its background
+' colour (the text is then light or dark to match). Clicks and the wheel on a tray icon go to its program, which
 ' shows its own menu.
 '
 ' The system tray shows the status icons programs publish on the session D-Bus (org.x.StatusIcon, the XApp status
@@ -24,8 +26,10 @@
 ' (desklaunchpinned), and the colour mode (deskmode) as desklist does. Pinning is done in desklaunch.
 '
 ' Settings, ~/.gshdesktop/config/deskpanel.conf:
-'   Panel/Screen    the screen it is on, from 0 (default 0, the first one)
-'   Panel/Height    its height in pixels (default 32)
+'   Panel/Screen      the screen it is on, from 0 (default 0, the first one)
+'   Panel/Position    top, bottom, left or right (default top); at the left or right it shows icons only
+'   Panel/Height      its size across in pixels: the height at the top or bottom, the width at a side (default 32)
+'   Panel/Background  -1 the desktop's colour mode (default), -2 always the system theme, or a colour (integer)
 '   Clock/Format    the clock's format, Gambas Format() (default "ddd d mmm  hh:nn")
 '
 ' Needs deskd, X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.dbus, gb.settings and gtk-launch.
@@ -57,11 +61,12 @@ Extern xcb_disconnect(pConnection As Pointer) In "libxcb:1"
 Extern cfree(pMemory As Pointer) In "libc:6" Exec "free"
 
 Private Const Modes As String = "dark,light,system"
+Private Const Sides As String = "top,bottom,left,right"
+Private Const Sizes As String = "24,28,32,40,48"
 Private Const Watched As String = "deskwindows,deskactive,deskworkspace,deskworkspaces,deskmode,desklaunchpinned"
 Private Const TrayName As String = "org.x.StatusIcon."   ' the bus names of the status icons, one per program
 Private Const TrayPath As String = "/org/x/StatusIcon"   ' its icons are the objects Icon, Icon_1... below this
 Private Const TrayInterface As String = "org.x.StatusIcon"
-Private Const TrayTop As Integer = 2                     ' the panel's side for the icon's menu: GtkPositionType TOP
 
 Private $sSegment As String
 Private $sPidFile As String
@@ -70,15 +75,21 @@ Private $sPid As String                                 ' deskpid when the notif
 Private $hWatch As PanelWatch
 Private $hConf As Settings
 
-Private $iHeight As Integer
+Private $iHeight As Integer                             ' the size across: height at the top or bottom, width at a side
+Private $sSide As String                                ' top, bottom, left, right
+Private $bVertical As Boolean                           ' at the left or right: icons only, one under the other
+Private $iBack As Integer                               ' -1 the colour mode's background, -2 the system theme's, or a colour
+Private $hScreen As Screen
+Private $iScreen As Integer
+Private $hPanelMenu As Menu                             ' the right click menu of the panel itself
 Private $iIcon As Integer                               ' icon size: the height less a margin
 Private $hWin As Window
 Private $hLauncher As ToolButton
 Private $hShowDesktop As ToolButton
-Private $hPinned As HBox
-Private $hWindows As HBox
-Private $hSpaces As HBox
-Private $hTray As HBox
+Private $hPinned As Panel
+Private $hWindows As Panel
+Private $hSpaces As Panel
+Private $hTray As Panel
 Private $hXTray As DrawingArea                          ' the old X11 tray: its icons are embedded in it
 Private $hXTrayStart As Timer
 Private $hXTrayIbus As Timer                            ' IBus draws its language (EN) again some time after it docked
@@ -136,6 +147,18 @@ Public Sub Main()
   If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
   If SignalRunning("") Then Fail("already running")
 
+  ' the settings first: the background may ask for the system theme
+  If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
+  If $sSegment = User.Name & "desk" Then
+    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskpanel.conf", "gsh desktop panel")
+  Else
+    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskpanel-" & $sSegment & ".conf", "gsh desktop panel")
+  Endif
+  $iHeight = Max(20, CInt($hConf["Panel/Height", 32]))
+  $sSide = LCase($hConf["Panel/Position", "top"])
+  If Not Split(Sides).Exist($sSide) Then $sSide = "top"
+  $bVertical = $sSide = "left" Or $sSide = "right"
+  $iBack = $hConf["Panel/Background", -1]
   Attach()
   Themed(Mode())
   File.Save($sPidFile, CStr(Application.Id) & "\n")
@@ -144,13 +167,6 @@ Public Sub Main()
   Signal[Signal.SIGTERM].Catch
   Signal[Signal.SIGHUP].Catch
 
-  If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
-  If $sSegment = User.Name & "desk" Then
-    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskpanel.conf", "gsh desktop panel")
-  Else
-    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskpanel-" & $sSegment & ".conf", "gsh desktop panel")
-  Endif
-  $iHeight = Max(20, CInt($hConf["Panel/Height", 32]))
   $iIcon = $iHeight - 10
 
   $hRefresh = New Timer As "Refresh"
@@ -201,6 +217,7 @@ Private Sub Mode() As String
 
   Dim sMode As String
 
+  If $iBack = -2 Then Return "system"                  ' the panel's background: always the system theme
   If $bAttached And If Shm.Exist("deskmode") Then sMode = Shm["deskmode"]
   If Not Split(Modes).Exist(sMode) Then sMode = "dark"
   Return sMode
@@ -209,11 +226,6 @@ End
 
 '' GTK reads GTK_THEME only when it starts: for other colours the panel starts again in the same process
 Private Sub Themed(sMode As String)
-
-  Dim aArgs, aDirs As String[]
-  Dim sDir As String
-  Dim pArgv As Pointer
-  Dim i As Integer
 
   If Env["DESKPANEL_MODE"] = sMode Then Return
   Env["DESKPANEL_MODE"] = sMode
@@ -225,6 +237,20 @@ Private Sub Themed(sMode As String)
     Case Else
       Env["GTK_THEME"] = Env["DESKPANEL_SYSTEM_THEME"]
   End Select
+  Restart()
+
+End
+
+'' Start again in the same process: for other colours, as GTK reads GTK_THEME only at start, and for another side,
+'' size or background, as the panel is made for them
+Private Sub Restart()
+
+  Dim aArgs, aDirs As String[]
+  Dim sDir As String
+  Dim pArgv As Pointer
+  Dim i As Integer
+
+  If $hConf Then $hConf.Save()
   If $bAttached Then Shm.End(False)
   XTrayRelease()
 
@@ -243,69 +269,90 @@ Private Sub Themed(sMode As String)
   Next
   Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
   execv("/proc/self/exe", pArgv)
-  Fail("cannot start again with the " & sMode & " colours")
+  Fail("cannot start again")
 
 End
 
 Private Sub MakeWindow()
 
-  Dim hScreen As Screen
   Dim iScreen As Integer = $hConf["Panel/Screen", 0]
   Dim hSpring As Panel
+  Dim iArrange As Integer
+  Dim hMenu As Menu
+  Dim sItem As String
+  Dim iItem As Integer
 
   If iScreen < 0 Or If iScreen >= Screens.Count Then iScreen = 0
-  hScreen = Screens[iScreen]
+  $iScreen = iScreen
+  $hScreen = Screens[iScreen]
+  If Not SideFree($sSide) Then $sSide = "top"          ' another screen there now: the top, which is free here
+  If Not SideFree($sSide) Then $sSide = "bottom"
+  $bVertical = $sSide = "left" Or $sSide = "right"
+  iArrange = IIf($bVertical, Arrange.Vertical, Arrange.Horizontal)
 
   $hWin = New Window As "Win"
   $hWin.Title = "Panel - gsh desktop"
   $hWin.Border = False
   $hWin.SkipTaskbar = True
-  $hWin.Arrangement = Arrange.Horizontal
+  $hWin.Arrangement = iArrange
   $hWin.Spacing = True
   $hWin.Padding = 2
+  If $iBack >= 0 Then
+    $hWin.Background = $iBack
+    $hWin.Foreground = TextColor()
+  Endif
 
   $hLauncher = New ToolButton($hWin) As "Launcher"
   $hLauncher.Picture = Icon("gsh-desktop")              ' the gsh logo, installed by install.sh
   If Not $hLauncher.Picture Then $hLauncher.Picture = Icon("system-run")
   If Not $hLauncher.Picture Then $hLauncher.Text = "Start"
   $hLauncher.Tooltip = "The launcher (desklaunch)"
-  $hLauncher.Resize($iHeight + 4, $iHeight - 4)
+  If $bVertical Then
+    $hLauncher.Resize($iHeight - 4, $iHeight + 4)
+  Else
+    $hLauncher.Resize($iHeight + 4, $iHeight - 4)
+  Endif
 
   $hShowDesktop = New ToolButton($hWin) As "ShowDesktop"
   $hShowDesktop.Picture = Icon("user-desktop")
   If Not $hShowDesktop.Picture Then $hShowDesktop.Picture = Icon("desktop")
   If Not $hShowDesktop.Picture Then $hShowDesktop.Text = "D"
   $hShowDesktop.Tooltip = "Show the desktop, or bring the windows back"
-  $hShowDesktop.Resize($iHeight, $iHeight - 4)
+  $hShowDesktop.Resize($iHeight - 4, $iHeight - 4)
 
-  $hPinned = New HBox($hWin)
+  $hPinned = New Panel($hWin)
+  $hPinned.Arrangement = iArrange
   $hPinned.AutoResize = True
   $hPinned.Spacing = True
 
-  $hWindows = New HBox($hWin)
+  $hWindows = New Panel($hWin) As "Empty"
+  $hWindows.Arrangement = iArrange
   $hWindows.Expand = True
   $hWindows.Spacing = True
 
-  hSpring = New Panel($hWin)                            ' a little room before the workspaces
-  hSpring.Width = 8
+  hSpring = New Panel($hWin) As "Empty"                 ' a little room before the workspaces
+  hSpring.Resize(8, 8)
 
-  $hSpaces = New HBox($hWin)
+  $hSpaces = New Panel($hWin)
+  $hSpaces.Arrangement = iArrange
   $hSpaces.AutoResize = True
   $hSpaces.Spacing = True
 
-  hSpring = New Panel($hWin)                            ' and before the tray
-  hSpring.Width = 8
+  hSpring = New Panel($hWin) As "Empty"                 ' and before the tray
+  hSpring.Resize(8, 8)
 
-  $hTray = New HBox($hWin)
+  $hTray = New Panel($hWin)
+  $hTray.Arrangement = iArrange
   $hTray.AutoResize = True
 
   $hXTray = New DrawingArea($hWin) As "XTray"
-  $hXTray.Width = 1                                     ' it needs a window of its own from the start
+  $hXTray.Resize(1, 1)                                  ' it needs a window of its own from the start
 
-  $hClock = New Label($hWin)
+  $hClock = New Label($hWin) As "Empty"
   $hClock.AutoResize = True
   $hClock.Alignment = Align.Center
-  $hClock.Padding = 6
+  $hClock.Padding = IIf($bVertical, 2, 6)
+  If $iBack >= 0 Then $hClock.Foreground = TextColor()
 
   $hMenu = New Menu($hWin, True)                        ' the right click menu of a window button
   $hMinItem = New Menu($hMenu) As "MenuMin"
@@ -314,28 +361,249 @@ Private Sub MakeWindow()
     .Text = "Close"
   End With
 
-  $hWin.Move(hScreen.X, hScreen.Y, hScreen.Width, $iHeight)
+  ' the panel's own menu: each item is shown only when it changes something (see PanelMenu)
+  $hPanelMenu = New Menu($hWin, True)
+  hMenu = New Menu($hPanelMenu)
+  hMenu.Text = "Position"
+  For Each sItem In Split(Sides)
+    With New Menu(hMenu) As "PanelSide"
+      .Text = UCase(Left(sItem)) & Mid(sItem, 2)
+      .Tag = sItem
+    End With
+  Next
+  hMenu = New Menu($hPanelMenu)
+  hMenu.Text = "Screen"
+  For iItem = 0 To Screens.Count - 1
+    With New Menu(hMenu) As "PanelScreen"
+      .Text = "Screen " & CStr(iItem + 1) & "  (" & CStr(Screens[iItem].Width) & "×" & CStr(Screens[iItem].Height) & IIf(Screens[iItem].X = 0 And Screens[iItem].Y = 0, ", at the top left", "") & ")"
+      .Tag = "screen" & CStr(iItem)
+    End With
+  Next
+  hMenu = New Menu($hPanelMenu)
+  hMenu.Text = "Size"
+  For Each sItem In Split(Sizes)
+    With New Menu(hMenu) As "PanelSize"
+      .Text = sItem & " px"
+      .Tag = CInt(sItem)
+    End With
+  Next
+  hMenu = New Menu($hPanelMenu)
+  hMenu.Text = "Background"
+  With New Menu(hMenu) As "PanelBack"
+    .Text = "Desktop colour mode"
+    .Tag = "back-1"
+  End With
+  With New Menu(hMenu) As "PanelBack"
+    .Text = "System theme"
+    .Tag = "back-2"
+  End With
+  With New Menu(hMenu) As "PanelColour"
+    .Text = "Colour…"
+    .Tag = "colour"
+  End With
+
   $hWin.Show()
-  MakeDock(hScreen)
+  MakeDock()
 
 End
 
-'' Tell the window manager this is a dock along the top of its screen: above the others, on every workspace, its
-'' height kept free of maximized windows. The type is read when a window is mapped: hide and show it again
-Private Sub MakeDock(hScreen As Screen)
+'' The panel's place on its screen: x, y, width, height
+Private Sub PanelRect() As Integer[]
+
+  Select Case $sSide
+    Case "bottom"
+      Return [$hScreen.X, $hScreen.Y + $hScreen.Height - $iHeight, $hScreen.Width, $iHeight]
+    Case "left"
+      Return [$hScreen.X, $hScreen.Y, $iHeight, $hScreen.Height]
+    Case "right"
+      Return [$hScreen.X + $hScreen.Width - $iHeight, $hScreen.Y, $iHeight, $hScreen.Height]
+    Case Else
+      Return [$hScreen.X, $hScreen.Y, $hScreen.Width, $iHeight]
+  End Select
+
+End
+
+'' True when no other screen touches this side of the panel's screen. Space is kept free measured from the edge of
+'' the whole desktop: at an inner side it would take the neighbouring screen's space as well
+Private Sub SideFree(sSide As String) As Boolean
+
+  Dim hOther As Screen
+  Dim bRows, bColumns As Boolean
+
+  For Each hOther In Screens
+    If hOther.X = $hScreen.X And If hOther.Y = $hScreen.Y And If hOther.Width = $hScreen.Width And If hOther.Height = $hScreen.Height Then Continue
+    bRows = hOther.Y < $hScreen.Y + $hScreen.Height And hOther.Y + hOther.Height > $hScreen.Y
+    bColumns = hOther.X < $hScreen.X + $hScreen.Width And hOther.X + hOther.Width > $hScreen.X
+    Select Case sSide
+      Case "left"
+        If bRows And If hOther.X + hOther.Width <= $hScreen.X Then Return False
+      Case "right"
+        If bRows And If hOther.X >= $hScreen.X + $hScreen.Width Then Return False
+      Case "top"
+        If bColumns And If hOther.Y + hOther.Height <= $hScreen.Y Then Return False
+      Case "bottom"
+        If bColumns And If hOther.Y >= $hScreen.Y + $hScreen.Height Then Return False
+    End Select
+  Next
+  Return True
+
+End
+
+'' The text colour: the theme's, or light on a dark background and dark on a light one
+Private Sub TextColor() As Integer
+
+  Dim hInfo As ColorInfo
+
+  If $iBack < 0 Then Return Color.Foreground
+  hInfo = Color[$iBack]
+  If hInfo.Red * 299 + hInfo.Green * 587 + hInfo.Blue * 114 > 140000 Then Return &H202020
+  Return &HEEEEEE
+
+End
+
+'' The background colour: the theme's or the one chosen
+Private Sub BackColor() As Integer
+
+  If $iBack < 0 Then Return Color.Background
+  Return $iBack
+
+End
+
+'' Tell the window manager this is a dock along a side of its screen: above the others, on every workspace, its
+'' size kept free of maximized windows. The type is read when a window is mapped: hide and show it again
+Private Sub MakeDock()
 
   Dim iWin As Integer = $hWin.Handle
+  Dim aRect As Integer[] = PanelRect()
+  Dim aStrut As New Integer[12]
+  Dim hOther As Screen
+  Dim iRootW, iRootH As Integer
 
-  X11.SetWindowProperty(iWin, "_NET_WM_WINDOW_TYPE", "ATOM", [X11.InternAtom("_NET_WM_WINDOW_TYPE_DOCK", True)])
+  ' the space is measured from the edges of the whole desktop, all screens together
+  For Each hOther In Screens
+    iRootW = Max(iRootW, hOther.X + hOther.Width)
+    iRootH = Max(iRootH, hOther.Y + hOther.Height)
+  Next
   ' left, right, top, bottom; then the start and end of each: left y, right y, top x, bottom x
-  X11.SetWindowProperty(iWin, "_NET_WM_STRUT", "CARDINAL", [0, 0, hScreen.Y + $iHeight, 0])
-  X11.SetWindowProperty(iWin, "_NET_WM_STRUT_PARTIAL", "CARDINAL", [0, 0, hScreen.Y + $iHeight, 0, 0, 0, 0, 0, hScreen.X, hScreen.X + hScreen.Width - 1, 0, 0])
+  Select Case $sSide
+    Case "bottom"
+      aStrut[3] = iRootH - ($hScreen.Y + $hScreen.Height) + $iHeight
+      aStrut[10] = $hScreen.X
+      aStrut[11] = $hScreen.X + $hScreen.Width - 1
+    Case "left"
+      aStrut[0] = $hScreen.X + $iHeight
+      aStrut[4] = $hScreen.Y
+      aStrut[5] = $hScreen.Y + $hScreen.Height - 1
+    Case "right"
+      aStrut[1] = iRootW - ($hScreen.X + $hScreen.Width) + $iHeight
+      aStrut[6] = $hScreen.Y
+      aStrut[7] = $hScreen.Y + $hScreen.Height - 1
+    Case Else
+      aStrut[2] = $hScreen.Y + $iHeight
+      aStrut[8] = $hScreen.X
+      aStrut[9] = $hScreen.X + $hScreen.Width - 1
+  End Select
+  X11.SetWindowProperty(iWin, "_NET_WM_WINDOW_TYPE", "ATOM", [X11.InternAtom("_NET_WM_WINDOW_TYPE_DOCK", True)])
+  X11.SetWindowProperty(iWin, "_NET_WM_STRUT", "CARDINAL", [aStrut[0], aStrut[1], aStrut[2], aStrut[3]])
+  X11.SetWindowProperty(iWin, "_NET_WM_STRUT_PARTIAL", "CARDINAL", aStrut)
   X11.SetWindowProperty(iWin, "_NET_WM_DESKTOP", "CARDINAL", [&HFFFFFFFF])
+  $hWin.Move(aRect[0], aRect[1], aRect[2], aRect[3])
   $hWin.Hide()
   X11.Flush()
   $hWin.Show()
-  $hWin.Move(hScreen.X, hScreen.Y, hScreen.Width, $iHeight)
+  $hWin.Move(aRect[0], aRect[1], aRect[2], aRect[3])
   X11.Flush()
+
+End
+
+'' A right click on an empty part of the panel: its own menu
+Public Sub Win_MouseDown()
+
+  If Mouse.Right Then PanelMenu()
+
+End
+
+Public Sub Empty_MouseDown()
+
+  If Mouse.Right Then PanelMenu()
+
+End
+
+Private Sub PanelMenu()
+
+  Dim hItem, hSub As Menu
+
+  For Each hItem In $hPanelMenu.Children
+    For Each hSub In hItem.Children
+      Select Case hSub.Tag
+        Case "top", "bottom", "left", "right"
+          hSub.Visible = hSub.Tag <> $sSide And SideFree(hSub.Tag)
+        Case "back-1", "back-2"
+          hSub.Visible = hSub.Tag <> "back" & CStr($iBack)
+        Case "colour"
+          hSub.Visible = True
+        Case Like "screen*"
+          hSub.Visible = hSub.Tag <> "screen" & CStr($iScreen)
+        Case Else
+          hSub.Visible = hSub.Tag <> $iHeight
+      End Select
+    Next
+  Next
+  $hPanelMenu.Popup()
+
+End
+
+'' The menu's choices, after it closed (while open it holds the mouse): saved, then the panel starts again
+Public Sub PanelSide_Click()
+
+  Dim sSide As String = Last.Tag
+
+  Wait 0.1
+  $hConf["Panel/Position"] = sSide
+  Restart()
+
+End
+
+Public Sub PanelScreen_Click()
+
+  Dim iScreen As Integer = CInt(Mid(Last.Tag, 7))
+
+  Wait 0.1
+  $hConf["Panel/Screen"] = iScreen
+  Restart()
+
+End
+
+Public Sub PanelSize_Click()
+
+  Dim iSize As Integer = Last.Tag
+
+  Wait 0.1
+  $hConf["Panel/Height"] = iSize
+  Restart()
+
+End
+
+Public Sub PanelColour_Click()
+
+  Wait 0.1
+  Dialog.Title = "The panel's background"
+  Dialog.Color = BackColor()
+  If Dialog.SelectColor() Then Return                   ' cancelled
+  $hConf["Panel/Background"] = Dialog.Color
+  If $iBack = -2 Then Env["DESKPANEL_MODE"] = "change"    ' from the system theme back to the colour mode's
+  Restart()
+
+End
+
+Public Sub PanelBack_Click()
+
+  Dim iBack As Integer = CInt(Mid(Last.Tag, 5))       ' back-1, back-2
+
+  Wait 0.1
+  $hConf["Panel/Background"] = iBack
+  If iBack = -2 Or If $iBack = -2 Then Env["DESKPANEL_MODE"] = "change"   ' another theme: it starts with that one
+  Restart()
 
 End
 
@@ -422,10 +690,16 @@ Private Sub Fill()
     hButton.Picture = WindowIcon(sId)
     hButton.Toggle = True
     hButton.Value = sId = sActive
-    hButton.Width = Min(240, Max(120, ($hWindows.Width - 4 * aIds.Count) / Max(1, aIds.Count)))
-    hButton.Text = Shorten(cWin["title"], hButton.Font, hButton.Width - $iIcon - 20)
-    hButton.Height = $iHeight - 4
-    If cWin["minimized"] Then hButton.Foreground = Color.LightForeground
+    If $bVertical Then
+      hButton.Resize($iHeight - 4, $iHeight - 4)        ' icons only, the title in the tooltip
+      If Not hButton.Picture Then hButton.Text = Left(cWin["title"], 2)
+    Else
+      hButton.Width = Min(240, Max(120, ($hWindows.Width - 4 * aIds.Count) / Max(1, aIds.Count)))
+      hButton.Text = Shorten(cWin["title"], hButton.Font, hButton.Width - $iIcon - 20)
+      hButton.Height = $iHeight - 4
+    Endif
+    If $iBack >= 0 And If Not hButton.Value Then hButton.Foreground = TextColor()   ' a pressed one is drawn by the theme
+    If cWin["minimized"] Then hButton.Foreground = Color.Merge(TextColor(), BackColor(), 0.5)
   Next
 
   $hSpaces.Children.Clear()
@@ -437,6 +711,7 @@ Private Sub Fill()
     hButton.Value = i = iSpace
     hButton.Tooltip = "Workspace " & CStr(i + 1)
     hButton.Resize($iHeight - 4, $iHeight - 4)
+    If $iBack >= 0 And If Not hButton.Value Then hButton.Foreground = TextColor()
   Next
   $bFilling = False
 
@@ -473,7 +748,11 @@ Private Sub MakePinned(sId As String)
   hButton.Picture = Icon(cKeys["Icon"])
   If Not hButton.Picture Then hButton.Text = Left(cKeys["Name"], 2)
   hButton.Tooltip = cKeys["Name"]
-  hButton.Resize($iHeight, $iHeight - 4)
+  If $bVertical Then
+    hButton.Resize($iHeight - 4, $iHeight)
+  Else
+    hButton.Resize($iHeight, $iHeight - 4)
+  Endif
 
 End
 
@@ -650,7 +929,11 @@ End
 
 Public Sub Tick_Timer()
 
-  $hClock.Text = Format(Now, $hConf["Clock/Format", "ddd d mmm  hh:nn"])
+  If $bVertical Then
+    $hClock.Text = Format(Now, "hh") & "\n" & Format(Now, "nn")   ' narrow: the time in two lines
+  Else
+    $hClock.Text = Format(Now, $hConf["Clock/Format", "ddd d mmm  hh:nn"])
+  Endif
   $hClock.Tooltip = Format(Now, "dddd d mmmm yyyy")
 
 End
@@ -726,7 +1009,7 @@ Public Sub XTrayStart_Timer()
   Dim iColor As Integer
 
   $hXTrayStart.Stop()
-  X11Systray.Show($hXTray.Handle, Color.Background)
+  X11Systray.Show($hXTray.Handle, BackColor())
   $hClock.Raise()                                       ' taking the tray's window moved it to the end: the clock goes last
   X11.Flush()
   pDisplay = XOpenDisplay(Null)
@@ -738,7 +1021,7 @@ Public Sub XTrayStart_Timer()
     Return
   Endif
   ' foreground, error, warning, success: red, green, blue each 0 to 65535
-  For Each iColor In [Color.Foreground, &HE01B24, &HF5C211, &H33D17A]
+  For Each iColor In [TextColor(), &HE01B24, &HF5C211, &H33D17A]
     aColors.Add(Color[iColor].Red * 257)
     aColors.Add(Color[iColor].Green * 257)
     aColors.Add(Color[iColor].Blue * 257)
@@ -751,21 +1034,30 @@ Catch
 
 End
 
-'' Called by X11Systray when its icons change: a square for each, side by side; the tray as wide as they are
+'' Called by X11Systray when its icons change: a square for each, side by side (one under the other at a side); the
+'' tray as long as they are
 Public Sub X11Systray_Arrange()
 
-  Dim i, x, iSize, iWidth As Integer
+  Dim i, iPos, iSize, iLength As Integer
 
   iSize = $iIcon
   For i = 0 To X11Systray.Count - 1
-    X11Systray[i].Move(x, ($hXTray.Height - iSize) \ 2, iSize, iSize)
-    x += iSize + 4
+    If $bVertical Then
+      X11Systray[i].Move(($hXTray.Width - iSize) \ 2, iPos, iSize, iSize)
+    Else
+      X11Systray[i].Move(iPos, ($hXTray.Height - iSize) \ 2, iSize, iSize)
+    Endif
+    iPos += iSize + 4
   Next
   If X11Systray.Count > $iXTrayCount Then XTrayDocked()
   $iXTrayCount = X11Systray.Count
-  iWidth = Max(0, x - 4)
-  If $hXTray.Width <> iWidth Then $hXTray.Width = iWidth
-  X11Systray.Move(0, 0, Max(1, iWidth), $hXTray.Height)
+  iLength = Max(1, iPos - 4)
+  If $bVertical Then
+    If $hXTray.Height <> iLength Then $hXTray.Height = iLength
+  Else
+    If $hXTray.Width <> iLength Then $hXTray.Width = iLength
+  Endif
+  X11Systray.Move(0, 0, Max(1, $hXTray.Width), Max(1, $hXTray.Height))
 
 End
 
@@ -821,7 +1113,7 @@ End
 
 Public Sub XTray_Arrange()
 
-  X11Systray.Move(0, 0, Max(1, $hXTray.Width), $hXTray.Height)
+  X11Systray.Move(0, 0, Max(1, $hXTray.Width), Max(1, $hXTray.Height))
 
 End
 
@@ -899,7 +1191,8 @@ Public Sub TrayScan_Timer()
     If Not hButton.Tooltip Then hButton.Tooltip = cProps["Name"]
     hPicture = TrayIcon(cProps["IconName"])
     hButton.Picture = hPicture
-    If cProps["Label"] Then
+    If $iBack >= 0 Then hButton.Foreground = TextColor()
+    If cProps["Label"] And If Not $bVertical Then
       hButton.Text = cProps["Label"]
       hButton.AutoResize = True
       hButton.Height = $iHeight - 4
@@ -933,7 +1226,7 @@ Private Sub PlainText(sMarkup As String) As String
 
 End
 
-'' Press and release go to the icon's program as the MATE applet sends them: the point below the icon where its
+'' Press and release go to the icon's program as the MATE applet sends them: the point next to the icon where its
 '' menu opens, the button, the time of the X event, the panel's side
 Public Sub TrayButton_MouseDown()
 
@@ -950,7 +1243,20 @@ End
 Private Sub TrayMouse(hButton As ToolButton, sMethod As String)
 
   If Mouse.Button < 1 Or If Mouse.Button > 3 Then Return
-  Try DBus.Session._CallMethod(hButton.Tag[0], hButton.Tag[1], TrayInterface, sMethod, "iiuui", "", [hButton.ScreenX, hButton.ScreenY + hButton.Height, Mouse.Button, X11.Time, TrayTop])
+  Dim aWhere As Integer[]
+
+  ' where the menu opens, next to the icon on the screen's side; the side as GtkPositionType: left 0, right 1, top 2, bottom 3
+  Select Case $sSide
+    Case "bottom"
+      aWhere = [hButton.ScreenX, hButton.ScreenY, 3]
+    Case "left"
+      aWhere = [hButton.ScreenX + hButton.Width, hButton.ScreenY, 0]
+    Case "right"
+      aWhere = [hButton.ScreenX, hButton.ScreenY, 1]
+    Case Else
+      aWhere = [hButton.ScreenX, hButton.ScreenY + hButton.Height, 2]
+  End Select
+  Try DBus.Session._CallMethod(hButton.Tag[0], hButton.Tag[1], TrayInterface, sMethod, "iiuui", "", [aWhere[0], aWhere[1], Mouse.Button, X11.Time, aWhere[2]])
   If Error Then Error "deskpanel: the tray icon of "; hButton.Tag[0]; " did not take the click: "; Error.Text
 
 End
@@ -1007,7 +1313,7 @@ Private Sub TrayIcon(sIcon As String) As Picture
     Try hImage = Image.Load(sPath)
     If hImage And If hImage.Width <> iSize Or hImage.Height <> iSize Then hImage = hImage.Stretch(iSize, iSize)
     If hImage And If sPath Like "*-symbolic.*" Then
-      iColor = Color.Foreground
+      iColor = TextColor()
       For y = 0 To hImage.Height - 1
         For x = 0 To hImage.Width - 1
           hImage[x, y] = Color.SetAlpha(iColor, Color.GetAlpha(hImage[x, y]))
