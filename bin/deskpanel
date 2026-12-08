@@ -481,6 +481,15 @@ Private Sub TextColor() As Integer
 
 End
 
+'' The text of a button on a colour of your own: a pressed one has the theme's background (dark in the dark theme), so
+'' the theme's text; the others are on the panel's colour. Inherited from the panel, a pressed one was black on black
+Private Sub ButtonText(bPressed As Boolean) As Integer
+
+  If bPressed Then Return Color.Foreground
+  Return TextColor()
+
+End
+
 '' The background colour: the theme's or the one chosen
 Private Sub BackColor() As Integer
 
@@ -1099,7 +1108,7 @@ Private Sub Fill()
       hButton.Text = Shorten(cWin["title"], hButton.Font, hButton.Width - $iIcon - 20)
       hButton.Height = $iHeight - 4
     Endif
-    If $iBack >= 0 And If Not hButton.Value Then hButton.Foreground = TextColor()   ' a pressed one is drawn by the theme
+    If $iBack >= 0 Then hButton.Foreground = ButtonText(hButton.Value)
     If cWin["minimized"] Then hButton.Foreground = Color.Merge(TextColor(), BackColor(), 0.5)
   Next
 
@@ -1112,7 +1121,7 @@ Private Sub Fill()
     hButton.Value = i = iSpace
     hButton.Tooltip = "Workspace " & CStr(i + 1)
     hButton.Resize($iHeight - 4, $iHeight - 4)
-    If $iBack >= 0 And If Not hButton.Value Then hButton.Foreground = TextColor()
+    If $iBack >= 0 Then hButton.Foreground = ButtonText(hButton.Value)
   Next
   $bFilling = False
 
