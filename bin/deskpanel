@@ -26,7 +26,8 @@
 ' (desklaunchpinned), and the colour mode (deskmode) as desklist does. Pinning is done in desklaunch.
 '
 ' Settings, ~/.gshdesktop/config/deskpanel.conf:
-'   Panel/Screen      the screen it is on, from 0 (default 0, the first one)
+'   Panel/Screen      the screen it is on, by its connector (HDMI-A-1, DisplayPort-0...): the panel makes it the
+'                     system's primary screen (xrandr --primary) each time it starts. Default: the primary one
 '   Panel/Position    top, bottom, left or right (default top); at the left or right it shows icons only
 '   Panel/Height      its size across in pixels: the height at the top or bottom, the width at a side (default 32)
 '   Panel/Background  -1 the desktop's colour mode (default), -2 always the system theme, or a colour (integer)
@@ -81,6 +82,8 @@ Private $bVertical As Boolean                           ' at the left or right: 
 Private $iBack As Integer                               ' -1 the colour mode's background, -2 the system theme's, or a colour
 Private $hScreen As Screen
 Private $iScreen As Integer
+Private $aOutputs As String[]                           ' the connector of each screen, by Screens index
+Private $sPrimary As String                             ' the system's primary screen, its connector
 Private $hPanelMenu As Menu                             ' the right click menu of the panel itself
 Private $iIcon As Integer                               ' icon size: the height less a margin
 Private $hWin As Window
@@ -290,15 +293,20 @@ Private Sub MakeWindow()
 
   Dim sName As String
 
-  Dim iScreen As Integer = $hConf["Panel/Screen", 0]
+  Dim iScreen As Integer
   Dim hSpring As Panel
   Dim iArrange As Integer
   Dim hMenu As Menu
   Dim sItem As String
   Dim iItem As Integer
 
-  If iScreen < 0 Or If iScreen >= Screens.Count Then iScreen = 0
+  ReadOutputs()
+  iScreen = -1
+  If $hConf["Panel/Screen", ""] Then iScreen = $aOutputs.Find($hConf["Panel/Screen", ""])
+  If iScreen < 0 Then iScreen = $aOutputs.Find($sPrimary)   ' none chosen, or that screen is gone: the primary
+  If iScreen < 0 Then iScreen = 0
   $iScreen = iScreen
+  If $aOutputs[iScreen] And If $aOutputs[iScreen] <> $sPrimary Then SetPrimary($aOutputs[iScreen])
   $hScreen = Screens[iScreen]
   If Not SideFree($sSide) Then $sSide = "top"          ' another screen there now: the top, which is free here
   If Not SideFree($sSide) Then $sSide = "bottom"
@@ -409,7 +417,7 @@ Private Sub MakeWindow()
   hMenu.Text = "Screen"
   For iItem = 0 To Screens.Count - 1
     With New Menu(hMenu) As "PanelScreen"
-      .Text = "Screen " & CStr(iItem + 1) & "  (" & CStr(Screens[iItem].Width) & "×" & CStr(Screens[iItem].Height) & IIf(Screens[iItem].X = 0 And Screens[iItem].Y = 0, ", at the top left", "") & ")"
+      .Text = "Screen " & CStr(iItem + 1) & ": " & If($aOutputs[iItem], $aOutputs[iItem] & ", ", "") & CStr(Screens[iItem].Width) & "×" & CStr(Screens[iItem].Height) & If($aOutputs[iItem] And $aOutputs[iItem] = $sPrimary, "  (primary)", "")
       .Tag = "screen" & CStr(iItem)
     End With
   Next
@@ -620,13 +628,52 @@ Public Sub PanelSide_Click()
 
 End
 
+'' The panel moves there, and that screen becomes the system's primary one
 Public Sub PanelScreen_Click()
 
   Dim iScreen As Integer = CInt(Mid(Last.Tag, 7))
 
   Wait 0.1
-  $hConf["Panel/Screen"] = iScreen
+  If Not $aOutputs[iScreen] Then Return                 ' xrandr does not know it: no name to keep
+  $hConf["Panel/Screen"] = $aOutputs[iScreen]
+  SetPrimary($aOutputs[iScreen])
   Restart()
+
+End
+
+'' The connector of each screen, matched by its place and size, and which one is primary, from xrandr --listmonitors:
+''  0: +*HDMI-A-1 1920/480x1080/270+0+0  HDMI-A-1
+Private Sub ReadOutputs()
+
+  Dim sOut, sLine, sGeom As String
+  Dim aField, aSize As String[]
+  Dim i As Integer
+
+  $aOutputs = New String[Screens.Count]
+  $sPrimary = ""
+  Try Exec ["xrandr", "--listmonitors"] To sOut
+  For Each sLine In Split(sOut, "\n")
+    aField = Split(Trim(sLine), " ", "", True)
+    If aField.Count < 4 Or If Not (aField[0] Ends ":") Then Continue
+    If InStr(aField[1], "*") Then $sPrimary = aField[3]
+    sGeom = aField[2]                                   ' 1920/480x1080/270+0+0
+    aSize = Split(Replace(Replace(sGeom, "x", "+"), "/", "+"), "+")   ' 1920 480 1080 270 0 0
+    If aSize.Count < 6 Then Continue
+    For i = 0 To Screens.Count - 1
+      If Screens[i].X = CInt(aSize[4]) And Screens[i].Y = CInt(aSize[5]) And Screens[i].Width = CInt(aSize[0]) And Screens[i].Height = CInt(aSize[2]) Then $aOutputs[i] = aField[3]
+    Next
+  Next
+
+End
+
+'' The system's primary screen: windows, dialogs and programs that ask for the primary screen open there
+Private Sub SetPrimary(sOutput As String)
+
+  Exec ["xrandr", "--output", sOutput, "--primary"] Wait
+  $sPrimary = sOutput
+
+Catch
+  Error "deskpanel: cannot make "; sOutput; " the primary screen: "; Error.Text
 
 End
 
