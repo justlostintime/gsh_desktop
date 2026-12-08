@@ -8,6 +8,9 @@
 #   ./install.sh --uninstall  stop deskd and remove what install.sh put there
 #
 # The installed programs are copies: edit them here and install again.
+#
+# Copyright (C) 2026 Brian G - part of gsh_desktop, GNU General Public License version 3 or later, see LICENSE
+# SPDX-License-Identifier: GPL-3.0-or-later
 set -e
 cd "$(dirname "$(readlink -f "$0")")"
 BIN="${XDG_BIN_HOME:-$HOME/.local/bin}"

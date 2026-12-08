@@ -85,3 +85,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 - Autostart: install and uninstall tested in a scratch folder, the entry validates; what deskd does when the X server
   ends at logout is not tested yet.
 - Not packaged yet, and not part of the gsh package.
+
+## License
+
+Copyright (C) 2026 Brian G. gsh_desktop is free software under the
+[GNU General Public License version 3](LICENSE) or (at your option) any later version.

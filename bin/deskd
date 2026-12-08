@@ -36,6 +36,12 @@
 ' (#!/usr/bin/env -S gsh -u --) reads the variables above as shown.
 '
 ' X11 only: on Wayland other programs' windows can not be watched. Needs gb.desktop and gb.desktop.x11.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 3 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-3.0-or-later
 
 Class Shm
 Class ShmMem
