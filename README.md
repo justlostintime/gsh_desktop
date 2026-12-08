@@ -1,6 +1,13 @@
 # gsh_desktop
 
+> **In development.** This is an early iteration: it runs as helpers inside a normal MATE session and does not
+> replace your desktop. Expect changes to the programs, options and variables.
+
 A Linux desktop environment scripted with gsh. Work in progress: X11 inside MATE first.
+
+Needs [gsh](https://github.com/justlostintime/gsh) 1.8.5 (revision 15 or later) with the shmmem library,
+Gambas 3 with gb.gtk3, gb.desktop and gb.desktop.x11, and an X11 session (Wayland is refused).
+Install with `./install.sh`, remove with `./install.sh --uninstall`.
 
 ## Parts
 
