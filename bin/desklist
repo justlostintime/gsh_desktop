@@ -363,8 +363,8 @@ Public Sub Grid_Menu()
 
   $sMenuId = RowId(iRow)
   MenuLog("menu: mouse " & CStr(Mouse.ScreenY) & ", grid " & CStr($hGrid.ScreenY) & ", row " & CStr(iRow) & ", window " & $sMenuId)
-  For Each hItem In $hMenu.Children                     ' the window actions need a window, the colours do not
-    If hItem <> $hModeMenu And If hItem.Text <> "" Then hItem.Enabled = $sMenuId <> ""
+  For Each hItem In $hMenu.Children                     ' the window actions only on a window, the colours always
+    If hItem <> $hModeMenu Then hItem.Visible = $sMenuId <> ""
   Next
   If $sMenuId Then
     $hGrid.Row = iRow
@@ -376,12 +376,13 @@ Public Sub Grid_Menu()
     $hSpaceMenu.Children.Clear()
     iCount = Shm["deskworkspaces"]
     For i = 0 To iCount - 1
+      If cWin And If cWin["desktop"] = i Then Continue    ' not the one it is on
       With New Menu($hSpaceMenu) As "MenuSpace"
         .Text = "Workspace " & CStr(i + 1)
         .Tag = i
-        If cWin Then .Enabled = cWin["desktop"] <> i
       End With
     Next
+    $hSpaceMenu.Visible = $hSpaceMenu.Children.Count > 0
   Endif
   $hMenu.Popup()
   Stop Event
