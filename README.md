@@ -86,7 +86,12 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   ends at logout is not tested yet.
 - Not packaged yet, and not part of the gsh package.
 
+
 ## License
 
-Copyright (C) 2026 Brian G. gsh_desktop is free software under the
-[GNU General Public License version 3](LICENSE) or (at your option) any later version.
+Copyright (C) 2026 Brian G
+
+gsh_desktop is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation, either version 2 of the License, or (at your option) any later
+version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the [GNU General Public License](LICENSE).
