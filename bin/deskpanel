@@ -384,7 +384,7 @@ Private Sub MakeWindow()
   For Each sItem In Split(Sizes)
     With New Menu(hMenu) As "PanelSize"
       .Text = sItem & " px"
-      .Tag = CInt(sItem)
+      .Tag = "size" & sItem                             ' every tag is a String: PanelMenu compares them as text
     End With
   Next
   hMenu = New Menu($hPanelMenu)
@@ -535,7 +535,7 @@ Private Sub PanelMenu()
 
   For Each hItem In $hPanelMenu.Children
     For Each hSub In hItem.Children
-      Select Case hSub.Tag
+      Select Case CStr(hSub.Tag)
         Case "top", "bottom", "left", "right"
           hSub.Visible = hSub.Tag <> $sSide And SideFree(hSub.Tag)
         Case "back-1", "back-2"
@@ -544,12 +544,15 @@ Private Sub PanelMenu()
           hSub.Visible = True
         Case Like "screen*"
           hSub.Visible = hSub.Tag <> "screen" & CStr($iScreen)
-        Case Else
-          hSub.Visible = hSub.Tag <> $iHeight
+        Case Like "size*"
+          hSub.Visible = hSub.Tag <> "size" & CStr($iHeight)
       End Select
     Next
   Next
   $hPanelMenu.Popup()
+
+Catch
+  Error "deskpanel: the panel's menu failed: "; Error.Text
 
 End
 
@@ -576,7 +579,7 @@ End
 
 Public Sub PanelSize_Click()
 
-  Dim iSize As Integer = Last.Tag
+  Dim iSize As Integer = CInt(Mid(Last.Tag, 5))
 
   Wait 0.1
   $hConf["Panel/Height"] = iSize
