@@ -44,6 +44,8 @@ Use "gb.desktop", "gb.desktop.x11", "westwood.shmmem:2.4", "gb.signal"
 Private Const DeskMemSize As Long = 8000000             ' the segment, when deskd makes it: bytes for the values
 Private Const DeskSymbols As Integer = 2000             ' and how many variables
 Private Const ScanDelay As Integer = 25                 ' ms: events come in bursts, often twice; one scan after them
+Private Const TitleDelay As Integer = 500                ' ms: at most two scans a second for title changes alone, a
+                                                        ' terminal's busy spinner changes its title many times a second
 Private Const SettleDelay As Integer = 300              ' ms: a new window often gets its title just after it shows
 Private Const Variables As String = "deskwindows,deskactive,deskactivetitle,deskworkspace,deskworkspaces,desktheme,deskthemename,deskevent,deskpid"
 
@@ -56,11 +58,13 @@ Private $bEnded As Boolean
 Private $hWatcher As DesktopWatcher
 Private $hScan As Timer
 Private $hSettle As Timer                               ' one more scan after a window opened
+Private $hTitle As Timer                                ' a scan for title changes, not more often than TitleDelay
 Private $hTheme As Timer                                ' reads the theme after gsettings reports changes
 
 ' The state at the last scan, to find what changed
 Private $cWindows As New Collection                     ' id -> Collection of its properties
 Private $sActive As String
+Private $sActiveTitle As String
 Private $iWorkspace As Integer = -1
 Private $iWorkspaces As Integer = -1
 Private $iCurrent As Integer                            ' the workspace given to handlers
@@ -126,6 +130,8 @@ Public Sub Main()
 
   $hScan = New Timer As "Rescan"
   $hScan.Delay = ScanDelay
+  $hTitle = New Timer As "TitleScan"
+  $hTitle.Delay = TitleDelay
   $hSettle = New Timer As "Settle"
   $hSettle.Delay = SettleDelay
   $hWatcher = New DesktopWatcher As "Watcher"
@@ -190,7 +196,14 @@ Public Sub Watcher_ActiveWindow()
 End
 
 Public Sub Watcher_WindowName((Window) As DesktopWindow)
+  If Not $hTitle.Enabled Then $hTitle.Start()           ' not restarted: a steady stream of titles still scans
+End
+
+Public Sub TitleScan_Timer()
+
+  $hTitle.Stop()
   Later()
+
 End
 
 Public Sub Watcher_WindowState((Window) As DesktopWindow)
@@ -333,15 +346,18 @@ Private Sub ReadDesktop(bEvents As Boolean)
   If iId Then sActive = WindowId(iId)
   If Not cNow.Exist(sActive) Then sActive = ""          ' the desktop or a panel: no window of yours is active
 
-  Shm["deskwindows"] = cNow
-  Shm["deskactive"] = sActive
+  ' Only what changed: every write wakes the programs watching the variable, such as desklist
+  If Not bEvents Or If Not SameWindows(cNow, $cWindows) Then Shm["deskwindows"] = cNow
   If sActive Then                                       ' not If(): it evaluates both values, cNow[""] is Null
-    Shm["deskactivetitle"] = cNow[sActive]["title"]
+    sTitle = cNow[sActive]["title"]
   Else
-    Shm["deskactivetitle"] = ""
+    sTitle = ""
   Endif
-  Shm["deskworkspace"] = iWorkspace
-  Shm["deskworkspaces"] = iWorkspaces
+  If Not bEvents Or If sActive <> $sActive Then Shm["deskactive"] = sActive
+  If Not bEvents Or If sTitle <> $sActiveTitle Then Shm["deskactivetitle"] = sTitle
+  $sActiveTitle = sTitle
+  If Not bEvents Or If iWorkspace <> $iWorkspace Then Shm["deskworkspace"] = iWorkspace
+  If Not bEvents Or If iWorkspaces <> $iWorkspaces Then Shm["deskworkspaces"] = iWorkspaces
 
   If bEvents Then
     $iCurrent = iWorkspace                              ' DESK_WORKSPACE of the handlers run below
@@ -400,6 +416,25 @@ Private Sub RootValue(sWhat As String) As Integer
     Try iValue = Desktop.Count
   Endif
   Return iValue
+
+End
+
+'' The same windows with the same properties
+Private Sub SameWindows(cA As Collection, cB As Collection) As Boolean
+
+  Dim cWin, cOther As Collection
+  Dim vValue As Variant
+
+  If cA.Count <> cB.Count Then Return False
+  For Each cWin In cA
+    If Not cB.Exist(cA.Key) Then Return False
+    cOther = cB[cA.Key]
+    If cWin.Count <> cOther.Count Then Return False
+    For Each vValue In cWin
+      If Not cOther.Exist(cWin.Key) Or If cOther[cWin.Key] <> vValue Then Return False
+    Next
+  Next
+  Return True
 
 End
 
@@ -484,6 +519,7 @@ Private Sub Finish()
   $bEnded = True
   If $hScan Then $hScan.Stop()
   If $hSettle Then $hSettle.Stop()
+  If $hTitle Then $hTitle.Stop()
   If $hTheme Then $hTheme.Stop()
   For Each hProcess In $aMonitors
     Try hProcess.Kill()

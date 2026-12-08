@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=gsh desktop window list
+Comment=The window list of the gsh desktop, dark by default
+Exec=@BINDIR@/desklist
+Icon=preferences-system-windows
+Terminal=false
+X-MATE-Autostart-enabled=true
+X-MATE-Autostart-Delay=4
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=4

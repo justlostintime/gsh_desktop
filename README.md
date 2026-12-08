@@ -22,6 +22,8 @@ A Linux desktop environment scripted with gsh. Work in progress: X11 inside MATE
   the MATE theme is), `light`, or `system` (the desktop theme as it is). desklist runs with
   `GTK_THEME=Adwaita:dark` or `Adwaita`, so its menus and scroll bars follow too; when the mode changes it starts
   again in the same process with the new colours (GTK reads `GTK_THEME` only when it starts).
+- `share/gsh-desklist.desktop` - starts the window list at login, 4 s after login. Starting `desklist` while one
+  runs brings the running one to the front.
 - `share/gsh-deskd.desktop` - the autostart entry: deskd starts at login, 2 s after the session, once the window
   manager runs. MATE's Startup Applications shows it and can turn it off.
 - `install.sh` - copies `bin/*` to `~/.local/bin` and the autostart entry to `~/.config/autostart`;
@@ -69,7 +71,8 @@ A Linux desktop environment scripted with gsh. Work in progress: X11 inside MATE
 
 - deskd works on its own shmmem segment: events, `-p`, and the image keeping other programs' variables are tested.
 - deskwin: every action tested on a test window; `showdesktop` not tried on the live desktop.
-- desklist: dark and light tested in a test segment, the mode is kept in the image; the right click menu not tried yet.
+- desklist: dark and light tested in a test segment, the mode is kept in the image; the right click menu tried by the user; items that do not apply are hidden.
+- deskd scans for title changes at most twice a second (a terminal's busy spinner changes its title many times a second), and writes a variable only when its value changed.
 - Autostart: install and uninstall tested in a scratch folder, the entry validates; what deskd does when the X server
   ends at logout is not tested yet.
 - Not packaged yet, and not part of the gsh package.
