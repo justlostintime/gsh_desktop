@@ -139,8 +139,8 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
 - Autostart: install and uninstall tested in a scratch folder, the entry validates; what deskd does when the X server
   ends at logout is not tested yet.
 - desknotify: tested with notify-send and direct D-Bus calls: plain, markup, actions, critical, replace, close by
-  the program (reason 3), expiry (reason 1), focus kept by the window in use, started by D-Bus; clicks not yet
-  tried by the user.
+  the program (reason 3), expiry (reason 1), focus kept by the window in use, started by D-Bus; clicks on the
+  pop-ups and their buttons tried by the user.
 - Not packaged yet, and not part of the gsh package.
 
 
