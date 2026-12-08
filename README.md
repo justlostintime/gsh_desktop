@@ -9,6 +9,8 @@ Needs [gsh](https://github.com/justlostintime/gsh) 1.8.5 (revision 15 or later) 
 Gambas 3 with gb.gtk3, gb.desktop and gb.desktop.x11, and an X11 session (Wayland is refused).
 Install with `./install.sh`, remove with `./install.sh --uninstall`.
 
+Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
+
 ## Parts
 
 - `bin/deskd` - the desktop daemon. It watches the X11 desktop (windows, the active window, workspaces and the
