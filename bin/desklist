@@ -84,7 +84,7 @@ Public Sub Main()
   Attach()
   Themed(Mode())                                        ' does not return when it starts again with other colours
 
-  File.Save($sPidFile, CStr(Application.Id))            ' after Themed: a start again keeps the pid
+  File.Save($sPidFile, CStr(Application.Id) & "\n")          ' after Themed: a start again keeps the pid
   Signal[Signal.SIGINT].Catch
   Signal[Signal.SIGTERM].Catch
   Signal[Signal.SIGHUP].Catch
