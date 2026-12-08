@@ -969,6 +969,164 @@ Private Sub MakeAppsMenu()
     hItem.Text = "No programs found"
     hItem.Enabled = False
   Endif
+  SessionItems()
+
+End
+
+'' Lock, switch user, log out, suspend, restart, shut down: only those this system can do
+Private Sub SessionItems()
+
+  Dim aItem As String[]
+  Dim hItem As Menu
+  Dim bLine As Boolean
+
+  For Each aItem In SessionList()
+    If SessionHidden(aItem[0]) Then Continue
+    Select Case aItem[0]
+      Case "lock"
+        If Not System.Find("mate-screensaver-command") And If Not System.Find("xdg-screensaver") Then Continue
+      Case "switch"
+        If Not System.Find("dm-tool") Or If Not Env["XDG_SEAT_PATH"] Then Continue
+      Case "suspend"
+        If Login1("CanSuspend") <> "yes" Then Continue
+      Case "reboot"
+        If Login1("CanReboot") <> "yes" Then Continue
+      Case "shutdown"
+        If Login1("CanPowerOff") <> "yes" Then Continue
+    End Select
+    If Not bLine Then
+      hItem = New Menu($hAppsMenu)                      ' a line, when there is something under it
+      bLine = True
+    Endif
+    hItem = New Menu($hAppsMenu) As "SessionItem"
+    hItem.Text = aItem[1]
+    hItem.Tag = aItem[0]
+    Try hItem.Picture = Icon(aItem[2])
+  Next
+
+End
+
+Private Sub SessionList() As String[][]
+
+  Return [["lock", "Lock Screen", "system-lock-screen"], ["switch", "Switch User", "system-users"], ["logout", "Log Out…", "system-log-out"], ["suspend", "Suspend", "system-suspend"], ["reboot", "Restart…", "system-reboot"], ["shutdown", "Shut Down…", "system-shutdown"]]
+
+End
+
+'' Turned off in the logo's right click menu: Session/Hidden in deskpanel.conf, the actions' names with commas
+Private Sub SessionHidden(sAction As String) As Boolean
+
+  Return InStr("," & $hConf["Session/Hidden", ""] & ",", "," & sAction & ",") > 0
+
+End
+
+'' A right click on the logo: which session items the menu shows (off on a computer used remotely, say)
+Public Sub Apps_Menu()
+
+  Dim hMenu, hItem As Menu
+  Dim aItem As String[]
+
+  hMenu = New Menu($hWin, True)
+  hItem = New Menu(hMenu)
+  hItem.Text = "Show in the menu:"
+  hItem.Enabled = False
+  For Each aItem In SessionList()
+    hItem = New Menu(hMenu) As "SessionShow"
+    hItem.Text = Replace(aItem[1], "…", "")
+    hItem.Tag = aItem[0]
+    hItem.Toggle = True
+    hItem.Checked = Not SessionHidden(aItem[0])
+  Next
+  hMenu.Popup()
+  Stop Event
+
+Catch
+  Error "deskpanel: the logo's menu failed: "; Error.Text
+
+End
+
+Public Sub SessionShow_Click()
+
+  Dim aHidden As New String[]
+  Dim aItem As String[]
+  Dim sAction As String = Last.Tag
+  Dim bShow As Boolean = Not SessionHidden(sAction)    ' as it was: the click turns it over
+
+  For Each aItem In SessionList()
+    If aItem[0] = sAction Then
+      If bShow Then aHidden.Add(aItem[0])
+    Else If SessionHidden(aItem[0]) Then
+      aHidden.Add(aItem[0])
+    Endif
+  Next
+  $hConf["Session/Hidden"] = aHidden.Join(",")
+  $hConf.Save()
+  $sAppsStamp = ""                                      ' the applications menu is made again on its next click
+
+End
+
+'' What logind says this user may do now: "yes", "no", "challenge" (a password)...
+Private Sub Login1(sMethod As String) As String
+
+  Dim sOut As String
+
+  Exec ["gdbus", "call", "--system", "--dest", "org.freedesktop.login1", "--object-path", "/org/freedesktop/login1", "--method", "org.freedesktop.login1.Manager." & sMethod] To sOut
+  Return Replace(Replace(Replace(Trim(sOut), "('", ""), "',)", ""), "'", "")
+
+Catch
+  Return "no"
+
+End
+
+Public Sub SessionItem_Click()
+
+  Dim sAction As String = Last.Tag
+  Dim sQuestion As String
+
+  Select Case sAction
+    Case "logout"
+      sQuestion = "Log out now?\n\nPrograms are asked to close first."
+    Case "reboot"
+      sQuestion = "Restart the computer now?"
+    Case "shutdown"
+      sQuestion = "Shut the computer down now?"
+  End Select
+  If sQuestion Then
+    If Message.Question(sQuestion, Mid(Last.Text, 1, Len(Last.Text) - 1), "Cancel") <> 1 Then Return
+  Endif
+
+  Select Case sAction
+    Case "lock"
+      If System.Find("mate-screensaver-command") Then
+        Exec ["mate-screensaver-command", "-l"]
+      Else
+        Exec ["xdg-screensaver", "lock"]
+      Endif
+    Case "switch"
+      Exec ["dm-tool", "switch-to-greeter"]
+    Case "suspend"
+      Exec ["systemctl", "suspend"]
+    Case "logout"
+      If Not Session("Logout", "uint32 1") Then Exec ["loginctl", "terminate-session", Env["XDG_SESSION_ID"]]   ' 1: no second question
+    Case "reboot"
+      If Not Session("RequestReboot") Then Exec ["systemctl", "reboot"]
+    Case "shutdown"
+      If Not Session("RequestShutdown") Then Exec ["systemctl", "poweroff"]
+  End Select
+
+Catch
+  Error "deskpanel: "; sAction; " failed: "; Error.Text
+
+End
+
+'' Through the session manager, so programs can save and ask; False when there is none (a session without MATE's)
+Private Sub Session(sMethod As String, Optional sArg As String) As Boolean
+
+  Dim aCmd As String[] = ["gdbus", "call", "--session", "--dest", "org.gnome.SessionManager", "--object-path", "/org/gnome/SessionManager", "--method", "org.gnome.SessionManager." & sMethod]
+  Dim hProcess As Process
+
+  If sArg Then aCmd.Add(sArg)
+  hProcess = Exec aCmd Wait
+  Return hProcess.Value = 0
 
 End
 
