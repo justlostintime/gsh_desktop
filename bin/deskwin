@@ -97,7 +97,7 @@ End
 Private Sub List()
 
   Dim hWin As DesktopWindow
-  Dim iActive As Integer = Desktop.ActiveWindow
+  Dim iActive As Integer = ActiveId()
   Dim sState As String
 
   For Each hWin In Windows()
@@ -111,6 +111,16 @@ Private Sub List()
     Print Left(sState & Space(15), 15); Pad(CStr(hWin.X), 5); ","; Pad(CStr(hWin.Y), 5); " ";
     Print hWin.Width; "x"; hWin.Height; "  "; Title(hWin)
   Next
+
+End
+
+'' The active window, 0 when there is none: Desktop.ActiveWindow fails while the window manager has not set one
+Private Sub ActiveId() As Integer
+
+  Dim iId As Integer
+
+  Try iId = Desktop.ActiveWindow
+  Return iId
 
 End
 
@@ -147,7 +157,7 @@ Private Sub FindOne(sWhich As String) As DesktopWindow
   Dim bId As Boolean
 
   If LCase(sWhich) = "active" Then
-    iId = Desktop.ActiveWindow
+    iId = ActiveId()
     bId = True
   Else If sWhich Like "0[xX]*" And If IsHex(Mid$(sWhich, 3)) Then
     iId = Val("&H" & Mid$(sWhich, 3))

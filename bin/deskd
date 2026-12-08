@@ -296,7 +296,10 @@ Private Sub ReadDesktop(bEvents As Boolean)
   Dim hWin As DesktopWindow
   Dim sId, sActive, sTitle As String
   Dim iWorkspace, iWorkspaces As Integer
+  Dim iId As Integer
 
+  iWorkspace = RootValue("current")
+  iWorkspaces = RootValue("count")
   For Each hWin In Desktop.Windows
     Try hWin.Refresh()
     If Error Then Continue                              ' closed while we looked
@@ -309,7 +312,7 @@ Private Sub ReadDesktop(bEvents As Boolean)
     cWin["w"] = hWin.Width
     cWin["h"] = hWin.Height
     ' A window on another workspace is hidden, which reads as minimized: it keeps the state it had
-    If hWin.Desktop >= 0 And If hWin.Desktop <> Desktop.Current And If $cWindows.Exist(WindowId(hWin.Id)) Then
+    If hWin.Desktop >= 0 And If hWin.Desktop <> iWorkspace And If $cWindows.Exist(WindowId(hWin.Id)) Then
       cWin["minimized"] = $cWindows[WindowId(hWin.Id)]["minimized"]
     Else
       cWin["minimized"] = hWin.Minimized
@@ -326,10 +329,9 @@ Private Sub ReadDesktop(bEvents As Boolean)
     Endif
   Next
 
-  sActive = If(Desktop.ActiveWindow, WindowId(Desktop.ActiveWindow), "")
+  iId = ActiveId()
+  If iId Then sActive = WindowId(iId)
   If Not cNow.Exist(sActive) Then sActive = ""          ' the desktop or a panel: no window of yours is active
-  iWorkspace = Desktop.Current
-  iWorkspaces = Desktop.Count
 
   Shm["deskwindows"] = cNow
   Shm["deskactive"] = sActive
@@ -370,6 +372,34 @@ Private Sub ReadDesktop(bEvents As Boolean)
   $sActive = sActive
   $iWorkspace = iWorkspace
   $iWorkspaces = iWorkspaces
+
+Catch                                                   ' an X11 error: the next event scans again. Not caught, Gambas
+  Note("reading the desktop failed: " & Error.Text & " " & Error.Where)   ' shows an error box and deskd stops working
+
+End
+
+'' The active window, 0 when there is none. Desktop.ActiveWindow fails with "Not an object" while the root window has
+'' no _NET_ACTIVE_WINDOW, at login before the window manager set it
+Private Sub ActiveId() As Integer
+
+  Dim iId As Integer
+
+  Try iId = Desktop.ActiveWindow
+  Return iId
+
+End
+
+'' The current workspace or the number of workspaces; -1 while the window manager has not set them yet
+Private Sub RootValue(sWhat As String) As Integer
+
+  Dim iValue As Integer = -1
+
+  If sWhat = "current" Then
+    Try iValue = Desktop.Current
+  Else
+    Try iValue = Desktop.Count
+  Endif
+  Return iValue
 
 End
 
