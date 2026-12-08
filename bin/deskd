@@ -1,0 +1,490 @@
+#!/usr/bin/env -S gsh -u --
+' deskd: the desktop daemon of gsh. It watches the X11 desktop and publishes its state as shared variables, so every
+' gsh session and script sees it, and runs your handler scripts when something happens.
+'
+' Usage:  deskd [-v] [segment]    run it, in gsh's segment (User.Name & "gsh") or the one named; -v prints the events
+'         deskd -q [segment]      stop the deskd running for that segment
+'
+' Variables, kept up to date while deskd runs and freed when it ends:
+'   $deskwindows       Collection: window id -> Collection of title, desktop, x, y, w, h, minimized, maximized,
+'                      fullscreen. Windows with skip taskbar set (the desktop, panels) are left out
+'   $deskactive        id of the active window, "" when none; $deskactivetitle its title
+'   $deskworkspace     the current workspace, from 0; $deskworkspaces how many there are
+'   $desktheme         dark or light: the color-scheme the desktop portal reports (org.gnome.desktop.interface
+'                      color-scheme) when it is set, else dark when MATE's GTK theme has dark in its name.
+'                      $deskthemename is that GTK theme. Everything of the gsh desktop follows $desktheme
+'   $deskevent         the last event, "window_opened 0x03e00007" and so on
+'   $deskpid           the process id of deskd
+' Window ids are written the way wmctrl writes them, 0x and 8 hex digits.
+'
+' Events: window_opened, window_closed, window_activated, window_title, window_state (minimized, maximized or
+' fullscreen changed), workspace_changed, workspaces_changed, theme_changed. For each, deskd runs
+' ~/vars/desk/<event> and then ~/vars/desk/any when they exist and are executable, without waiting for them. A
+' window event passes the window id and title as arguments, a workspace event the number, theme_changed dark or
+' light and the GTK theme; any gets the event name first. The environment has DESK_EVENT, DESK_WINDOW,
+' DESK_TITLE, DESK_WORKSPACE and DESK_THEME. A handler can be a gsh script
+' (#!/usr/bin/env gsh), which reads the variables above with $.
+'
+' X11 only: on Wayland other programs' windows can not be watched. Needs gb.desktop and gb.desktop.x11.
+
+Class SharedMem
+Class SharedMemSymbol
+Class SharedMemWaitQueue
+Class Mem
+Use "gb.desktop", "gb.desktop.x11", "westwood.sharedmem:3", "gb.signal"
+
+Private Const GshMemSize As Integer = 20512000          ' gsh's defaults for a segment it makes, gsh -M and -D
+Private Const GshDictSize As Integer = 2512000
+Private Const ScanDelay As Integer = 25                 ' ms: events come in bursts, often twice; one scan after them
+Private Const SettleDelay As Integer = 300              ' ms: a new window often gets its title just after it shows
+Private Const Variables As String = "deskwindows,deskactive,deskactivetitle,deskworkspace,deskworkspaces,desktheme,deskthemename,deskevent,deskpid"
+
+Private $sSegment As String
+Private $sPidFile As String
+Private $sHandlers As String                            ' ~/vars/desk
+Private $bVerbose As Boolean
+Private $bEnded As Boolean
+
+Private $hWatcher As DesktopWatcher
+Private $hScan As Timer
+Private $hSettle As Timer                               ' one more scan after a window opened
+Private $hTheme As Timer                                ' reads the theme after gsettings reports changes
+
+' The state at the last scan, to find what changed
+Private $cWindows As New Collection                     ' id -> Collection of its properties
+Private $sActive As String
+Private $iWorkspace As Integer = -1
+Private $iWorkspaces As Integer = -1
+Private $iCurrent As Integer                            ' the workspace given to handlers
+Private $sTheme As String                               ' dark or light
+Private $sThemeName As String                           ' the GTK theme of MATE
+Private $aMonitors As New Process[]                     ' gsettings monitor: tell us when the theme changes
+
+Public Sub Main()
+
+  Dim bQuit As Boolean
+  Dim sArg As String
+  Dim i As Integer
+
+  Env["SHAREDMEM_PRIVATE"] = ""                         ' names as they are stored: started from gsh, private names
+  Env["SHAREDMEM_PRIVATE_TAG"] = ""                     ' would belong to that gsh. Read when SharedMem loads, below
+
+  $sSegment = User.Name & "gsh"
+  For i = 1 To Args.Count - 1
+    sArg = Args[i]
+    Select Case sArg
+      Case "-v"
+        $bVerbose = True
+      Case "-q"
+        bQuit = True
+      Case "-h", "--help"
+        Print "deskd [-v] [segment]    watch the desktop, publish $desk... variables, run ~/vars/desk handlers"
+        Print "deskd -q [segment]      stop the deskd of that segment"
+        Quit 0
+      Default
+        If sArg Begins "-" Then Fail("unknown option " & sArg)
+        $sSegment = sArg
+    End Select
+  Next
+  If $sSegment Begins "/" Then $sSegment = Mid($sSegment, 2)
+
+  If bQuit Then
+    StopRunning()
+    Quit 0
+  Endif
+
+  If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+  If Running() Then Quit 1
+
+  Open()
+  $sHandlers = User.Home &/ "vars/desk"
+
+  Signal[Signal.SIGINT].Catch                           ' Ctrl-C, kill, the session ending: free the variables, end
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGHUP].Catch
+
+  SharedMem["deskpid"] = Application.Id
+  SharedMem["deskevent"] = ""
+  ReadDesktop(False)                                    ' the desktop as it is now: no events for what is already there
+  ReadTheme(False)
+  Note("started, segment " & $sSegment & ", " & CStr($cWindows.Count) & " windows, handlers in " & $sHandlers)
+
+  $hScan = New Timer As "Rescan"
+  $hScan.Delay = ScanDelay
+  $hSettle = New Timer As "Settle"
+  $hSettle.Delay = SettleDelay
+  $hWatcher = New DesktopWatcher As "Watcher"
+  $hTheme = New Timer As "Theme"
+  $hTheme.Delay = 100
+  Monitor("org.mate.interface")                         ' the GTK theme MATE gives applications
+  Monitor("org.gnome.desktop.interface")                ' color-scheme, which the desktop portal reports
+  ' Main returns: the watcher and the caught signals keep the event loop running
+
+End
+
+'' Join the segment, or make it as gsh does, from its image, like varwatch: a gsh started later finds its variables
+Private Sub Open()
+
+  Dim sImage As String = If($sSegment = User.Name & "gsh", "gsh.image", $sSegment & ".image")
+  Dim bImage As Boolean = Exist(SharedMem.DefaultSaveLocation & sImage)
+
+  If Not Exist("/dev/shm/" & $sSegment) And If Not bImage And If $sSegment <> User.Name & "gsh" Then
+    Fail("no shared memory segment " & $sSegment & " and no image " & SharedMem.DefaultSaveLocation & sImage & " to make it from")
+  Endif
+  SharedMem.CollectMemLen = GshDictSize                 ' used only when this process makes the segment
+  SharedMem.BeginNamed($sSegment, GshMemSize, False, If(bImage, sImage, ""))
+
+End
+
+'' Every watcher event only asks for a scan; the scan works out what happened
+Public Sub Watcher_Windows()
+  Later()
+End
+
+Public Sub Watcher_Count()
+  Later()
+End
+
+Public Sub Watcher_Change()
+  Later()
+End
+
+Public Sub Watcher_ActiveWindow()
+  Later()
+End
+
+Public Sub Watcher_WindowName((Window) As DesktopWindow)
+  Later()
+End
+
+Public Sub Watcher_WindowState((Window) As DesktopWindow)
+  Later()
+End
+
+Public Sub Watcher_WindowGeometry((Window) As DesktopWindow)
+  Later()
+End
+
+'' Dark or light: the color-scheme the desktop portal reports when it is set, else the name of MATE's GTK theme
+Private Sub ReadTheme(bEvents As Boolean)
+
+  Dim sScheme As String = GSetting("org.gnome.desktop.interface", "color-scheme")
+  Dim sName As String = GSetting("org.mate.interface", "gtk-theme")
+  Dim sTheme As String
+
+  If sScheme = "prefer-dark" Then
+    sTheme = "dark"
+  Else If sScheme = "prefer-light" Then
+    sTheme = "light"
+  Else If InStr(LCase(sName), "dark") Then
+    sTheme = "dark"
+  Else
+    sTheme = "light"
+  Endif
+
+  SharedMem["desktheme"] = sTheme
+  SharedMem["deskthemename"] = sName
+  If bEvents And If (sTheme <> $sTheme Or sName <> $sThemeName) Then
+    $sTheme = sTheme
+    $sThemeName = sName
+    Fire("theme_changed", [sTheme, sName])
+  Endif
+  $sTheme = sTheme
+  $sThemeName = sName
+
+End
+
+'' A gsettings value without its quotes, "" when the schema or key does not exist
+Private Sub GSetting(sSchema As String, sKey As String) As String
+
+  Dim sValue As String
+
+  Try Exec ["gsettings", "get", sSchema, sKey] To sValue
+  sValue = Trim(sValue)
+  If sValue Begins "'" And If sValue Ends "'" Then sValue = Mid(sValue, 2, Len(sValue) - 2)
+  Return sValue
+
+End
+
+'' gsettings monitor prints a line for each key of the schema that changes
+Private Sub Monitor(sSchema As String)
+
+  Dim hProcess As Process
+
+  Try hProcess = Exec ["gsettings", "monitor", sSchema] For Read As "Monitor"
+  If Not Error Then $aMonitors.Add(hProcess)
+
+End
+
+Public Sub Monitor_Read()
+
+  Dim sLine As String
+
+  Line Input #Last, sLine                               ' what changed does not matter, the theme is read again
+  If Not $hTheme.Enabled Then $hTheme.Start()
+
+End
+
+Public Sub Theme_Timer()
+
+  $hTheme.Stop()
+  ReadTheme(True)
+
+End
+
+Public Sub Settle_Timer()
+
+  $hSettle.Stop()
+  Later()
+
+End
+
+Private Sub Later()
+
+  If Not $hScan.Enabled Then $hScan.Start()
+
+End
+
+Public Sub Rescan_Timer()
+
+  $hScan.Stop()
+  ReadDesktop(True)
+
+End
+
+'' Read the desktop, publish it, and with bEvents raise an event for each difference from the last scan
+Private Sub ReadDesktop(bEvents As Boolean)
+
+  Dim cNow As New Collection
+  Dim cWin, cOld As Collection
+  Dim hWin As DesktopWindow
+  Dim sId, sActive, sTitle As String
+  Dim iWorkspace, iWorkspaces As Integer
+
+  For Each hWin In Desktop.Windows
+    Try hWin.Refresh()
+    If Error Then Continue                              ' closed while we looked
+    If hWin.SkipTaskbar Then Continue
+    cWin = New Collection
+    cWin["title"] = Title(hWin)
+    cWin["desktop"] = hWin.Desktop
+    cWin["x"] = hWin.X
+    cWin["y"] = hWin.Y
+    cWin["w"] = hWin.Width
+    cWin["h"] = hWin.Height
+    ' A window on another workspace is hidden, which reads as minimized: it keeps the state it had
+    If hWin.Desktop >= 0 And If hWin.Desktop <> Desktop.Current And If $cWindows.Exist(WindowId(hWin.Id)) Then
+      cWin["minimized"] = $cWindows[WindowId(hWin.Id)]["minimized"]
+    Else
+      cWin["minimized"] = hWin.Minimized
+    Endif
+    cWin["maximized"] = hWin.Maximized
+    cWin["fullscreen"] = hWin.FullScreen
+    sId = WindowId(hWin.Id)
+    cNow[sId] = cWin
+    ' A new window: ask X11 for its property changes and moves, without them the watcher reports no title,
+    ' state or geometry change for it. Try: it may have closed already
+    If Not $cWindows.Exist(sId) Then
+      Try X11.WatchWindow(hWin.Id, True)
+      If Error And If $bVerbose Then Note("cannot watch " & sId & ": " & Error.Text)
+    Endif
+  Next
+
+  sActive = If(Desktop.ActiveWindow, WindowId(Desktop.ActiveWindow), "")
+  If Not cNow.Exist(sActive) Then sActive = ""          ' the desktop or a panel: no window of yours is active
+  iWorkspace = Desktop.Current
+  iWorkspaces = Desktop.Count
+
+  SharedMem["deskwindows"] = cNow
+  SharedMem["deskactive"] = sActive
+  If sActive Then                                       ' not If(): it evaluates both values, cNow[""] is Null
+    SharedMem["deskactivetitle"] = cNow[sActive]["title"]
+  Else
+    SharedMem["deskactivetitle"] = ""
+  Endif
+  SharedMem["deskworkspace"] = iWorkspace
+  SharedMem["deskworkspaces"] = iWorkspaces
+
+  If bEvents Then
+    $iCurrent = iWorkspace                              ' DESK_WORKSPACE of the handlers run below
+    For Each cOld In $cWindows
+      sId = $cWindows.Key
+      If Not cNow.Exist(sId) Then FireWindow("window_closed", sId, cOld["title"])
+    Next
+    For Each cWin In cNow
+      sId = cNow.Key
+      sTitle = cWin["title"]
+      If Not $cWindows.Exist(sId) Then
+        FireWindow("window_opened", sId, sTitle)
+        If Not $hSettle.Enabled Then $hSettle.Start()
+      Else
+        cOld = $cWindows[sId]
+        If cOld["title"] <> sTitle Then FireWindow("window_title", sId, sTitle)
+        If cOld["minimized"] <> cWin["minimized"] Or If cOld["maximized"] <> cWin["maximized"] Or If cOld["fullscreen"] <> cWin["fullscreen"] Then
+          FireWindow("window_state", sId, sTitle)
+        Endif
+      Endif
+    Next
+    If sActive <> $sActive And If sActive Then FireWindow("window_activated", sActive, cNow[sActive]["title"])
+    If iWorkspaces <> $iWorkspaces Then Fire("workspaces_changed", [CStr(iWorkspaces)])
+    If iWorkspace <> $iWorkspace Then Fire("workspace_changed", [CStr(iWorkspace)])
+  Endif
+
+  $cWindows = cNow
+  $sActive = sActive
+  $iWorkspace = iWorkspace
+  $iWorkspaces = iWorkspaces
+
+End
+
+Private Sub FireWindow(sEvent As String, sWindow As String, sTitle As String)
+
+  Fire(sEvent, [sWindow, sTitle], sWindow, sTitle)
+
+End
+
+'' Fire an event: publish it, print it with -v, run its handler and then the any handler with the event name first
+Private Sub Fire(sEvent As String, aArgs As String[], Optional sWindow As String, Optional sTitle As String)
+
+  Dim sLine As String = sEvent & " " & aArgs[0]
+  Dim aAny As String[]
+
+  SharedMem["deskevent"] = sLine
+  If $bVerbose Then
+    If aArgs.Count > 1 And If aArgs[1] Then sLine &= "  " & aArgs[1]
+    Note(sLine)
+  Endif
+
+  Env["DESK_EVENT"] = sEvent
+  Env["DESK_WINDOW"] = sWindow
+  Env["DESK_TITLE"] = sTitle
+  Env["DESK_WORKSPACE"] = CStr($iCurrent)
+  Env["DESK_THEME"] = $sTheme
+  RunHandler(sEvent, aArgs)
+  aAny = aArgs.Copy()
+  aAny.Add(sEvent, 0)
+  RunHandler("any", aAny)
+
+End
+
+Private Sub RunHandler(sName As String, aArgs As String[])
+
+  Dim sFile As String = $sHandlers &/ sName
+  Dim aCommand As String[]
+
+  If Not Exist(sFile) Then Return
+  If Stat(sFile).Type <> gb.File Or If Not Access(sFile, gb.Exec) Then Return
+  aCommand = [sFile]
+  aCommand.Insert(aArgs)
+  Try Exec aCommand                        ' not waited for: a slow handler does not hold up the desktop
+  If Error Then Note("handler " & sFile & ": " & Error.Text)
+
+End
+
+'' The title as the window list shows it: the visible name, else the name, else the old WM_NAME property that
+'' programs such as xmessage set alone
+Private Sub Title(hWin As DesktopWindow) As String
+
+  Dim sTitle As String = hWin.VisibleName
+
+  If Not sTitle Then sTitle = hWin.Name
+  If Not sTitle Then Try sTitle = X11.GetWindowProperty(hWin.Id, "WM_NAME")
+  Return sTitle
+
+End
+
+'' 0x and 8 hex digits, as wmctrl writes window ids
+Private Sub WindowId(iId As Integer) As String
+
+  Return "0x" & Lower(Hex(iId, 8))
+
+End
+
+Public Sub Application_Signal(iSignal As Integer)
+
+  Note("stopped by signal " & CStr(iSignal))
+  Finish()
+  Quit 0
+
+End
+
+'' Free the variables, which describe a desktop no longer watched, and leave the segment, once
+Private Sub Finish()
+
+  Dim sName As String
+  Dim hProcess As Process
+
+  If $bEnded Then Return
+  $bEnded = True
+  If $hScan Then $hScan.Stop()
+  If $hSettle Then $hSettle.Stop()
+  If $hTheme Then $hTheme.Stop()
+  For Each hProcess In $aMonitors
+    Try hProcess.Kill()
+  Next
+  $hWatcher = Null
+  For Each sName In Split(Variables, ",")
+    If SharedMem.Exist(sName) Then Try SharedMem.Free(sName)
+  Next
+  Try SharedMem.End()                                   ' no image is saved
+  If $sPidFile Then Try Kill $sPidFile
+
+End
+
+'' True when a deskd for this segment runs already, else this one is recorded as the running one
+Private Sub Running() As Boolean
+
+  Dim sPid As String
+
+  sPid = RunningPid()
+  If sPid And If sPid <> CStr(Application.Id) Then
+    Error "deskd: already running for "; $sSegment; ", pid "; sPid
+    Return True
+  Endif
+  Try File.Save($sPidFile, CStr(Application.Id))
+  Return False
+
+End
+
+'' The pid of the deskd running for this segment, "" when there is none
+Private Sub RunningPid() As String
+
+  Dim sDir As String = Env["XDG_RUNTIME_DIR"]
+  Dim sPid, sCommand As String
+
+  If Not sDir Or If Not IsDir(sDir) Then sDir = "/tmp"
+  $sPidFile = sDir &/ "deskd-" & User.Name & "-" & $sSegment & ".pid"
+  Try sPid = Trim(File.Load($sPidFile))
+  If Not sPid Then Return ""
+  Try sCommand = File.Load("/proc" &/ sPid &/ "cmdline")
+  If InStr(sCommand, "deskd") Then Return sPid
+  Return ""
+
+End
+
+Private Sub StopRunning()
+
+  Dim sPid As String = RunningPid()
+
+  If Not sPid Then
+    Error "deskd: not running for "; $sSegment
+    Quit 1
+  Endif
+  Exec ["kill", "-TERM", sPid] Wait
+  Print "deskd: stopped pid "; sPid
+
+End
+
+Private Sub Note(sText As String)
+
+  Print Format(Now, "hh:nn:ss"); " deskd: "; sText
+  Flush
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "deskd: "; sText
+  Quit 1
+
+End
