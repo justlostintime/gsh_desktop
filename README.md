@@ -6,7 +6,7 @@
 A Linux desktop environment scripted with gsh. Work in progress: X11 inside MATE first.
 
 Needs [gsh](https://github.com/justlostintime/gsh) 1.8.5 (revision 15 or later) with the shmmem library,
-Gambas 3 with gb.gtk3, gb.desktop and gb.desktop.x11, and an X11 session (Wayland is refused).
+Gambas 3 with gb.gtk3, gb.desktop, gb.desktop.x11 and gb.dbus, libxcb, and an X11 session (Wayland is refused).
 Install with `./install.sh`, remove with `./install.sh --uninstall`.
 
 Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
@@ -40,9 +40,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   the active screen when that place is off every screen). Its own settings, the place, the pinned programs and
   the use counts, are in `~/.gshdesktop/config/desklaunch.conf` (gb.settings), so they last without deskd.
 - `bin/deskpanel` - the panel: a dark bar along the top of a screen with the launcher button (the gsh logo,
-  `share/icons/gsh-desktop.svg`, installed as the icon `gsh-desktop`), the pinned programs,
+  `share/icons/gsh-desktop.svg`, installed as the icon `gsh-desktop`), a show desktop button, the pinned programs,
   a button for each window on the current workspace (click: to the front, or minimize when in front; right click:
-  minimize/restore, maximize, close), the workspaces and a clock. A dock window: on every workspace, above the
+  minimize/restore, maximize, close), the workspaces, the system tray (the XApp status icons from D-Bus, and the
+  old X11 tray, taken over from any other tray) and a clock. A dock window: on every workspace, above the
   others, and maximized windows stay below it. `deskpanel -q` stops it. Settings in `config/deskpanel.conf`:
   `Panel/Screen` (default 0), `Panel/Height` (32), `Clock/Format` ("ddd d mmm  hh:nn").
 - `share/gsh-deskpanel.desktop` - starts the panel at login, after 4 s.
