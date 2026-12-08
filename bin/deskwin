@@ -1,0 +1,304 @@
+#!/usr/bin/env -S gsh -u --
+' deskwin: window actions for the gsh desktop. It talks to X11 directly, deskd does not have to run.
+'
+' Usage:
+'   deskwin list                             the windows: id, workspace, state, position and size, title; * = active
+'   deskwin activate <window>                bring it to the front and give it the focus
+'   deskwin close <window>                   ask it to close, as its close button does
+'   deskwin minimize <window> [on|off|toggle]
+'   deskwin maximize <window> [on|off|toggle]
+'   deskwin fullscreen <window> [on|off|toggle]
+'   deskwin sticky <window> [on|off|toggle]  on every workspace
+'   deskwin shade <window> [on|off|toggle]   rolled up to its title bar
+'   deskwin move <window> <x> <y> [<w> <h>]
+'   deskwin resize <window> <w> <h>
+'   deskwin send <window> <workspace>        put it on another workspace, from 0
+'   deskwin workspace [<n>]                  print the current workspace, or switch to n, from 0
+'   deskwin workspaces [<n>]                 print how many workspaces there are, or set it
+'   deskwin showdesktop [on|off|toggle]      hide every window to show the desktop, or bring them back
+'
+' <window> is active (the window with the focus), an id as deskd and wmctrl write it (0x03e00007) or as a number,
+' or a piece of the title, upper and lower case alike. A title that matches more than one window is an error that
+' lists them: give more of the title or the id. on is the default for minimize, maximize and the others.
+' Windows with skip taskbar set (the desktop, panels) are left out, as deskd leaves them out.
+'
+' Exit code 0 when done, 1 for an error (no such window, several match), 2 for a wrong command line.
+' X11 only. Needs gb.desktop and gb.desktop.x11.
+
+Use "gb.desktop", "gb.desktop.x11"
+
+Public Sub Main()
+
+  Dim aArgs As New String[]
+  Dim i As Integer
+
+  For i = 1 To Args.Count - 1
+    aArgs.Add(Args[i])
+  Next
+  If aArgs.Count = 0 Or If aArgs[0] = "-h" Or If aArgs[0] = "--help" Then
+    Usage()
+    Quit IIf(aArgs.Count = 0, 2, 0)
+  Endif
+  If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+
+  Select Case LCase(aArgs[0])
+    Case "list"
+      Need(aArgs, 1, 1)
+      List()
+    Case "activate"
+      Need(aArgs, 2, 2)
+      FindOne(aArgs[1]).Activate()
+    Case "close"
+      Need(aArgs, 2, 2)
+      FindOne(aArgs[1]).Close()
+    Case "minimize", "maximize", "fullscreen", "sticky", "shade"
+      Need(aArgs, 2, 3)
+      SetState(FindOne(aArgs[1]), LCase(aArgs[0]), Optional3(aArgs, 2))
+    Case "move"
+      Need(aArgs, 4, 6)
+      If aArgs.Count = 5 Then Wrong("move takes x y, or x y w h")
+      If aArgs.Count = 6 Then
+        FindOne(aArgs[1]).Move(Number(aArgs[2]), Number(aArgs[3]), Number(aArgs[4], 1), Number(aArgs[5], 1))
+      Else
+        FindOne(aArgs[1]).Move(Number(aArgs[2]), Number(aArgs[3]))
+      Endif
+    Case "resize"
+      Need(aArgs, 4, 4)
+      FindOne(aArgs[1]).Resize(Number(aArgs[2], 1), Number(aArgs[3], 1))
+    Case "send"
+      Need(aArgs, 3, 3)
+      FindOne(aArgs[1]).Desktop = Workspace(aArgs[2])
+    Case "workspace"
+      Need(aArgs, 1, 2)
+      If aArgs.Count = 1 Then
+        Print Desktop.Current
+      Else
+        Desktop.Current = Workspace(aArgs[1])
+      Endif
+    Case "workspaces"
+      Need(aArgs, 1, 2)
+      If aArgs.Count = 1 Then
+        Print Desktop.Count
+      Else
+        Desktop.Count = Number(aArgs[1], 1)
+      Endif
+    Case "showdesktop"
+      Need(aArgs, 1, 2)
+      Desktop.Showing = OnOff(Optional3(aArgs, 1), Desktop.Showing)
+    Default
+      Wrong("unknown command " & aArgs[0])
+  End Select
+
+  X11.Flush()                                           ' the requests are sent before the program ends
+
+End
+
+'' The windows, one line each
+Private Sub List()
+
+  Dim hWin As DesktopWindow
+  Dim iActive As Integer = Desktop.ActiveWindow
+  Dim sState As String
+
+  For Each hWin In Windows()
+    sState = ""
+    If hWin.Minimized Then sState &= "min "
+    If hWin.Maximized Then sState &= "max "
+    If hWin.FullScreen Then sState &= "full "
+    If hWin.Sticky Then sState &= "sticky "
+    If hWin.Shaded Then sState &= "shade "
+    Print If(hWin.Id = iActive, "* ", "  "); WindowId(hWin.Id); "  "; Pad(If(hWin.Desktop < 0, "all", CStr(hWin.Desktop)), 3); "  ";
+    Print Left(sState & Space(15), 15); Pad(CStr(hWin.X), 5); ","; Pad(CStr(hWin.Y), 5); " ";
+    Print hWin.Width; "x"; hWin.Height; "  "; Title(hWin)
+  Next
+
+End
+
+'' sText right aligned in iWidth characters
+Private Sub Pad(sText As String, iWidth As Integer) As String
+
+  If Len(sText) >= iWidth Then Return sText
+  Return Space(iWidth - Len(sText)) & sText
+
+End
+
+'' The windows of the taskbar, as deskd sees them
+Private Sub Windows() As DesktopWindow[]
+
+  Dim aWindows As New DesktopWindow[]
+  Dim hWin As DesktopWindow
+
+  For Each hWin In Desktop.Windows
+    Try hWin.Refresh()
+    If Error Then Continue                              ' closed while we looked
+    If hWin.SkipTaskbar Then Continue
+    aWindows.Add(hWin)
+  Next
+  Return aWindows
+
+End
+
+'' The one window <window> names, else the program ends with an error
+Private Sub FindOne(sWhich As String) As DesktopWindow
+
+  Dim aMatch As New DesktopWindow[]
+  Dim hWin As DesktopWindow
+  Dim iId As Integer
+  Dim bId As Boolean
+
+  If LCase(sWhich) = "active" Then
+    iId = Desktop.ActiveWindow
+    bId = True
+  Else If sWhich Like "0[xX]*" And If IsHex(Mid$(sWhich, 3)) Then
+    iId = Val("&H" & Mid$(sWhich, 3))
+    bId = True
+  Else If IsInteger(sWhich) Then                        ' IsInteger reads a String
+    iId = CInt(sWhich)
+    bId = True
+  Endif
+
+  For Each hWin In Windows()
+    If bId Then
+      If hWin.Id = iId Then Return hWin
+    Else If InStr(LCase(Title(hWin)), LCase(sWhich)) Then
+      aMatch.Add(hWin)
+    Endif
+  Next
+
+  If bId Then
+    If LCase(sWhich) = "active" Then Fail("no window is active")
+    Fail("no window " & sWhich)
+  Endif
+  If aMatch.Count = 0 Then Fail("no window title contains " & Quote(sWhich))
+  If aMatch.Count > 1 Then
+    Error "deskwin: "; aMatch.Count; " windows match "; Quote(sWhich); ", give more of the title or the id:"
+    For Each hWin In aMatch
+      Error "  "; WindowId(hWin.Id); "  "; Title(hWin)
+    Next
+    Quit 1
+  Endif
+  Return aMatch[0]
+
+End
+
+Private Sub IsHex(sText As String) As Boolean
+
+  If sText = "" Then Return False
+  Return sText Match "^[0-9a-fA-F]+$"
+
+End
+
+'' The on, off or toggle word at iIndex, on when it is not given. Not IIf(): it evaluates both values, and the
+'' missing word is out of bounds
+Private Sub Optional3(aArgs As String[], iIndex As Integer) As String
+
+  If iIndex < aArgs.Count Then Return aArgs[iIndex]
+  Return "on"
+
+End
+
+'' minimize, maximize, fullscreen, sticky or shade: on, off or toggle
+Private Sub SetState(hWin As DesktopWindow, sState As String, sValue As String)
+
+  Select Case sState
+    Case "minimize"
+      hWin.Minimized = OnOff(sValue, hWin.Minimized)
+    Case "maximize"
+      hWin.Maximized = OnOff(sValue, hWin.Maximized)
+    Case "fullscreen"
+      hWin.FullScreen = OnOff(sValue, hWin.FullScreen)
+    Case "sticky"
+      hWin.Sticky = OnOff(sValue, hWin.Sticky)
+    Case "shade"
+      hWin.Shaded = OnOff(sValue, hWin.Shaded)
+  End Select
+
+End
+
+Private Sub OnOff(sValue As String, bNow As Boolean) As Boolean
+
+  Select Case LCase(sValue)
+    Case "on", "yes", "true", "1"
+      Return True
+    Case "off", "no", "false", "0"
+      Return False
+    Case "toggle"
+      Return Not bNow
+  End Select
+  Wrong("on, off or toggle, not " & sValue)
+
+End
+
+'' A workspace number, from 0, that exists
+Private Sub Workspace(sText As String) As Integer
+
+  Dim iSpace As Integer = Number(sText)
+
+  If iSpace >= Desktop.Count Then Fail("no workspace " & sText & ", there are " & CStr(Desktop.Count) & " (0 to " & CStr(Desktop.Count - 1) & ")")
+  Return iSpace
+
+End
+
+'' A whole number, at least iMin
+Private Sub Number(sText As String, Optional iMin As Integer) As Integer
+
+  If Not IsInteger(sText) Then Wrong("not a whole number: " & sText)
+  If CInt(sText) < iMin Then Wrong("too small: " & sText)
+  Return CInt(sText)
+
+End
+
+'' Between iMin and iMax words on the command line, the command included
+Private Sub Need(aArgs As String[], iMin As Integer, iMax As Integer)
+
+  If aArgs.Count < iMin Then Wrong(aArgs[0] & ": missing arguments")
+  If aArgs.Count > iMax Then Wrong(aArgs[0] & ": too many arguments")
+
+End
+
+'' The title as the window list shows it: the visible name, else the name, else the old WM_NAME property
+Private Sub Title(hWin As DesktopWindow) As String
+
+  Dim sTitle As String = hWin.VisibleName
+
+  If Not sTitle Then sTitle = hWin.Name
+  If Not sTitle Then Try sTitle = X11.GetWindowProperty(hWin.Id, "WM_NAME")
+  Return sTitle
+
+End
+
+'' 0x and 8 hex digits, as wmctrl writes window ids
+Private Sub WindowId(iId As Integer) As String
+
+  Return "0x" & Lower(Hex(iId, 8))
+
+End
+
+Private Sub Usage()
+
+  Print "deskwin list"
+  Print "deskwin activate|close <window>"
+  Print "deskwin minimize|maximize|fullscreen|sticky|shade <window> [on|off|toggle]"
+  Print "deskwin move <window> <x> <y> [<w> <h>]"
+  Print "deskwin resize <window> <w> <h>"
+  Print "deskwin send <window> <workspace>"
+  Print "deskwin workspace [<n>]       deskwin workspaces [<n>]"
+  Print "deskwin showdesktop [on|off|toggle]"
+  Print "<window>: active, an id (0x03e00007) or a piece of the title"
+
+End
+
+Private Sub Wrong(sText As String)
+
+  Error "deskwin: "; sText
+  Error "deskwin -h shows the commands"
+  Quit 2
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "deskwin: "; sText
+  Quit 1
+
+End

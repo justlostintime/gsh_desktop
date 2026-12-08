@@ -7,7 +7,18 @@ A Linux desktop environment scripted with gsh. Work in progress: X11 inside MATE
 - `bin/deskd` - the desktop daemon. It watches the X11 desktop (windows, the active window, workspaces and the
   light/dark theme), publishes the state as variables in the desktop's segment and runs handler scripts in
   `~/vars/desk/` when something happens. `deskd [-v] [segment]` runs it, `deskd -q [segment]` stops it,
-  `deskd -p [segment]` prints what it publishes.
+  `deskd -p [segment]` prints what it publishes. It refuses a Wayland session.
+- `bin/deskwin` - window actions, straight through X11 (deskd does not have to run):
+  `list`, `activate`, `close`, `minimize|maximize|fullscreen|sticky|shade <window> [on|off|toggle]`,
+  `move <window> x y [w h]`, `resize <window> w h`, `send <window> <workspace>`, `workspace [n]`,
+  `workspaces [n]`, `showdesktop [on|off|toggle]`. `<window>` is `active`, an id (`0x03e00007`) or a piece of the
+  title; a piece that matches several windows is an error listing them. Exit code 1 for an error, 2 for a wrong
+  command line.
+- `share/gsh-deskd.desktop` - the autostart entry: deskd starts at login, 2 s after the session, once the window
+  manager runs. MATE's Startup Applications shows it and can turn it off.
+- `install.sh` - copies `bin/*` to `~/.local/bin` and the autostart entry to `~/.config/autostart`;
+  `install.sh --uninstall` stops deskd and removes them. The installed programs are copies: install again after
+  a change.
 
 ## The desktop segment
 
@@ -35,9 +46,11 @@ A Linux desktop environment scripted with gsh. Work in progress: X11 inside MATE
 
   Check that the segment exists before attaching: attaching to a missing segment crashes the Gambas JIT
   ("Stack mismatch in JIT function") instead of raising an error that Try can catch.
-- `gsh -u` scripts open no gsh segment at all, so `#!/usr/bin/env -S gsh -u --` is the line for desktop programs.
-  `gsh -S` is not: it runs gsh command lines, and its unnamed segment is not shared even between the lines of one
-  script.
+- Desktop programs are Gambas programs with a `Main` and their own `Use` libraries: their line is
+  `#!/usr/bin/env -S gsh -u --`. `gsh -u` opens no gsh segment at all. `gsh -S` is for gsh command line scripts
+  (the `$name` syntax): it gives them a private copy of gsh's sharedmem segment, never saved, so it fits a deskd
+  handler written as a gsh script that wants scratch variables of its own, not a desktop program; it does not see
+  the desktop's shmmem segment.
 
 ## Design
 
@@ -47,4 +60,7 @@ A Linux desktop environment scripted with gsh. Work in progress: X11 inside MATE
 ## Status
 
 - deskd works on its own shmmem segment: events, `-p`, and the image keeping other programs' variables are tested.
+- deskwin: every action tested on a test window; `showdesktop` not tried on the live desktop.
+- Autostart: install and uninstall tested in a scratch folder, the entry validates; what deskd does when the X server
+  ends at logout is not tested yet.
 - Not packaged yet, and not part of the gsh package.

@@ -107,6 +107,8 @@ Public Sub Main()
   Endif
 
   If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+  ' a Wayland session has DISPLAY for Xwayland, but only the X11 programs would be seen
+  If Env["XDG_SESSION_TYPE"] = "wayland" Then Fail("a Wayland session: the windows of Wayland programs can not be watched, deskd needs X11")
   If Running() Then Quit 1
 
   Open()
