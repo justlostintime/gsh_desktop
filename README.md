@@ -51,12 +51,24 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   screen, position (top, bottom, left, right: only sides at the desktop's edge), size, background (colour mode,
   system theme or a colour) and the desktop's colour mode (dark, light, system). Settings in `config/deskpanel.conf`: `Panel/Screen` (a connector such as `HDMI-A-1`, made the system's primary screen; default the primary one), `Panel/Position`
   ("top"), `Panel/Height` (32), `Panel/Background` (-1), `Clock/Format` ("ddd d mmm  hh:nn").
+- `bin/desknotify` - the notification pop-ups: it owns the session D-Bus name `org.freedesktop.Notifications`
+  (spec 1.2: actions, body markup, replacing and closing, the NotificationClosed and ActionInvoked signals), so
+  notify-send, libnotify and every program's notifications show as pop-ups in the top right corner of the primary
+  screen, in the desktop's colour mode, newest nearest the corner, at most 6. A click runs the notification's
+  default action and closes it, a button runs its action, a right click only closes it. It closes after its time
+  (the program's, else `Notify/Timeout`, 6000 ms); a critical one (red edge) stays until clicked; the pointer over
+  it holds it. It never takes the keyboard focus. D-Bus starts it with the first notification (the service file
+  below); `desknotify -q` stops it. When another daemon has the name it says which and ends. Settings in
+  `config/desknotify.conf`: `Notify/Timeout` (6000), `Notify/Corner` (`top-right`, `top-left`, `bottom-right`,
+  `bottom-left`).
+- `share/dbus/org.freedesktop.Notifications.service` - installed in `~/.local/share/dbus-1/services`, where D-Bus
+  finds it before the system's: D-Bus starts desknotify instead of mate-notification-daemon.
 - `share/gsh-deskpanel.desktop` - starts the panel at login, after 4 s.
 - `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
 - `share/gsh-deskd.desktop` - the autostart entry: deskd starts at login, 2 s after the session, once the window
   manager runs. MATE's Startup Applications shows it and can turn it off.
-- `install.sh` - copies `bin/*` to `~/.local/bin` and the autostart entry to `~/.config/autostart`;
-  `install.sh --uninstall` stops deskd and removes them. The installed programs are copies: install again after
+- `install.sh` - copies `bin/*` to `~/.local/bin`, the autostart entries to `~/.config/autostart` and the D-Bus
+  service file to `~/.local/share/dbus-1/services`; `install.sh --uninstall` stops the programs and removes them. The installed programs are copies: install again after
   a change.
 
 ## Files
@@ -68,6 +80,8 @@ Everything the desktop keeps is in `~/.gshdesktop`:
   - `desktop.conf` - the desktop's: the colour mode. deskd loads it into the segment (`deskmode`) when it starts
     and saves each change a program makes there.
   - `desklaunch.conf` - the launcher's: where it opens, pinned programs, use counts
+  - `deskpanel.conf` - the panel's: screen, position, size, background, clock, session items
+  - `desknotify.conf` - the notification pop-ups': time shown, corner
   Support scripts keep their settings here too, as `config/<script>.conf`: read with a default
   (`hConf["Group/Key", default]`), so a missing file or key just gives the default. What other programs may use is
   also put into the desktop segment: the settings file keeps it, the segment shares it (`deskmode`,
@@ -124,6 +138,9 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
 - deskd scans for title changes at most twice a second (a terminal's busy spinner changes its title many times a second), and writes a variable only when its value changed.
 - Autostart: install and uninstall tested in a scratch folder, the entry validates; what deskd does when the X server
   ends at logout is not tested yet.
+- desknotify: tested with notify-send and direct D-Bus calls: plain, markup, actions, critical, replace, close by
+  the program (reason 3), expiry (reason 1), focus kept by the window in use, started by D-Bus; clicks not yet
+  tried by the user.
 - Not packaged yet, and not part of the gsh package.
 
 

@@ -1,0 +1,688 @@
+#!/usr/bin/env -S gsh -u --
+' desknotify: the notification daemon of the gsh desktop. Programs show notifications through the session D-Bus name
+' org.freedesktop.Notifications (notify-send, libnotify, Thunderbird, update managers...): desknotify takes that name
+' and shows each notification as a small pop-up in a corner of the primary screen, in the desktop's colours.
+'
+' Usage:  desknotify [segment]     run it
+'         desknotify -q [segment]  stop it
+'
+' A pop-up shows the program's icon, the summary in bold and the body (bold, italic and underline kept, other markup
+' left out), and a button for each action the program offers. A click on the pop-up runs its default action, if
+' it has one, and closes it; a button runs its action and closes it; a right click only closes it. It closes by
+' itself after its time (the program's, or Notify/Timeout when the program leaves it to the server), unless the
+' program asks to keep it or it is critical; the pointer over it holds it open. New pop-ups go nearest the corner,
+' the older ones move along; at most 6 are shown, the oldest goes first.
+'
+' Only one program can own the name: when another daemon has it (MATE's mate-notification-daemon, which D-Bus starts
+' on demand when nothing owns the name), desknotify says which one and ends. Started before any notification at
+' login, it simply has the name, and D-Bus never starts the other one.
+'
+' Colours follow the desktop's colour mode (deskmode in the desktop's segment, as desklist sets it): dark (the
+' default), light, or system (the GTK theme's colours).
+'
+' Settings, ~/.gshdesktop/config/desknotify.conf:
+'   Notify/Timeout   how long a pop-up stays, in milliseconds, when the program leaves it to the server (6000)
+'   Notify/Corner    top-right (default), top-left, bottom-right or bottom-left of the primary screen
+'
+' Needs X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.dbus, gb.settings; deskd for the colour mode (without it:
+' dark).
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+ClassRef Shm
+ClassRef ShmMem
+Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.dbus", "gb.settings", "westwood.shmmem:2.4", "gb.signal"
+
+Private Const BusName As String = "org.freedesktop.Notifications"
+Private Const BusPath As String = "/org/freedesktop/Notifications"
+Private Const Modes As String = "dark,light,system"
+Private Const Corners As String = "top-right,top-left,bottom-right,bottom-left"
+Private Const MaxShown As Integer = 6
+
+Public Const PopupWidth As Integer = 360
+Public Const IconSize As Integer = 48
+Public Const Gap As Integer = 8
+
+Private $sSegment As String
+Private $sPidFile As String
+Private $hConf As Settings
+Private $bAttached As Boolean
+Private $hServer As NotifyServer
+Private $aShown As New NotePopup[]                      ' the pop-ups on the screen, oldest first
+Private $iLastId As Integer
+
+Private $aThemes As String[]
+Private $aIconDirs As String[]
+Private $cIcons As New Collection
+
+Public Sub Main()
+
+  Dim bQuit As Boolean
+  Dim i As Integer
+
+  $sSegment = User.Name & "desk"
+  For i = 1 To Args.Count - 1
+    Select Case Args[i]
+      Case "-q"
+        bQuit = True
+      Case "-h", "--help"
+        Print "desknotify [segment]     run the notification daemon"
+        Print "desknotify -q [segment]  stop it"
+        Quit 0
+      Case Else
+        If Args[i] Begins "-" Then Fail("unknown option " & Args[i])
+        $sSegment = Args[i]
+    End Select
+  Next
+  $sPidFile = If(Env["XDG_RUNTIME_DIR"], Env["XDG_RUNTIME_DIR"], File.Dir(Temp$())) &/ "desknotify-" & $sSegment & ".pid"
+  If bQuit Then
+    If Not SignalRunning("TERM") Then Fail("not running")
+    Quit 0
+  Endif
+  If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+  If SignalRunning("") Then Fail("already running")
+
+  If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
+  If $sSegment = User.Name & "desk" Then
+    $hConf = New Settings(User.Home &/ ".gshdesktop/config/desknotify.conf", "gsh desktop notifications")
+  Else
+    $hConf = New Settings(User.Home &/ ".gshdesktop/config/desknotify-" & $sSegment & ".conf", "gsh desktop notifications")
+  Endif
+  Attach()
+
+  $hServer = New NotifyServer
+  DBus.Register($hServer, BusPath, [BusName])
+  If DBus.Session._RequestName(BusName, True) Then Fail(BusName & " belongs to another program: " & Owner() & ". Stop it first")
+
+  File.Save($sPidFile, CStr(Application.Id) & "\n")
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGHUP].Catch
+
+End
+
+'' The program that owns the name now: its pid and name, as D-Bus knows them
+Private Sub Owner() As String
+
+  Dim sOwner, sPid As String
+
+  Try Exec ["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.GetNameOwner", BusName] To sOwner
+  sOwner = Replace(Replace(Replace(Trim(sOwner), "('", ""), "',)", ""), "'", "")
+  If Not sOwner Then Return "unknown"
+  Try Exec ["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.GetConnectionUnixProcessID", sOwner] To sPid
+  sPid = Trim(Replace(Replace(Replace(Trim(sPid), "(uint32 ", ""), ",)", ""), "(", ""))
+  If Not sPid Or If Not Exist("/proc" &/ sPid &/ "comm") Then Return sOwner
+  Return Trim(File.Load("/proc" &/ sPid &/ "comm")) & " (pid " & sPid & ")"
+
+End
+
+'' D-Bus: a new notification, or a new text for one still shown (ReplacesId). Returns its id
+Public Sub Notify(AppName As String, ReplacesId As Integer, AppIcon As String, Summary As String, Body As String, Actions As String[], Hints As Collection, Timeout As Integer) As Integer
+
+  Dim hNote As NotePopup
+  Dim bCritical As Boolean
+
+  If Hints And If Hints.Exist("urgency") Then Try bCritical = CInt(Hints["urgency"]) = 2
+  If ReplacesId > 0 Then hNote = Find(ReplacesId)
+  If Not hNote Then
+    Inc $iLastId
+    hNote = New NotePopup($iLastId)
+    $aShown.Add(hNote)
+    If $aShown.Count > MaxShown Then $aShown[0].CloseIt(1)
+  Endif
+  If Timeout < 0 Then Timeout = $hConf["Notify/Timeout", 6000]
+  If bCritical Then Timeout = 0                           ' critical: until closed
+  hNote.Fill(AppName, ChooseIcon(AppIcon, AppName, Hints), Summary, Body, Actions, Timeout, Colours(), bCritical)
+  Arrange()
+  Return hNote.Id
+
+End
+
+'' D-Bus: the program closes one of its notifications
+Public Sub CloseById(Id As Integer)
+
+  Dim hNote As NotePopup = Find(Id)
+
+  If hNote Then hNote.CloseIt(3)
+
+End
+
+Private Sub Find(iId As Integer) As NotePopup
+
+  Dim hNote As NotePopup
+
+  For Each hNote In $aShown
+    If hNote.Id = iId Then Return hNote
+  Next
+
+End
+
+'' A pop-up has closed: 1 expired, 2 closed by the user, 3 closed by the program
+Public Sub Closed(hNote As NotePopup, iReason As Integer)
+
+  Dim iPos As Integer = $aShown.Find(hNote)
+
+  If iPos >= 0 Then $aShown.Remove(iPos)
+  Try DBus.Session._SendSignal(BusPath, BusName, "NotificationClosed", "uu", [hNote.Id, iReason])
+  Arrange()
+
+End
+
+Public Sub Invoked(iId As Integer, sKey As String)
+
+  Try DBus.Session._SendSignal(BusPath, BusName, "ActionInvoked", "us", [iId, sKey])
+
+End
+
+'' The pop-ups one after the other from the corner, the newest nearest it, inside the primary screen's free part
+Public Sub Arrange()
+
+  Dim aArea As Integer[] = FreeArea()
+  Dim sCorner As String = LCase($hConf["Notify/Corner", "top-right"])
+  Dim iX, iY, i As Integer
+  Dim hNote As NotePopup
+
+  If Not Split(Corners).Exist(sCorner) Then sCorner = "top-right"
+  If sCorner Ends "right" Then
+    iX = aArea[0] + aArea[2] - PopupWidth - Gap
+  Else
+    iX = aArea[0] + Gap
+  Endif
+  iY = IIf(sCorner Begins "top", aArea[1] + Gap, aArea[1] + aArea[3] - Gap)
+  For i = $aShown.Max To 0 Step -1
+    hNote = $aShown[i]
+    If sCorner Begins "top" Then
+      hNote.Win.Move(iX, iY)
+      iY += hNote.Win.Height + Gap
+    Else
+      iY -= hNote.Win.Height
+      hNote.Win.Move(iX, iY)
+      iY -= Gap
+    Endif
+    If Not hNote.Win.Visible Then hNote.Win.Show()
+  Next
+  Try X11.Flush()
+
+End
+
+'' The primary screen (as xrandr says) less what docks keep (_NET_WORKAREA): x, y, width, height
+Private Sub FreeArea() As Integer[]
+
+  Dim sOut, sLine As String
+  Dim aField, aSize As String[]
+  Dim aArea As Integer[] = [Screens[0].X, Screens[0].Y, Screens[0].Width, Screens[0].Height]
+  Dim aWork As Integer[]
+  Dim iRight, iBottom As Integer
+
+  Try Exec ["xrandr", "--listmonitors"] To sOut
+  For Each sLine In Split(sOut, "\n")
+    aField = Split(Trim(sLine), " ", "", True)
+    If aField.Count < 4 Or If Not (aField[0] Ends ":") Or If InStr(aField[1], "*") = 0 Then Continue
+    aSize = Split(Replace(Replace(aField[2], "x", "+"), "/", "+"), "+")   ' 1920/480x1080/270+0+0
+    If aSize.Count >= 6 Then aArea = [CInt(aSize[4]), CInt(aSize[5]), CInt(aSize[0]), CInt(aSize[2])]
+  Next
+  Try aWork = X11.GetWindowProperty(X11.RootWindow, "_NET_WORKAREA")
+  If aWork And If aWork.Count >= 4 Then
+    iRight = Min(aArea[0] + aArea[2], aWork[0] + aWork[2])
+    iBottom = Min(aArea[1] + aArea[3], aWork[1] + aWork[3])
+    aArea[0] = Max(aArea[0], aWork[0])
+    aArea[1] = Max(aArea[1], aWork[1])
+    aArea[2] = iRight - aArea[0]
+    aArea[3] = iBottom - aArea[1]
+  Endif
+  Return aArea
+
+End
+
+'' Background, text, dim text, button, border: from the desktop's colour mode
+Private Sub Colours() As Integer[]
+
+  Dim sMode As String
+
+  Attach()
+  If $bAttached And If Shm.Exist("deskmode") Then Try sMode = Shm["deskmode"]
+  If Not Split(Modes).Exist(sMode) Then sMode = "dark"
+  Select Case sMode
+    Case "light"
+      Return [&HF2F2F2, &H202020, &H555555, &HDCDCDC, &HB8B8B8]
+    Case "system"
+      Return [Color.Background, Color.Foreground, Color.Merge(Color.Foreground, Color.Background, 0.35), Color.ButtonBackground, Color.Merge(Color.Foreground, Color.Background, 0.7)]
+    Case Else
+      Return [&H2B2B2B, &HEEEEEE, &HAAAAAA, &H3C3C3C, &H555555]
+  End Select
+
+End
+
+'' The picture the notification asks for (image-path), its own icon, or the program's
+Private Sub ChooseIcon(sIcon As String, sApp As String, cHints As Collection) As Picture
+
+  Dim hPicture As Picture
+  Dim sKey As String
+
+  If cHints Then
+    For Each sKey In ["image-path", "image_path"]
+      If cHints.Exist(sKey) Then hPicture = Icon(CStr(cHints[sKey]))
+      If hPicture Then Return hPicture
+    Next
+  Endif
+  hPicture = Icon(sIcon)
+  If Not hPicture Then hPicture = Icon(LCase(Replace(sApp, " ", "-")))
+  If Not hPicture Then hPicture = Icon("dialog-information")
+  Return hPicture
+
+End
+
+'' An icon of the theme by name, or a file (a path or a file:// URL), IconSize square
+Private Sub Icon(sIcon As String) As Picture
+
+  Dim sPath, sDir, sExt As String
+  Dim hImage As Image
+
+  If Not sIcon Then Return Null
+  If $cIcons.Exist(sIcon) Then Return $cIcons[sIcon]
+  If sIcon Begins "file://" Then sIcon = Mid(sIcon, 8)
+  If sIcon Begins "/" Then
+    sPath = sIcon
+  Else
+    If sIcon Ends ".png" Or If sIcon Ends ".svg" Or If sIcon Ends ".xpm" Then sIcon = Left(sIcon, -4)
+    If Not $aIconDirs Then $aIconDirs = ThemeDirs(["48x48/apps", "apps/48", "scalable/apps", "apps/scalable", "64x64/apps", "128x128/apps", "256x256/apps", "32x32/apps", "apps/32", "48x48/status", "status/48", "scalable/status", "48x48/devices", "scalable/devices", "48x48/categories", "scalable/categories", "48x48/actions", "scalable/actions", "48x48/places", "scalable/places", "24x24/apps", "22x22/apps", "16x16/apps"])
+    For Each sDir In $aIconDirs
+      For Each sExt In ["svg", "png", "xpm"]
+        If Exist(sDir &/ sIcon & "." & sExt) Then
+          sPath = sDir &/ sIcon & "." & sExt
+          Break
+        Endif
+      Next
+      If sPath Then Break
+    Next
+  Endif
+  If sPath Then
+    Try hImage = Image.Load(sPath)
+    If hImage And If hImage.Width <> IconSize Or hImage.Height <> IconSize Then hImage = hImage.Stretch(IconSize, IconSize)
+  Endif
+  If hImage Then
+    $cIcons[sIcon] = hImage.Picture
+  Else
+    $cIcons[sIcon] = Null
+  Endif
+  Return $cIcons[sIcon]
+
+End
+
+'' The icon themes in the order they are searched: the theme of MATE, the themes it inherits, then hicolor
+Private Sub Themes() As String[]
+
+  Dim aBases As String[] = IconBases()
+  Dim sTheme, sBase, sLine, sValue As String
+  Dim i As Integer
+
+  If $aThemes Then Return $aThemes
+  $aThemes = New String[]
+  Try Exec ["gsettings", "get", "org.mate.interface", "icon-theme"] To sValue
+  sTheme = Trim(Replace(sValue, "'", ""))
+  If sTheme Then $aThemes.Add(sTheme)
+  While i < $aThemes.Count
+    For Each sBase In aBases
+      If Exist(sBase &/ $aThemes[i] &/ "index.theme") Then
+        For Each sLine In Split(File.Load(sBase &/ $aThemes[i] &/ "index.theme"), "\n")
+          If sLine Begins "Inherits=" Then
+            For Each sTheme In Split(Mid(sLine, 10), ",", "", True)
+              If Not $aThemes.Exist(Trim(sTheme)) Then $aThemes.Add(Trim(sTheme))
+            Next
+          Endif
+        Next
+        Break
+      Endif
+    Next
+    Inc i
+  Wend
+  If Not $aThemes.Exist("hicolor") Then $aThemes.Add("hicolor")
+  Return $aThemes
+
+End
+
+'' The folders icon themes are in: your own first, then $XDG_DATA_DIRS
+Private Sub IconBases() As String[]
+
+  Dim aBases As New String[]
+  Dim sDir As String
+
+  aBases.Add(User.Home &/ ".local/share/icons")
+  aBases.Add(User.Home &/ ".icons")
+  For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
+    aBases.Add(sDir &/ "icons")
+  Next
+  Return aBases
+
+End
+
+'' The folders of every theme that has these subfolders, in the order given; the pixmaps folders last
+Private Sub ThemeDirs(aSubs As String[]) As String[]
+
+  Dim aDirs As New String[]
+  Dim aBases As String[] = IconBases()
+  Dim sTheme, sSub, sBase As String
+
+  For Each sTheme In Themes()
+    For Each sSub In aSubs
+      For Each sBase In aBases
+        If IsDir(sBase &/ sTheme &/ sSub) Then aDirs.Add(sBase &/ sTheme &/ sSub)
+      Next
+    Next
+  Next
+  For Each sBase In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/share"), ":", "", True)
+    If IsDir(sBase &/ "pixmaps") Then aDirs.Add(sBase &/ "pixmaps")
+  Next
+  Return aDirs
+
+End
+
+Private Sub Attach() As Boolean
+
+  If $bAttached Then Return True
+  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Return False   ' attaching to a missing segment crashes the JIT
+  Try Shm.Begin($sSegment, 0, 0, "", True)
+  If Error Then Return False
+  $bAttached = True
+  Return True
+
+End
+
+Private Sub SignalRunning(sSignal As String) As Boolean
+
+  Dim sPid As String
+
+  If Not Exist($sPidFile) Then Return False
+  sPid = Trim(File.Load($sPidFile))
+  If Not Exist("/proc" &/ sPid) Then Return False
+  If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "desknotify") = 0 Then Return False
+  If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
+  Return True
+
+End
+
+Public Sub Application_Signal((Signal) As Integer)
+
+  Finish()
+  Quit 0
+
+End
+
+Private Sub Finish()
+
+  Dim hNote As NotePopup
+
+  For Each hNote In $aShown.Copy()
+    hNote.CloseIt(3)
+  Next
+  Try DBus.Session._ReleaseName(BusName)
+  If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
+  If $bAttached Then
+    $bAttached = False
+    Try Shm.End(False)
+  Endif
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "desknotify: "; sText
+  Quit 1
+
+End
+
+'' The object on D-Bus: org.freedesktop.Notifications, spec 1.2. Unsigned values (u) arrive as Integers
+Class NotifyServer
+Inherits DBusObject
+
+  Public Function org_freedesktop_Notifications_GetCapabilities() As NoteStrings
+
+    Dim hValue As New NoteStrings
+
+    hValue.Value = [["actions", "body", "body-markup", "icon-static"]]
+    Return hValue
+
+  End
+
+  Public Function org_freedesktop_Notifications_GetServerInformation() As NoteInfo
+
+    Dim hValue As New NoteInfo
+
+    hValue.Value = ["gsh desktop notifications", "gsh_desktop", "1.0", "1.2"]
+    Return hValue
+
+  End
+
+  Public Function org_freedesktop_Notifications_Notify(AppName As String, ReplacesId As Integer, AppIcon As String, Summary As String, Body As String, Actions As String[], Hints As Collection, Timeout As Integer) As NoteId
+
+    Dim hValue As New NoteId
+
+    hValue.Value = MMain.Notify(AppName, ReplacesId, AppIcon, Summary, Body, Actions, Hints, Timeout)
+    Return hValue
+
+  End
+
+  Public Sub org_freedesktop_Notifications_CloseNotification(Id As Integer)
+
+    MMain.CloseById(Id)
+
+  End
+
+End Class
+
+'' The types D-Bus needs back: an unsigned id, the server's four strings, the list of capabilities
+Class NoteId
+Inherits DBusVariant
+  Public Const Signature As String = "u"
+End Class
+
+Class NoteInfo
+Inherits DBusValues
+  Public Const Signature As String = "ssss"
+End Class
+
+Class NoteStrings
+Inherits DBusValues
+  Public Const Signature As String = "as"
+End Class
+
+'' One pop-up: a borderless window the window manager knows as a notification (never focused, on every workspace)
+Class NotePopup
+
+  Public Id As Integer
+  Public Win As Window
+
+  Private $hStripe As Panel
+  Private $hIcon As PictureBox
+  Private $hText As TextLabel
+  Private $hButtons As Panel
+  Private $hTimer As Timer
+  Private $aActions As String[]
+  Private $iTimeout As Integer
+  Private $bClosed As Boolean
+
+  Public Sub _new(iId As Integer)
+
+    Dim hRight As Panel
+
+    Id = iId
+    Win = New Window As "Win"
+    Win.Title = "Notification - gsh desktop"
+    Win.Border = False
+    Win.SkipTaskbar = True
+    Win.Stacking = Window.Above
+    Win.Sticky = True
+    Win.TakeFocus = False                               ' never takes the keyboard from the window you work in
+    Win.Resizable = False
+    Win.Arrangement = Arrange.Horizontal
+    Win.Padding = 10
+    Win.Spacing = True
+    Try X11.SetWindowProperty(Win.Handle, "_NET_WM_WINDOW_TYPE", "ATOM", [X11.InternAtom("_NET_WM_WINDOW_TYPE_NOTIFICATION", True)])
+
+    $hStripe = New Panel(Win)                           ' a red edge on a critical one
+    $hStripe.Width = 4
+    $hStripe.Visible = False
+    $hIcon = New PictureBox(Win) As "Body"
+    $hIcon.Resize(MMain.IconSize, MMain.IconSize)
+    $hIcon.Alignment = Align.Top
+    hRight = New Panel(Win)
+    hRight.Expand = True
+    hRight.Arrangement = Arrange.Vertical
+    hRight.Spacing = True
+    $hText = New TextLabel(hRight) As "Body"
+    $hText.Alignment = Align.TopLeft
+    $hText.Wrap = True
+    $hButtons = New Panel(hRight)
+    $hButtons.Arrangement = Arrange.Horizontal
+    $hButtons.Spacing = True
+
+    $hTimer = New Timer As "Expire"
+
+  End
+
+  Public Sub Fill(sApp As String, hPicture As Picture, sSummary As String, sBody As String, aActions As String[], iTimeout As Integer, aColours As Integer[], bCritical As Boolean)
+
+    Dim sText As String
+    Dim iTextWidth, iHeight, i As Integer
+    Dim hButton As Button
+    Dim hSpring As Panel
+
+    Win.Background = aColours[0]
+    Win.Foreground = aColours[1]
+    $hStripe.Background = &HC0392B
+    $hStripe.Visible = bCritical
+    $hIcon.Picture = hPicture
+    $hIcon.Visible = hPicture <> Null
+
+    If Not sSummary Then sSummary = sApp
+    sText = "<b>" & Escape(sSummary) & "</b>"
+    If sBody Then sText &= "<br>" & Markup(sBody)
+    $hText.Foreground = aColours[1]
+    $hText.Text = sText
+    iTextWidth = MMain.PopupWidth - 20 - IIf($hIcon.Visible, MMain.IconSize + 8, 0) - IIf(bCritical, 12, 0)
+    $hText.Width = iTextWidth
+    $hText.Height = $hText.Font.RichTextHeight(sText, iTextWidth) + 4
+
+    $hButtons.Children.Clear()
+    $aActions = New String[]
+    If aActions Then
+      For i = 0 To aActions.Count - 2 Step 2
+        $aActions.Add(aActions[i])
+        If aActions[i] = "default" Then Continue          ' the click on the pop-up
+        If $hButtons.Children.Count = 0 Then
+          hSpring = New Panel($hButtons)
+          hSpring.Expand = True
+        Endif
+        hButton = New Button($hButtons) As "Act"
+        hButton.Text = aActions[i + 1]
+        hButton.Tag = aActions[i]
+        hButton.Background = aColours[3]
+        hButton.Foreground = aColours[1]                  ' set: gb.gtk3 draws a button's default text dark under the pointer
+        hButton.Width = Max(80, hButton.Font.TextWidth(hButton.Text) + 24)
+      Next
+    Endif
+    $hButtons.Height = IIf($hButtons.Children.Count > 0, 30, 0)
+    $hButtons.Visible = $hButtons.Children.Count > 0
+
+    iHeight = $hText.Height + IIf($hButtons.Visible, $hButtons.Height + 6, 0)
+    If $hIcon.Visible Then iHeight = Max(iHeight, MMain.IconSize)
+    Win.Resize(MMain.PopupWidth, iHeight + 20)
+
+    $iTimeout = iTimeout
+    Restart()
+
+  End
+
+  '' The summary is plain text: escaped for the rich text label
+  Private Sub Escape(sText As String) As String
+
+    Return Replace(Replace(Replace(sText, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+
+  End
+
+  '' The body's markup (spec: b, i, u, a, img): b, i and u kept, the other tags left out, new lines kept
+  Private Sub Markup(sBody As String) As String
+
+    Dim sOut, sTag, sName As String
+    Dim iPos, iEnd As Integer
+
+    iPos = 1
+    Do
+      iEnd = InStr(sBody, "<", iPos)
+      If iEnd = 0 Then
+        sOut &= Mid(sBody, iPos)
+        Break
+      Endif
+      sOut &= Mid(sBody, iPos, iEnd - iPos)
+      iPos = InStr(sBody, ">", iEnd)
+      If iPos = 0 Then                                  ' a lone <: text
+        sOut &= "&lt;" & Mid(sBody, iEnd + 1)
+        Break
+      Endif
+      sTag = Mid(sBody, iEnd + 1, iPos - iEnd - 1)
+      sName = LCase(Split(Trim(sTag), " ")[0])
+      If ["b", "/b", "i", "/i", "u", "/u"].Exist(sName) Then sOut &= "<" & sName & ">"
+      Inc iPos
+    Loop
+    Return Replace(sOut, "\n", "<br>")
+
+  End
+
+  Private Sub Restart()
+
+    $hTimer.Stop()
+    If $iTimeout > 0 Then
+      $hTimer.Delay = $iTimeout
+      $hTimer.Start()
+    Endif
+
+  End
+
+  Public Sub Expire_Timer()
+
+    CloseIt(1)
+
+  End
+
+  '' The pointer over it holds it open
+  Public Sub Win_Enter()
+
+    $hTimer.Stop()
+
+  End
+
+  Public Sub Win_Leave()
+
+    Restart()
+
+  End
+
+  Public Sub Body_MouseUp()
+
+    If Mouse.Left And If $aActions.Exist("default") Then MMain.Invoked(Id, "default")
+    CloseIt(2)
+
+  End
+
+  Public Sub Act_Click()
+
+    MMain.Invoked(Id, Last.Tag)
+    CloseIt(2)
+
+  End
+
+  Public Sub CloseIt(iReason As Integer)
+
+    If $bClosed Then Return
+    $bClosed = True
+    $hTimer.Stop()
+    Win.Delete()
+    MMain.Closed(Me, iReason)
+
+  End
+
+End Class
