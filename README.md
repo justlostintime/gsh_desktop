@@ -72,7 +72,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   drag on empty space selects a rectangle, a double click or Enter opens, a drag moves the icons (onto Trash: to
   the trash; onto a folder: into it); Delete, F2 (rename) and Ctrl+A work. Right click on an icon: open, rename,
   move to trash, empty trash; on empty space: new folder, new document, the Desktop folder, a terminal there,
-  arrange by name, the background settings. Places in `config/deskicons.conf`; the first time it takes caja's.
+  arrange by name, icon size (small, normal, large, extra large; Ctrl+wheel on the desktop too), the background
+  settings. Places and size in `config/deskicons.conf`; the first time it takes caja's.
   `deskicons -q` stops it.
 - `share/gsh-deskicons.desktop` - starts the desktop at login, after 3 s.
 - `share/gsh-deskpanel.desktop` - starts the panel at login, after 4 s.

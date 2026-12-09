@@ -36,9 +36,11 @@ Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.settings", "gb.inotify", "wes
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 
 Private Const Modes As String = "dark,light,system"
-Public Const CellW As Integer = 100
-Public Const CellH As Integer = 96
-Public Const IconSize As Integer = 48
+Private Const Sizes As String = "32,48,64,96"            ' the icon sizes offered: small, normal, large, extra large
+Private Const SizeNames As String = "Small,Normal,Large,Extra Large"
+Private $iIconSize As Integer = 48                     ' Icons/Size
+Private $iCellW As Integer = 100                       ' a grid cell: the icon and two lines of its name
+Private $iCellH As Integer = 96
 Private Const Margin As Integer = 8
 
 Private $sSegment As String
@@ -128,6 +130,7 @@ Public Sub Main()
   Signal[Signal.SIGHUP].Catch
 
   CajaDesktopOff()
+  SetSize($hConf["Icons/Size", 48])
   $sDesk = DesktopDir()
   LoadPlaces()
   ReadLayout()
@@ -502,11 +505,11 @@ Private Sub FileIcon(sPath As String, bDir As Boolean, sType As String) As Image
   If sType Begins "image/" And If Stat(sPath).Size < 4000000 Then
     Try hImage = Image.Load(sPath)
     If hImage Then
-      If hImage.Width > IconSize Or hImage.Height > IconSize Then
+      If hImage.Width > $iIconSize Or hImage.Height > $iIconSize Then
         If hImage.Width > hImage.Height Then
-          hImage = hImage.Stretch(IconSize, Max(1, hImage.Height * IconSize \ hImage.Width))
+          hImage = hImage.Stretch($iIconSize, Max(1, hImage.Height * $iIconSize \ hImage.Width))
         Else
-          hImage = hImage.Stretch(Max(1, hImage.Width * IconSize \ hImage.Height), IconSize)
+          hImage = hImage.Stretch(Max(1, hImage.Width * $iIconSize \ hImage.Height), $iIconSize)
         Endif
       Endif
       Return hImage
@@ -555,7 +558,7 @@ End
 Private Sub LabelLines(sLabel As String) As String[]
 
   Dim aLines As New String[]
-  Dim iWidth As Integer = CellW - 8
+  Dim iWidth As Integer = $iCellW - 8
   Dim sRest As String = sLabel
   Dim sLine As String
   Dim i, iCut As Integer
@@ -650,7 +653,7 @@ Private Sub Place(bAll As Boolean)
       aWant = ParsePlace($cPlaces[hItem.Name])
     Else If cCaja And If cCaja.Exist(hItem.Name) Then
       aWant = ParsePlace(cCaja[hItem.Name])
-      If aWant Then aWant = Snap(aWant[0] - CellW \ 2, aWant[1] - 4)   ' caja keeps the icon's middle and top
+      If aWant Then aWant = Snap(aWant[0] - $iCellW \ 2, aWant[1] - 4)   ' caja keeps the icon's middle and top
     Endif
     If Not aWant Then Continue
     If Not CellFree(aWant[0], aWant[1]) Then Continue
@@ -746,12 +749,12 @@ End
 '' The grid cell nearest to a point, on the screen the point is on
 Private Sub Snap(iX As Integer, iY As Integer) As Integer[]
 
-  Dim aRect As Integer[] = ScreenOf(iX + CellW \ 2, iY + CellH \ 2)
+  Dim aRect As Integer[] = ScreenOf(iX + $iCellW \ 2, iY + $iCellH \ 2)
   Dim iCol, iRow As Integer
 
-  iCol = Max(0, CInt(Round((iX - aRect[0] - Margin) / CellW)))
-  iRow = Max(0, CInt(Round((iY - aRect[1] - Margin) / CellH)))
-  Return [aRect[0] + Margin + iCol * CellW, aRect[1] + Margin + iRow * CellH]
+  iCol = Max(0, CInt(Round((iX - aRect[0] - Margin) / $iCellW)))
+  iRow = Max(0, CInt(Round((iY - aRect[1] - Margin) / $iCellH)))
+  Return [aRect[0] + Margin + iCol * $iCellW, aRect[1] + Margin + iRow * $iCellH]
 
 End
 
@@ -762,14 +765,14 @@ Private Sub CellFree(iX As Integer, iY As Integer) As Boolean
   Dim bOn As Boolean
 
   For Each aRect In $aScreens
-    If iX >= aRect[0] And iY >= aRect[1] And iX + CellW <= aRect[0] + aRect[2] And iY + CellH <= aRect[1] + aRect[3] Then
+    If iX >= aRect[0] And iY >= aRect[1] And iX + $iCellW <= aRect[0] + aRect[2] And iY + $iCellH <= aRect[1] + aRect[3] Then
       bOn = True
       Break
     Endif
   Next
   If Not bOn Then Return False
   For Each aRect In $aStruts
-    If iX < aRect[0] + aRect[2] And iX + CellW > aRect[0] And iY < aRect[1] + aRect[3] And iY + CellH > aRect[1] Then Return False
+    If iX < aRect[0] + aRect[2] And iX + $iCellW > aRect[0] And iY < aRect[1] + aRect[3] And iY + $iCellH > aRect[1] Then Return False
   Next
   Return True
 
@@ -781,8 +784,8 @@ Private Sub Cells(aRect As Integer[]) As Integer[][]
   Dim aCells As New Integer[][]
   Dim iX, iY As Integer
 
-  For iX = aRect[0] + Margin To aRect[0] + aRect[2] - CellW Step CellW
-    For iY = aRect[1] + Margin To aRect[1] + aRect[3] - CellH Step CellH
+  For iX = aRect[0] + Margin To aRect[0] + aRect[2] - $iCellW Step $iCellW
+    For iY = aRect[1] + Margin To aRect[1] + aRect[3] - $iCellH Step $iCellH
       If CellFree(iX, iY) Then aCells.Add([iX, iY])
     Next
   Next
@@ -811,7 +814,7 @@ Private Sub Nearest(iX As Integer, iY As Integer, cUsed As Collection) As Intege
   Dim iDist, iBest As Integer
   Dim aOrder As New Integer[][]
 
-  aOrder.Add(ScreenOf(iX + CellW \ 2, iY + CellH \ 2))
+  aOrder.Add(ScreenOf(iX + $iCellW \ 2, iY + $iCellH \ 2))
   For Each aRect In $aScreens
     If aRect <> aOrder[0] Then aOrder.Add(aRect)
   Next
@@ -881,7 +884,7 @@ Public Sub Area_Draw()
   For Each hItem In $aItems
     iX = hItem.X
     iY = hItem.Y
-    If hClip And If iX > hClip.X + hClip.W Or iX + CellW < hClip.X Or iY > hClip.Y + hClip.H Or iY + CellH < hClip.Y Then
+    If hClip And If iX > hClip.X + hClip.W Or iX + $iCellW < hClip.X Or iY > hClip.Y + hClip.H Or iY + $iCellH < hClip.Y Then
       If Not ($bDragging And hItem.Selected) Then Continue
     Endif
     DrawItem(hItem, iX, iY, 1.0)
@@ -915,17 +918,17 @@ Private Sub DrawItem(hItem As DeskItem, iX As Integer, iY As Integer, fOpacity A
   Dim hPicture As Image = hItem.Picture
 
   If hItem.Selected Or hItem = $hHover Then
-    Paint.Rectangle(iX + 2, iY + 1, CellW - 4, CellH - 2, 6)
+    Paint.Rectangle(iX + 2, iY + 1, $iCellW - 4, $iCellH - 2, 6)
     Paint.Background = Color.SetAlpha(IIf(hItem.Selected, &H3D7FD6, &HFFFFFF), IIf(hItem.Selected, 110, 215))
     Paint.Fill()
   Endif
-  If hPicture Then Paint.DrawImage(hPicture, iX + (CellW - hPicture.Width) \ 2, iY + 4 + (IconSize - hPicture.Height) \ 2, hPicture.Width, hPicture.Height, fOpacity)
-  iTextY = iY + IconSize + 8
+  If hPicture Then Paint.DrawImage(hPicture, iX + ($iCellW - hPicture.Width) \ 2, iY + 4 + ($iIconSize - hPicture.Height) \ 2, hPicture.Width, hPicture.Height, fOpacity)
+  iTextY = iY + $iIconSize + 8
   For i = 0 To hItem.Lines.Max
     Paint.Background = Color.SetAlpha(Color.Black, 60)
-    Paint.DrawText(hItem.Lines[i], iX + 1, iTextY + 1, CellW, iLineH, Align.Center)
+    Paint.DrawText(hItem.Lines[i], iX + 1, iTextY + 1, $iCellW, iLineH, Align.Center)
     Paint.Background = Color.SetAlpha(&HF4F4F4, IIf(fOpacity < 1, 120, 0))
-    Paint.DrawText(hItem.Lines[i], iX, iTextY, CellW, iLineH, Align.Center)
+    Paint.DrawText(hItem.Lines[i], iX, iTextY, $iCellW, iLineH, Align.Center)
     iTextY += iLineH
   Next
 
@@ -933,7 +936,7 @@ End
 
 Private Sub RefreshItem(hItem As DeskItem)
 
-  If hItem Then $hArea.Refresh(hItem.X - 2, hItem.Y - 2, CellW + 4, CellH + 4)
+  If hItem Then $hArea.Refresh(hItem.X - 2, hItem.Y - 2, $iCellW + 4, $iCellH + 4)
 
 End
 
@@ -943,7 +946,7 @@ Private Sub RefreshSelected(iDX As Integer, iDY As Integer)
   Dim hItem As DeskItem
 
   For Each hItem In $aItems
-    If hItem.Selected Then $hArea.Refresh(hItem.X + iDX - 2, hItem.Y + iDY - 2, CellW + 4, CellH + 4)
+    If hItem.Selected Then $hArea.Refresh(hItem.X + iDX - 2, hItem.Y + iDY - 2, $iCellW + 4, $iCellH + 4)
   Next
 
 End
@@ -957,7 +960,7 @@ Private Sub ItemAt(iX As Integer, iY As Integer) As DeskItem
 
   For i = $aItems.Max To 0 Step -1
     hItem = $aItems[i]
-    If iX >= hItem.X + 2 And iX < hItem.X + CellW - 2 And iY >= hItem.Y + 1 And iY < hItem.Y + CellH - 1 Then Return hItem
+    If iX >= hItem.X + 2 And iX < hItem.X + $iCellW - 2 And iY >= hItem.Y + 1 And iY < hItem.Y + $iCellH - 1 Then Return hItem
   Next
   Return Null
 
@@ -1070,7 +1073,7 @@ Private Sub BandSelect()
   iX2 = Max($aBand[0], $aBand[2])
   iY2 = Max($aBand[1], $aBand[3])
   For Each hItem In $aItems
-    bIn = hItem.X + 10 < iX2 And hItem.X + CellW - 10 > iX1 And hItem.Y + 4 < iY2 And hItem.Y + CellH - 10 > iY1
+    bIn = hItem.X + 10 < iX2 And hItem.X + $iCellW - 10 > iX1 And hItem.Y + 4 < iY2 And hItem.Y + $iCellH - 10 > iY1
     If bIn And Not hItem.Selected Then
       hItem.Selected = True
       RefreshItem(hItem)
@@ -1288,7 +1291,9 @@ End
 
 Private Sub DesktopMenu()
 
-  Dim hItem As Menu
+  Dim hItem, hSize As Menu
+  Dim aSizes As String[]
+  Dim i As Integer
 
   $hMenu = New Menu($hWin, True)
   hItem = New Menu($hMenu) As "Act"
@@ -1308,6 +1313,17 @@ Private Sub DesktopMenu()
   hItem = New Menu($hMenu) As "Act"
   hItem.Text = "Arrange Icons by Name"
   hItem.Tag = "arrange"
+  hItem = New Menu($hMenu)
+  hSize = New Menu($hMenu)
+  hSize.Text = "Icon Size"
+  aSizes = Split(Sizes)
+  For i = 0 To aSizes.Max
+    hItem = New Menu(hSize) As "Act"
+    hItem.Text = Split(SizeNames)[i]
+    hItem.Tag = "size" & aSizes[i]
+    hItem.Toggle = True
+    hItem.Checked = CInt(aSizes[i]) = $iIconSize
+  Next
   hItem = New Menu($hMenu) As "Act"
   hItem.Text = "Change the Background…"
   hItem.Tag = "background"
@@ -1342,9 +1358,55 @@ Public Sub Act_Click()
       Arrange()
     Case "background"
       Start(["mate-appearance-properties", "--show-page=background"], User.Home)
+    Case Else
+      If sTag Begins "size" Then Resize(CInt(Mid(sTag, 5)))
   End Select
 Catch
   Error "deskicons: menu: "; Error.Text
+
+End
+
+'' Ctrl and the wheel: the next size up or down
+Public Sub Area_MouseWheel()
+
+  Dim aSizes As String[] = Split(Sizes)
+  Dim i As Integer = aSizes.Find(CStr($iIconSize))
+
+  If Not Mouse.Control Then Return
+  i = Max(0, Min(aSizes.Max, i + IIf(Mouse.Delta > 0, 1, -1)))
+  If CInt(aSizes[i]) <> $iIconSize Then Resize(CInt(aSizes[i]))
+
+End
+
+Private Sub SetSize(iSize As Integer)
+
+  If Not Split(Sizes).Exist(CStr(iSize)) Then iSize = 48
+  $iIconSize = iSize
+  $iCellW = Max(84, iSize + 52)
+  $iCellH = iSize + 48
+
+End
+
+'' A new icon size: each icon keeps its column and row on its screen, in cells of the new size
+Private Sub Resize(iSize As Integer)
+
+  Dim hItem As DeskItem
+  Dim aRect As Integer[]
+  Dim iCol, iRow, iOldW, iOldH As Integer
+
+  iOldW = $iCellW
+  iOldH = $iCellH
+  SetSize(iSize)
+  $hConf["Icons/Size"] = $iIconSize
+  $cPlaces = New Collection
+  For Each hItem In $aItems
+    aRect = ScreenOf(hItem.X + iOldW \ 2, hItem.Y + iOldH \ 2)
+    iCol = Max(0, (hItem.X - aRect[0] - Margin) \ iOldW)
+    iRow = Max(0, (hItem.Y - aRect[1] - Margin) \ iOldH)
+    $cPlaces[hItem.Name] = Key(aRect[0] + Margin + iCol * $iCellW, aRect[1] + Margin + iRow * $iCellH)
+  Next
+  $cIcons = New Collection                              ' the icons again at the new size
+  Reload()
 
 End
 
@@ -1370,7 +1432,7 @@ Private Sub NewItem(sBase As String, bDir As Boolean)
     Inc i
     sName = sBase & " " & CStr(i)
   Wend
-  aCell = Snap($iMenuX - CellW \ 2, $iMenuY - CellH \ 2)
+  aCell = Snap($iMenuX - $iCellW \ 2, $iMenuY - $iCellH \ 2)
   $cPlaces[sName] = Key(aCell[0], aCell[1])
   If bDir Then
     Try Mkdir $sDesk &/ sName
@@ -1585,7 +1647,7 @@ End
 
 ' ---------------------------------------------------------------- icons of the theme
 
-'' An icon of the theme by name, or a file, IconSize square at most
+'' An icon of the theme by name, or a file, $iIconSize square at most
 Private Sub Icon(sIcon As String) As Image
 
   Dim sPath, sDir, sExt, sKey As String
@@ -1612,7 +1674,7 @@ Private Sub Icon(sIcon As String) As Image
   Endif
   If sPath Then
     Try hImage = Image.Load(sPath)
-    If hImage And If hImage.Width <> IconSize Or hImage.Height <> IconSize Then hImage = hImage.Stretch(IconSize, IconSize)
+    If hImage And If hImage.Width <> $iIconSize Or hImage.Height <> $iIconSize Then hImage = hImage.Stretch($iIconSize, $iIconSize)
   Endif
   $cIcons[sKey] = hImage
   Return hImage
