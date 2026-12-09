@@ -100,6 +100,9 @@ Private $hFindList As GridView
 Private $hFindStatus As Label
 Private $hFindFocus As Timer
 Private $aFound As String[]                             ' the desktop ids in the list, in its order
+Private $hAppMenu As Menu                               ' right click on a program (search list, pinned button)
+Private $sAppMenuId As String
+Private $bAppMenu As Boolean                            ' that menu is open
 Private $hPinned As Panel
 Private $hWindows As Panel
 Private $hSpaces As Panel
@@ -936,6 +939,83 @@ Public Sub FindBox_KeyPress()
 
 End
 
+'' Right click on a program found: start it or put it on the desktop
+Public Sub FindList_Menu()
+
+  Dim iRow As Integer = $hFindList.RowAt(Mouse.ScreenY - $hFindList.ScreenY)
+
+  Stop Event
+  If iRow < 0 Or iRow >= $aFound.Count Then Return
+  $hFindList.Row = iRow
+  AppMenu($aFound[iRow])
+
+End
+
+Public Sub PinButton_MouseDown()
+
+  If Not Mouse.Right Then Return
+  $bMenuOpen = True                                     ' pinned buttons are made again by a redraw: none while the menu is open
+  AppMenu(Last.Tag)
+  $bMenuOpen = False
+  Stop Event
+
+End
+
+Private Sub AppMenu(sId As String)
+
+  Dim hItem As Menu
+
+  $sAppMenuId = sId
+  $hAppMenu = New Menu($hWin, True)
+  hItem = New Menu($hAppMenu) As "AppMenu"
+  hItem.Text = "Start"
+  hItem.Tag = "start"
+  hItem = New Menu($hAppMenu) As "AppMenu"
+  hItem.Text = "Add to Desktop"
+  hItem.Tag = "desktop"
+  $bAppMenu = True
+  $hAppMenu.Popup()
+  $bAppMenu = False
+  If $hFind And If $hFind.Visible Then $hFindList.SetFocus()
+
+End
+
+Public Sub AppMenu_Click()
+
+  Select Case Last.Tag
+    Case "start"
+      If $hFind And If $hFind.Visible Then $hFind.Hide()
+      Start(["gtk-launch", Replace($sAppMenuId, ".desktop", "")])
+    Case "desktop"
+      AddToDesktop(DesktopFile($sAppMenuId))
+  End Select
+
+End
+
+'' A copy of a program's launcher in the Desktop folder, runnable: the desktop (deskicons) shows it at once
+Private Sub AddToDesktop(sPath As String)
+
+  Dim sDesk, sTarget As String
+
+  If Not sPath Then Return
+  Try Exec ["xdg-user-dir", "DESKTOP"] To sDesk
+  sDesk = Trim(sDesk)
+  If Not sDesk Or If sDesk = User.Home Then sDesk = User.Home &/ "Desktop"
+  If Not IsDir(sDesk) Then Try Mkdir sDesk
+  sTarget = sDesk &/ File.Name(sPath)
+  If Exist(sTarget) Then
+    Try Exec ["notify-send", "-i", "user-desktop", "Already on the desktop", File.Name(sPath)]
+    Return
+  Endif
+  Try Copy sPath To sTarget
+  If Error Then
+    Try Exec ["notify-send", "-i", "dialog-error", "Not added to the desktop", File.Name(sPath) & ": " & Error.Text]
+    Return
+  Endif
+  Try Exec ["chmod", "755", sTarget] Wait
+
+End
+
 Public Sub FindList_Click()
 
   FindStart($hFindList.Row)
@@ -959,6 +1039,7 @@ End
 
 Public Sub Find_Deactivate()
 
+  If $bAppMenu Then Return                              ' its own right click menu took the focus: not leaving
   $hFind.Hide()
 
 End

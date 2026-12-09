@@ -188,6 +188,7 @@ Private Sub MakeWindow()
   $hArea = New DrawingArea($hWin) As "Area"
   $hArea.Focus = True
   $hArea.Tracking = True
+  $hArea.Drop = True                                    ' files dropped from other programs
   $hArea.Background = $iBackColor
   X11.SetWindowProperty($hWin.Handle, "_NET_WM_WINDOW_TYPE", "ATOM", [X11.InternAtom("_NET_WM_WINDOW_TYPE_DESKTOP", True)])
   X11.SetWindowProperty($hWin.Handle, "_NET_WM_DESKTOP", "CARDINAL", [&HFFFFFFFF])
@@ -1201,6 +1202,76 @@ Private Sub MoveSelected(iDX As Integer, iDY As Integer)
   Next
   SavePlaces()
   LoadPlaces()
+
+End
+
+' ---------------------------------------------------------------- files dropped from other programs
+
+'' Only files can be dropped
+Public Sub Area_DragMove()
+
+  If Not Drag.Formats.Exist("text/uri-list") Then Stop Event
+
+End
+
+'' Files dropped: onto Trash to the trash, onto a folder (or Home) into it, else into the Desktop folder where they
+'' were dropped. Moved, copied (Ctrl) or linked (Ctrl+Shift), as the program they come from says
+Public Sub Area_Drop()
+
+  Dim sData, sLine, sPath, sDir As String
+  Dim aPaths As New String[]
+  Dim hItem As DeskItem
+  Dim aCell As Integer[]
+  Dim aCmd As String[]
+  Dim sOut As String
+
+  Try sData = Drag.Paste("text/uri-list")
+  For Each sLine In Split(Replace(sData, "\r", ""), "\n", "", True)
+    sLine = Trim(sLine)
+    If sLine Begins "#" Or If Not (sLine Begins "file://") Then Continue
+    sPath = FromUrl(Mid(sLine, 8))
+    If sPath Begins "localhost/" Then sPath = Mid(sPath, 10)
+    If Exist(sPath) Then aPaths.Add(sPath)
+  Next
+  If aPaths.Count = 0 Then Return
+
+  hItem = ItemAt(Drag.X, Drag.Y)
+  If hItem And If hItem.Name = "::trash" Then
+    aCmd = ["gio", "trash"]
+    aCmd.Insert(aPaths)
+    Try Exec aCmd To sOut
+    Reload()
+    Return
+  Endif
+  If hItem And If hItem.Name = "::home" Then
+    sDir = User.Home
+  Else If hItem And If hItem.IsDir And If Not hItem.IsSpecial Then
+    sDir = hItem.Path
+  Else
+    sDir = $sDesk
+    If Not IsDir(sDir) Then Try Mkdir sDir
+    aCell = Snap(Drag.X - $iCellW \ 2, Drag.Y - $iCellH \ 2)
+    For Each sPath In aPaths
+      $cPlaces[File.Name(sPath)] = Key(aCell[0], aCell[1])   ' all there: the first gets it, the others the nearest free
+    Next
+  Endif
+  For Each sPath In aPaths
+    If File.Dir(sPath) = sDir Then Continue             ' already there
+    Select Case Drag.Action
+      Case Drag.Link
+        aCmd = ["ln", "-s", sPath, sDir &/ File.Name(sPath)]
+      Case Drag.Copy
+        aCmd = ["gio", "copy", "-r", sPath, sDir & "/"]
+      Case Else
+        aCmd = ["gio", "move", sPath, sDir & "/"]
+    End Select
+    sOut = ""
+    Exec aCmd To sOut
+    If Process.LastValue <> 0 Then Try Exec ["notify-send", "-i", "dialog-error", "Not put on the desktop", File.Name(sPath) & ": " & Trim(sOut)]
+  Next
+  Reload()
+Catch
+  Error "deskicons: drop: "; Error.Text
 
 End
 

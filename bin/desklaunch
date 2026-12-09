@@ -251,6 +251,9 @@ Private Sub MakeWindow()
   $hPinItem.Text = "Pin to the top"
   $hUnpinItem = New Menu($hMenu) As "MenuUnpin"
   $hUnpinItem.Text = "Unpin"
+  With New Menu($hMenu) As "MenuDesktop"
+    .Text = "Add to Desktop"
+  End With
 
 End
 
@@ -438,6 +441,31 @@ Public Sub MenuPin_Click()
   If Not aPinned.Exist($sMenuId) Then aPinned.Add($sMenuId)
   SavePinned(aPinned)
   Fill()
+
+End
+
+'' A copy of the program's launcher in the Desktop folder, runnable: the desktop (deskicons) shows it at once
+Public Sub MenuDesktop_Click()
+
+  Dim sPath, sDesk, sTarget As String
+
+  If Not $cApps.Exist($sMenuId) Then Return
+  sPath = $cApps[$sMenuId]["path"]
+  Try Exec ["xdg-user-dir", "DESKTOP"] To sDesk
+  sDesk = Trim(sDesk)
+  If Not sDesk Or If sDesk = User.Home Then sDesk = User.Home &/ "Desktop"
+  If Not IsDir(sDesk) Then Try Mkdir sDesk
+  sTarget = sDesk &/ File.Name(sPath)
+  If Exist(sTarget) Then
+    Try Exec ["notify-send", "-i", "user-desktop", "Already on the desktop", File.Name(sPath)]
+    Return
+  Endif
+  Try Copy sPath To sTarget
+  If Error Then
+    Try Exec ["notify-send", "-i", "dialog-error", "Not added to the desktop", File.Name(sPath) & ": " & Error.Text]
+    Return
+  Endif
+  Try Exec ["chmod", "755", sTarget] Wait
 
 End
 

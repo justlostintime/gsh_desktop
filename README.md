@@ -33,7 +33,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `GTK_THEME=Adwaita:dark` or `Adwaita`, so its menus and scroll bars follow too; when the mode changes it starts
   again in the same process with the new colours (GTK reads `GTK_THEME` only when it starts).
 - `bin/desklaunch` - the launcher: type part of a program's name, Enter starts it; a line that is no program runs
-  as a command. Up/Down choose, Escape closes, a right click pins a program to the top. With nothing typed it shows
+  as a command. Up/Down choose, Escape closes, a right click pins a program to the top or adds it to the desktop. With nothing typed it shows
   the pinned programs, then the most used, then all. It searches the applications MATE's menu shows, with icons from
   your icon theme, and starts them with `gio launch`, in the environment it was started with, not its colours.
   It stays in the background: `desklaunch --hidden` starts it at login, `desklaunch` shows it (the shortcut),
@@ -70,7 +70,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   manager. Icons sit on a grid and never under a panel: the space docks reserve is kept free, and an icon that
   ends up there (a panel moved, a screen gone) moves to the nearest free place. A click selects (Ctrl adds), a
   drag on empty space selects a rectangle, a double click or Enter opens, a drag moves the icons (onto Trash: to
-  the trash; onto a folder: into it); Delete, F2 (rename) and Ctrl+A work. Right click on an icon: open, edit launcher (MATE's launcher editor, in the colour mode), rename,
+  the trash; onto a folder: into it); Delete, F2 (rename) and Ctrl+A work. Files dropped from other programs (caja...)
+  are moved there (Ctrl: copied, Ctrl+Shift: linked), onto Trash or a folder the same way. Right click on an icon: open, edit launcher (MATE's launcher editor, in the colour mode), rename,
   move to trash, empty trash; on empty space: new folder, new document, new launcher, the Desktop folder, a terminal there,
   arrange by name, icon size (small, normal, large, extra large; Ctrl+wheel on the desktop too), the background
   settings. Places and size in `config/deskicons.conf`; the first time it takes caja's.
