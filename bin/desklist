@@ -26,6 +26,12 @@ ClassRef Shm
 ClassRef ShmMem
 Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "westwood.shmmem:2.4", "gb.signal"
 
+' X errors: GTK ends the program on one it did not expect, such as reading a window that closed a moment ago (as a
+' panel restarts). A handler of our own ignores them; GTK puts its handler back in place for the errors it checks.
+' Gambas cannot make a C callback: libc's getpid has the right form, ignores its arguments, and does nothing
+Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
+Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 
 Private Const Modes As String = "dark,light,system"
@@ -55,6 +61,8 @@ Public Sub Main()
 
   Dim sMode As String
   Dim i As Integer
+
+  XSetErrorHandler(dlsym(Null, "getpid"))            ' a closed window's X error does not end us
 
   $sSegment = User.Name & "desk"
   If Env["DESKLIST_MODE"] = "" Then Env["DESKLIST_SYSTEM_THEME"] = Env["GTK_THEME"]   ' the first start: the user's own
