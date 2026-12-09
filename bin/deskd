@@ -45,7 +45,7 @@
 ' (#!/usr/bin/env -S gsh -u --) reads the variables above as shown.
 '
 ' The keeper: deskd starts the desktop's programs again when one ends without being stopped: deskicons, deskpanel,
-' deskmenu and desklaunch (Keep/Programs in config/desktop.conf). Each keeps a pid file in $XDG_RUNTIME_DIR; -q, or
+' deskmenu, desklaunch and deskscreen (Keep/Programs in config/desktop.conf). Each keeps a pid file in $XDG_RUNTIME_DIR; -q, or
 ' a signal, removes it. A program seen running whose pid file is still there with its process gone has crashed or
 ' was killed: started again (env -C $HOME, setsid), with deskd's environment, the session's. Three times in a
 ' minute and deskd gives up on it, with a notification, until it runs again. Every restart is in the log; what the
@@ -92,7 +92,7 @@ Private Const DeskModes As String = "dark,light,system"
 Private $hLog As File                                   ' the log, when deskd runs on a terminal; else stdout is the log
 Private $bLogOut As Boolean                             ' stdout and stderr are the log
 Private Const LogMax As Long = 1000000                  ' bytes: a bigger log is moved to .log.1 at the start
-Private Const KeepDefault As String = "deskicons,deskpanel,deskmenu,desklaunch"
+Private Const KeepDefault As String = "deskicons,deskpanel,deskmenu,desklaunch,deskscreen"
 Private Const KeepDelay As Integer = 2000                ' ms between looks at the kept programs
 Private Const KeepTries As Integer = 3                   ' restarts of one program in KeepWindow seconds, then deskd gives up
 Private Const KeepWindow As Integer = 60

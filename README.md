@@ -17,7 +17,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   light/dark theme), publishes the state as variables in the desktop's segment and runs handler scripts in
   `~/.gshdesktop/handlers/` when something happens. `deskd [-v] [segment]` runs it, `deskd -q [segment]` stops it,
   `deskd -p [segment]` prints what it publishes. It refuses a Wayland session. It also keeps the desktop running:
-  when deskicons, deskpanel, deskmenu or desklaunch ends without being stopped (its pid file is still there, its
+  when deskicons, deskpanel, deskmenu, desklaunch or deskscreen ends without being stopped (its pid file is still there, its
   process gone: a crash or a kill), deskd starts it again with the session's environment, at most three times in a
   minute, then gives up with a notification until the program is started again (`Keep/Programs` in
   `config/desktop.conf` lists them). Each restart is in `deskd.log`, with what the program printed as it died. The
@@ -58,6 +58,15 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   opens Menu Settings: the menu's height (at least) and width, the programs window's width, the icon size, how long
   the pointer rests on a category before it opens, which session buttons show, the lock on suspend; saved at once in
   `config/deskmenu.conf` (`Menu/...`, `Session/...`), shown at the next open; Defaults resets the look.
+- `bin/deskscreen` - the screensaver: after the idle time (MATE's session idle delay until set) it shows, on every
+  screen above everything, nothing, a black screen, a dim clock that moves, or a slideshow of a folder of pictures; a
+  key or the mouse ends it. Locking (on idle if set, `deskscreen --lock`, the menu's Lock and lock before suspend) is
+  xsecurelock's (`sudo apt install xsecurelock`): deskscreen starts it apart from itself, so the screen stays locked
+  even if deskscreen ends. It serves `org.freedesktop.ScreenSaver` and `org.mate.ScreenSaver` on D-Bus (Lock, Inhibit,
+  GetActive...) in place of mate-screensaver, which it turns off once xsecurelock is there (a disabled copy of its
+  login entry, removed by `./install.sh --uninstall`); it waits while a program inhibits idle or a window is full
+  screen. `deskscreen --settings` (the panel's right click, or Screensaver under Preferences in the menu): what to
+  show, the pictures, when, the displays off, the lock, Preview, Lock Now. `config/deskscreen.conf`.
 - `bin/deskpanel` - the panel: a dark bar along the top of a screen with the gsh logo (`share/icons/gsh-desktop.svg`,
   installed as the icon `gsh-desktop`) that opens the applications menu (deskmenu), the launcher button, a show desktop button, a window list button (opens desklist), the pinned programs,
   a button for each window on the current workspace (click: to the front, or minimize when in front; right click:

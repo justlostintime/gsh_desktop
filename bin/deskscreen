@@ -1,0 +1,1112 @@
+#!/usr/bin/env -S gsh -u --
+' deskscreen: the screensaver of the gsh desktop. It watches how long the keyboard and mouse have been idle, then
+' shows the screensaver on every screen: blank, a dim clock that drifts, or a slideshow of your pictures, or nothing.
+' A key or the mouse ends it. Locking, when asked, is xsecurelock's: a small locker built to fail safe, with the
+' system's password check (PAM); deskscreen only starts it.
+'
+' Usage:  deskscreen [segment]          run it (at login): resident
+'         deskscreen --lock [segment]   lock the screen now
+'         deskscreen --activate         show the screensaver now (a preview)
+'         deskscreen --settings         the Screensaver Settings window
+'         deskscreen -q [segment]       stop it
+'
+' It is the session's screensaver on D-Bus as well, in place of mate-screensaver: org.freedesktop.ScreenSaver and
+' org.mate.ScreenSaver (Lock, Inhibit and UnInhibit, GetActive, SetActive, SimulateUserActivity, the ActiveChanged
+' signal), so a video player can keep it away, MATE's power manager locks through it before a suspend, and
+' mate-screensaver-command works. It also waits while a program holds the session manager's idle inhibitor, and
+' (a setting) while the active window is full screen.
+'
+' Settings, ~/.gshdesktop/config/deskscreen.conf (the settings window writes them):
+'   Saver/Show          none, blank, clock or slideshow (default blank)
+'   Saver/IdleMinutes   idle this long, it starts; 0 never (default: MATE's session idle delay, 30)
+'   Saver/Folder        the slideshow's pictures, with its subfolders (default your Pictures folder)
+'   Saver/SlideSeconds  each picture this long (default 12)
+'   Saver/SkipFullscreen  not while the active window is full screen (default True)
+'   Saver/DisplayOffMinutes  the screensaver this long, the displays are turned off; 0 never (default 0)
+'   Lock/OnIdle         lock as well when the screensaver starts (default False)
+'   Lock/DelayMinutes   that many minutes after it started (default 0)
+'
+' Needs X11, gb.gtk3, gb.desktop.x11, gb.dbus, gb.settings, libXss; xsecurelock to lock.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+ClassRef Shm
+ClassRef ShmMem
+Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.dbus", "gb.settings", "gb.image", "westwood.shmmem:2.4", "gb.signal"
+
+' X errors: GTK ends the program on one it did not expect, such as reading a window that closed a moment ago (as a
+' panel restarts). A handler of our own ignores them; GTK puts its handler back in place for the errors it checks.
+' Gambas cannot make a C callback: libc's getpid has the right form, ignores its arguments, and does nothing
+Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
+Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+
+' the idle time (the X screensaver extension), the grabs, the windows above everything (override redirect)
+Extern gdk_display_get_default() As Pointer In "libgdk-3:0"
+Extern gdk_x11_display_get_xdisplay(hDisplay As Pointer) As Pointer In "libgdk-3:0"
+Extern gdk_x11_window_lookup_for_display(hDisplay As Pointer, iXid As Long) As Pointer In "libgdk-3:0"
+Extern gdk_window_set_override_redirect(hWindow As Pointer, bOn As Boolean) In "libgdk-3:0"
+Extern XScreenSaverQueryInfo(hDisplay As Pointer, iDrawable As Long, pInfo As Pointer) As Integer In "libXss:1"
+Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
+Extern XGrabKeyboard(hDisplay As Pointer, iWindow As Long, iOwner As Integer, iPointerMode As Integer, iKeyboardMode As Integer, iTime As Long) As Integer In "libX11:6"
+Extern XUngrabKeyboard(hDisplay As Pointer, iTime As Long) As Integer In "libX11:6"
+Extern XGrabPointer(hDisplay As Pointer, iWindow As Long, iOwner As Integer, iMask As Integer, iPointerMode As Integer, iKeyboardMode As Integer, iConfine As Long, iCursor As Long, iTime As Long) As Integer In "libX11:6"
+Extern XUngrabPointer(hDisplay As Pointer, iTime As Long) As Integer In "libX11:6"
+Extern XResetScreenSaver(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XFlush(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XRaiseWindow(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
+Extern XMoveResizeWindow(hDisplay As Pointer, iWindow As Long, iX As Integer, iY As Integer, iW As Integer, iH As Integer) As Integer In "libX11:6"
+
+Private Const Modes As String = "dark,light,system"
+Private Const Shows As String = "none,blank,clock,slideshow"
+Private Const FdoName As String = "org.freedesktop.ScreenSaver"
+Private Const MateName As String = "org.mate.ScreenSaver"
+
+Private $sSegment As String
+Private $sPidFile As String
+Private $sRequest As String
+Private $sLockFile As String                            ' the running xsecurelock's pid
+Private $hConf As Settings
+Private $bAttached As Boolean
+
+Private $pDisplay As Pointer                            ' Xlib's display, GTK's own
+Private $pInfo As Pointer                               ' XScreenSaverInfo
+Private $hIdle As Timer                                 ' looks at the idle time
+Private $iLastIdle As Long
+
+Private $aWins As New Window[]                          ' the screensaver, one window per screen
+Private $aAreas As New DrawingArea[]
+Private $bShown As Boolean
+Private $fShown As Float                                ' when it started
+Private $bDisplayOff As Boolean
+Private $hDraw As Timer                                 ' the clock moves, the pictures change
+Private $aPictures As String[]                          ' the slideshow's files, shuffled
+Private $iPicture As Integer
+Private $aImages As New Image[]                         ' each screen's picture now, and the one before (a fade)
+Private $aOld As New Image[]
+Private $fFade As Float                                 ' when the last change began
+Private $hFade As Timer
+Private $iDrift As Integer                              ' where the clock is: changes each minute
+
+Private $cInhibit As New Collection                     ' cookie -> "program: reason"
+Private $iCookie As Integer
+Private $hFdo As ScreenFdo
+Private $hFdo2 As ScreenFdo
+Private $hMate As ScreenMate
+Private $hNames As Timer                                ' takes the D-Bus names once mate-screensaver let them go
+Private $bFdoName As Boolean
+Private $bMateName As Boolean
+Private $bWasActive As Boolean
+Private $iMateIdle As Integer = -1
+Private $bFilling As Boolean                            ' the settings window is being built: its events save nothing
+
+Private $hSettings As Window
+
+Public Sub Main()
+
+  Dim sRequest As String
+  Dim bQuit As Boolean
+  Dim i As Integer
+
+  XSetErrorHandler(dlsym(Null, "getpid"))            ' a closed window's X error does not end us
+
+  $sSegment = User.Name & "desk"
+  If Env["DESKSCREEN_MODE"] = "" Then Env["DESKSCREEN_SYSTEM_THEME"] = Env["GTK_THEME"]
+  i = 1
+  While i < Args.Count
+    Select Case Args[i]
+      Case "-q"
+        bQuit = True
+      Case "--lock"
+        sRequest = "lock"
+      Case "--activate"
+        sRequest = "activate"
+      Case "--settings"
+        sRequest = "settings"
+      Case "-h", "--help"
+        Print "deskscreen [segment]          run it (at login)"
+        Print "deskscreen --lock [segment]   lock the screen now"
+        Print "deskscreen --activate         show the screensaver now"
+        Print "deskscreen --settings         the Screensaver Settings window"
+        Print "deskscreen -q [segment]       stop it"
+        Quit 0
+      Case Else
+        If Args[i] Begins "-" Then Fail("unknown option " & Args[i])
+        $sSegment = Args[i]
+    End Select
+    Inc i
+  Wend
+  $sPidFile = RunDir() &/ "deskscreen-" & $sSegment & ".pid"
+  $sRequest = RunDir() &/ "deskscreen-" & $sSegment & ".request"
+  $sLockFile = RunDir() &/ "deskscreen-" & $sSegment & ".lock"
+  If bQuit Then
+    If Not SignalRunning("TERM") Then Fail("not running")
+    Quit 0
+  Endif
+  If sRequest Then Try File.Save($sRequest, sRequest)
+  If SignalRunning("USR1") Then Quit 0                 ' the running one does it
+  If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+
+  If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
+  If $sSegment = User.Name & "desk" Then
+    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskscreen.conf", "gsh desktop screensaver")
+  Else
+    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskscreen-" & $sSegment & ".conf", "gsh desktop screensaver")
+  Endif
+  Attach()
+  Themed(Mode())
+  File.Save($sPidFile, CStr(Application.Id) & "\n")
+
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGHUP].Catch
+  Signal[Signal.SIGUSR1].Catch
+
+  $pDisplay = gdk_x11_display_get_xdisplay(gdk_display_get_default())
+  $pInfo = Alloc(64)                                    ' XScreenSaverInfo: the idle time in ms at offset 24
+  $hIdle = New Timer As "Idle"
+  $hIdle.Delay = 1000
+  $hIdle.Start()
+  $hDraw = New Timer As "Draw"
+  $hFade = New Timer As "Fade"
+  $hFade.Delay = 40
+
+  $hFdo = New ScreenFdo
+  $hFdo2 = New ScreenFdo
+  $hMate = New ScreenMate
+  Try DBus.Register($hFdo, "/org/freedesktop/ScreenSaver", [FdoName])
+  Try DBus.Register($hFdo2, "/ScreenSaver", [FdoName])
+  Try DBus.Register($hMate, "/org/mate/ScreenSaver", [MateName])
+  MateScreensaverOff()
+  $hNames = New Timer As "Names"
+  $hNames.Delay = 10000
+  Names_Timer()
+  $hNames.Start()
+
+  If Exist($sRequest) Then Request()
+
+End
+
+Private Sub RunDir() As String
+
+  Return If(Env["XDG_RUNTIME_DIR"], Env["XDG_RUNTIME_DIR"], File.Dir(Temp$()))
+
+End
+
+'' The two names on the session bus; while mate-screensaver holds them, tried again every 10 seconds
+Public Sub Names_Timer()
+
+  If Not $bFdoName Then
+    Try $bFdoName = Not DBus.Session._RequestName(FdoName, True)
+  Endif
+  If Not $bMateName Then
+    Try $bMateName = Not DBus.Session._RequestName(MateName, True)
+  Endif
+  If $bFdoName And $bMateName Then $hNames.Stop()
+
+End
+
+'' Two screensavers cannot both run: once xsecurelock is there to lock, mate-screensaver is turned off, as MATE's
+'' Startup Applications would (a copy of its entry, disabled, marked as ours so ./install.sh --uninstall can take it
+'' away again), and the running one stopped. Without xsecurelock it stays: it is then the only locker
+Private Sub MateScreensaverOff()
+
+  Dim sEntry As String = If(Env["XDG_CONFIG_HOME"], Env["XDG_CONFIG_HOME"], User.Home &/ ".config") &/ "autostart/mate-screensaver.desktop"
+  Dim sText, sPid, sPids As String
+
+  If Not System.Find("xsecurelock") Then Return
+  If Not Exist(sEntry) And If Exist("/etc/xdg/autostart/mate-screensaver.desktop") Then
+    Try sText = File.Load("/etc/xdg/autostart/mate-screensaver.desktop")
+    If sText Then
+      Try File.Save(sEntry, sText & If(sText Ends "\n", "", "\n") & "X-MATE-Autostart-enabled=false\nX-GshDesktop-Disabled=deskscreen\n")
+      If Not Error Then Error "deskscreen: mate-screensaver turned off at login ("; sEntry; "); deskscreen is the screensaver"
+    Endif
+  Endif
+  Try Exec ["pgrep", "-u", User.Name, "-x", "mate-screensave"] To sPids   ' the name is cut to 15 characters
+  For Each sPid In Split(sPids, "\n", "", True)
+    If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "mate-screensaver") Then
+      Try Exec ["kill", sPid] Wait
+      Error "deskscreen: stopped mate-screensaver (pid "; sPid; ")"
+    Endif
+  Next
+  If sPids Then Wait 0.5                                ' its names on the bus are free
+
+End
+
+'' What a second deskscreen (or the menu, the panel) asked for: lock, activate, settings
+Private Sub Request()
+
+  Dim sWhat As String
+
+  Try sWhat = Trim(File.Load($sRequest))
+  Try Kill $sRequest
+  Select Case sWhat
+    Case "lock"
+      Lock()
+    Case "activate"
+      ShowSaver(True)
+    Case "settings"
+      If Mode() <> Env["DESKSCREEN_MODE"] Then
+        File.Save($sRequest, "settings")                ' kept for the new start
+        Themed(Mode())
+      Endif
+      ShowSettings()
+  End Select
+
+End
+
+' ---------------------------------------------------------------- idle
+
+'' Milliseconds since the last key or mouse movement
+Private Sub IdleMs() As Long
+
+  If XScreenSaverQueryInfo($pDisplay, XDefaultRootWindow($pDisplay), $pInfo) = 0 Then Return 0
+  Return Long@($pInfo + 24)
+
+End
+
+Public Sub Idle_Timer()
+
+  Dim iIdle As Long = IdleMs()
+  Dim iMinutes As Integer = IdleMinutes()
+  Dim hWin As Window
+
+  If Locked() Then
+    If $bShown Then HideSaver()
+    $iLastIdle = iIdle
+    ActiveChanged()
+    Return
+  Endif
+
+  If $bShown Then
+    If iIdle < $iLastIdle Then                          ' a key or the mouse: it ends
+      HideSaver()
+    Else
+      For Each hWin In $aWins
+        XRaiseWindow($pDisplay, hWin.Handle)            ' above windows opened since (a notification)
+      Next
+      XFlush($pDisplay)
+      If CBool($hConf["Lock/OnIdle", False]) And If Timer - $fShown >= CInt($hConf["Lock/DelayMinutes", 0]) * 60 Then Lock()
+      If Not $bDisplayOff And If CInt($hConf["Saver/DisplayOffMinutes", 0]) > 0 And If Timer - $fShown >= CInt($hConf["Saver/DisplayOffMinutes", 0]) * 60 Then
+        $bDisplayOff = True
+        Try Exec ["xset", "dpms", "force", "off"]
+      Endif
+    Endif
+  Else If $bMateName And If iMinutes > 0 And If iIdle >= iMinutes * 60000 And If $iLastIdle < iMinutes * 60000 Then   ' only as the session's screensaver: not beside mate-screensaver
+    If Not Inhibited() Then ShowSaver(False)            ' once, as the idle time passes the mark
+  Endif
+  $iLastIdle = iIdle
+  ActiveChanged()
+
+End
+
+Private Sub IdleMinutes() As Integer
+
+  Dim sDelay As String
+
+  If $hConf.Exist("Saver/IdleMinutes") Then Return CInt($hConf["Saver/IdleMinutes"])
+  If $iMateIdle < 0 Then                                ' MATE's, until it is set here: read once
+    Try Exec ["gsettings", "get", "org.mate.session", "idle-delay"] To sDelay
+    $iMateIdle = 30
+    If Trim(sDelay) Then $iMateIdle = CInt(Val(Trim(sDelay)))
+  Endif
+  Return $iMateIdle
+
+End
+
+'' Kept away: a program asked (D-Bus Inhibit, or the session manager's idle inhibitor), or the active window is full
+'' screen (a film)
+Private Sub Inhibited() As Boolean
+
+  Dim sOut As String
+  Dim aActive, aState As Integer[]
+  Dim iFull As Integer
+
+  If $cInhibit.Count Then Return True
+  Try Exec ["gdbus", "call", "--session", "--dest", "org.gnome.SessionManager", "--object-path", "/org/gnome/SessionManager", "--method", "org.gnome.SessionManager.IsInhibited", "8"] To sOut
+  If InStr(sOut, "true") Then Return True              ' 8: idle
+  If CBool($hConf["Saver/SkipFullscreen", True]) Then
+    Try aActive = X11.GetWindowProperty(X11.RootWindow, "_NET_ACTIVE_WINDOW")
+    If aActive And If aActive.Count And If aActive[0] Then
+      Try aState = X11.GetWindowProperty(aActive[0], "_NET_WM_STATE")
+      Try iFull = X11.InternAtom("_NET_WM_STATE_FULLSCREEN", False)
+      If aState And If iFull And If aState.Exist(iFull) Then Return True
+    Endif
+  Endif
+  Return False
+
+End
+
+' ---------------------------------------------------------------- the screensaver
+
+'' On every screen, above everything (override redirect: the window manager leaves it alone); the keyboard and the
+'' mouse taken, so a key that ends it does not also go to a program. bPreview: shown now, by hand
+Private Sub ShowSaver(bPreview As Boolean)
+
+  Dim sShow As String = $hConf["Saver/Show", "blank"]
+  Dim hScreen As Screen
+  Dim hWin As Window
+  Dim hArea As DrawingArea
+  Dim pGdk As Pointer
+  Dim i As Integer
+
+  If $bShown Or Locked() Then Return
+  If Not Split(Shows).Exist(sShow) Then sShow = "blank"
+  $bShown = True
+  $fShown = Timer
+  $bDisplayOff = False
+  $iLastIdle = IdleMs()
+  If sShow = "none" Then                                ' nothing to see: only the lock and the display, if set
+    ActiveChanged()
+    Return
+  Endif
+  If sShow = "slideshow" Then ReadPictures()
+  $iDrift = Rand(0, 1000)                               ' before the first paint
+  For Each hScreen In Screens
+    hWin = New Window As "Saver"
+    hWin.Border = False
+    hWin.SkipTaskbar = True
+    hWin.Background = Color.Black
+    hWin.Arrangement = Arrange.Fill
+    hArea = New DrawingArea(hWin) As "Area"
+    hArea.Background = Color.Black
+    hArea.Mouse = Mouse.Blank
+    hArea.Tag = $aWins.Count
+    hWin.Resize(hScreen.Width, hScreen.Height)
+    hWin.Show()                                         ' made, then unmapped and marked: the flag counts when mapped
+    hWin.Hide()
+    pGdk = gdk_x11_window_lookup_for_display(gdk_display_get_default(), hWin.Handle)
+    If pGdk Then gdk_window_set_override_redirect(pGdk, True)
+    hWin.Move(hScreen.X, hScreen.Y)
+    hWin.Show()
+    XMoveResizeWindow($pDisplay, hWin.Handle, hScreen.X, hScreen.Y, hScreen.Width, hScreen.Height)   ' GTK's move does not reach an override-redirect window
+    $aWins.Add(hWin)
+    $aAreas.Add(hArea)
+    $aImages.Add(Null)
+    $aOld.Add(Null)
+  Next
+  Wait 0.05                                             ' mapped, so the grabs can take
+  For i = 0 To $aWins.Max                               ' again once mapped: GTK places a new window itself as it maps it
+    hScreen = Screens[i]
+    $aWins[i].Move(hScreen.X, hScreen.Y)
+    XMoveResizeWindow($pDisplay, $aWins[i].Handle, hScreen.X, hScreen.Y, hScreen.Width, hScreen.Height)
+    XRaiseWindow($pDisplay, $aWins[i].Handle)
+  Next
+  Try XGrabKeyboard($pDisplay, $aWins[0].Handle, 0, 1, 1, 0)
+  Try XGrabPointer($pDisplay, $aWins[0].Handle, 0, 4 Or 8 Or 64, 1, 1, 0, 0, 0)
+  XFlush($pDisplay)
+  Select Case sShow
+    Case "clock"
+      $hDraw.Delay = 60000 - (CInt(Format(Now, "ss")) * 1000)   ' the next minute
+      $hDraw.Start()
+    Case "slideshow"
+      NextPictures()
+      $hDraw.Delay = Max(3, CInt($hConf["Saver/SlideSeconds", 12])) * 1000
+      $hDraw.Start()
+  End Select
+  ActiveChanged()
+
+End
+
+Private Sub HideSaver()
+
+  Dim hWin As Window
+
+  If Not $bShown Then Return
+  $bShown = False
+  $hDraw.Stop()
+  $hFade.Stop()
+  Try XUngrabKeyboard($pDisplay, 0)
+  Try XUngrabPointer($pDisplay, 0)
+  XFlush($pDisplay)
+  For Each hWin In $aWins
+    Try hWin.Delete()
+  Next
+  $aWins.Clear()
+  $aAreas.Clear()
+  $aImages.Clear()
+  $aOld.Clear()
+  If $bDisplayOff Then Try Exec ["xset", "dpms", "force", "on"]
+  $bDisplayOff = False
+  ActiveChanged()
+
+End
+
+Public Sub Saver_KeyPress()
+
+  HideSaver()
+
+End
+
+Public Sub Area_MouseDown()
+
+  HideSaver()
+
+End
+
+Public Sub Draw_Timer()
+
+  Select Case $hConf["Saver/Show", "blank"]
+    Case "clock"
+      $hDraw.Delay = 60000
+      $iDrift = Rand(0, 1000)
+      RefreshAll()
+    Case "slideshow"
+      NextPictures()
+  End Select
+
+End
+
+Private Sub RefreshAll()
+
+  Dim hArea As DrawingArea
+
+  For Each hArea In $aAreas
+    hArea.Refresh()
+  Next
+
+End
+
+'' The clock: the time large, the date under it, dim grey; it moves once a minute so nothing burns in
+'' The slideshow: the picture fitted, black around it, the one before fading out
+Public Sub Area_Draw()
+
+  Dim hArea As DrawingArea = Last
+  Dim iScreen As Integer = hArea.Tag
+  Dim sTime, sDate As String
+  Dim iX, iY, iW, iH, iSize As Integer
+  Dim fAlpha As Float
+
+  Paint.Brush = Paint.Color(Color.Black)
+  Paint.Rectangle(0, 0, hArea.Width, hArea.Height)
+  Paint.Fill()
+  Select Case $hConf["Saver/Show", "blank"]
+    Case "clock"
+      sTime = Format(Now, "hh:nn")
+      sDate = Format(Now, "dddd d mmmm")
+      iSize = Max(24, hArea.Height \ 9)                ' points; a line is about 1.5 times that in pixels
+      iH = iSize * 3 \ 2
+      Paint.Font = Font["Sans," & CStr(iSize)]
+      iW = Paint.TextSize(sTime).Width
+      Paint.Font = Font["Sans," & CStr(Max(10, iSize \ 4))]
+      iW = Max(iW, Paint.TextSize(sDate).Width) + 20
+      ' a place of its own on each screen, from the minute's number
+      iX = ((($iDrift + iScreen * 397) * 7919) Mod 1000) * Max(1, hArea.Width - iW) \ 1000
+      iY = ((($iDrift + iScreen * 211) * 104729) Mod 1000) * Max(1, hArea.Height - iH - iSize \ 2) \ 1000
+      Paint.Brush = Paint.Color(&H5A5A5A)
+      Paint.Font = Font["Sans," & CStr(iSize)]
+      Paint.DrawText(sTime, iX, iY, iW, iH, Align.Center)
+      Paint.Font = Font["Sans," & CStr(Max(10, iSize \ 4))]
+      Paint.DrawText(sDate, iX, iY + iH, iW, iSize \ 2, Align.Center)
+    Case "slideshow"
+      fAlpha = Min(1, (Timer - $fFade) / 1.2)
+      If iScreen <= $aOld.Max And If $aOld[iScreen] And If fAlpha < 1 Then DrawFitted($aOld[iScreen], hArea, 1 - fAlpha)
+      If iScreen <= $aImages.Max And If $aImages[iScreen] Then DrawFitted($aImages[iScreen], hArea, fAlpha)
+  End Select
+
+End
+
+Private Sub DrawFitted(hImage As Image, hArea As DrawingArea, fOpacity As Float)
+
+  Dim fScale As Float = Min(hArea.Width / hImage.Width, hArea.Height / hImage.Height)
+  Dim iW As Integer = hImage.Width * fScale
+  Dim iH As Integer = hImage.Height * fScale
+
+  Paint.DrawImage(hImage, (hArea.Width - iW) \ 2, (hArea.Height - iH) \ 2, iW, iH, fOpacity)
+
+End
+
+'' The pictures of the folder and its subfolders, in a random order
+Private Sub ReadPictures()
+
+  Dim sFolder As String = $hConf["Saver/Folder", ""]
+  Dim sOut, sFile As String
+  Dim i, j As Integer
+
+  If Not sFolder Then
+    Try Exec ["xdg-user-dir", "PICTURES"] To sFolder
+    sFolder = Trim(sFolder)
+  Endif
+  $aPictures = New String[]
+  If Not sFolder Or If Not IsDir(sFolder) Then Return
+  Try Exec ["find", sFolder, "-maxdepth", "4", "-type", "f", "(", "-iname", "*.jpg", "-o", "-iname", "*.jpeg", "-o", "-iname", "*.png", "-o", "-iname", "*.webp", "-o", "-iname", "*.gif", "-o", "-iname", "*.bmp", ")"] To sOut
+  For Each sFile In Split(sOut, "\n", "", True)
+    $aPictures.Add(sFile)
+    If $aPictures.Count >= 5000 Then Break
+  Next
+  For i = $aPictures.Max To 1 Step -1                   ' shuffled
+    j = Rand(0, i)
+    Swap $aPictures[i], $aPictures[j]
+  Next
+  $iPicture = 0
+
+End
+
+'' The next picture on each screen, read at the screen's size (big photos would make the fade slow), faded in
+Private Sub NextPictures()
+
+  Dim i, iTries As Integer
+  Dim hImage As Image
+  Dim fScale As Float
+
+  If Not $aPictures Or If $aPictures.Count = 0 Then Return
+  For i = 0 To $aAreas.Max
+    hImage = Null
+    iTries = 0
+    While Not hImage And iTries < 5
+      Try hImage = Image.Load($aPictures[$iPicture Mod $aPictures.Count])
+      Inc $iPicture
+      Inc iTries
+    Wend
+    If hImage Then
+      fScale = Min($aAreas[i].Width / hImage.Width, $aAreas[i].Height / hImage.Height)
+      If fScale < 1 Then hImage = hImage.Stretch(Max(1, hImage.Width * fScale), Max(1, hImage.Height * fScale))
+    Endif
+    $aOld[i] = $aImages[i]
+    $aImages[i] = hImage
+  Next
+  $fFade = Timer
+  $hFade.Start()
+  RefreshAll()
+
+End
+
+Public Sub Fade_Timer()
+
+  If Timer - $fFade > 1.3 Then $hFade.Stop()
+  RefreshAll()
+
+End
+
+' ---------------------------------------------------------------- the lock
+
+'' xsecurelock covers the screens and asks for the password; it runs apart from us (setsid), so the screen stays
+'' locked even if deskscreen ends. Its pid is kept in a file, so a deskscreen started again knows it is locked
+Public Sub Lock()
+
+  Dim aCmd As String[]
+  Dim iOff As Integer = CInt($hConf["Saver/DisplayOffMinutes", 0])
+
+  If Locked() Then Return
+  HideSaver()
+  If Not System.Find("xsecurelock") Then
+    Error "deskscreen: xsecurelock is not installed: cannot lock"
+    Try Exec ["notify-send", "-u", "critical", "-i", "dialog-error", "The screen is not locked", "xsecurelock is not installed: sudo apt install xsecurelock"]
+    Return
+  Endif
+  aCmd = ["setsid", "-f", "sh", "-c", "echo $$ > \"$0\"; exec xsecurelock", $sLockFile]
+  aCmd.Insert(["env", "XSECURELOCK_SHOW_DATETIME=1", "XSECURELOCK_DATETIME_FORMAT=%A %-d %B %Y   %H:%M", "XSECURELOCK_PASSWORD_PROMPT=asterisks", "XSECURELOCK_SHOW_USERNAME=1", "XSECURELOCK_SHOW_HOSTNAME=1", "XSECURELOCK_BLANK_TIMEOUT=" & If(iOff > 0, CStr(iOff * 60), "-1")], 0)
+  Try Exec aCmd Wait
+  If Error Then
+    Error "deskscreen: cannot lock: "; Error.Text
+    Return
+  Endif
+  Wait 0.3                                              ' its windows and grabs are up
+  ActiveChanged()
+
+End
+
+'' xsecurelock runs: its pid from the file, alive and xsecurelock (or its auth helpers, which it becomes meanwhile)
+Public Sub Locked() As Boolean
+
+  Dim sPid, sCmd As String
+
+  Try sPid = Trim(File.Load($sLockFile))
+  If Not sPid Then Return False
+  Try sCmd = File.Load("/proc" &/ sPid &/ "cmdline")
+  If InStr(sCmd, "xsecurelock") Then Return True
+  Try Kill $sLockFile
+  Return False
+
+End
+
+' ---------------------------------------------------------------- D-Bus
+
+Public Sub IsActive() As Boolean
+
+  Return $bShown Or Locked()
+
+End
+
+Public Sub ActiveSeconds() As Integer
+
+  If Not $bShown Then Return 0
+  Return CInt(Timer - $fShown)
+
+End
+
+Public Sub SetActive(bOn As Boolean)
+
+  If bOn Then
+    ShowSaver(True)
+  Else
+    HideSaver()
+  Endif
+
+End
+
+Public Sub SimulateUserActivity()
+
+  HideSaver()
+  XResetScreenSaver($pDisplay)                          ' the idle time starts again
+  XFlush($pDisplay)
+
+End
+
+Public Sub Inhibit(sApp As String, sReason As String) As Integer
+
+  Inc $iCookie
+  $cInhibit[CStr($iCookie)] = sApp & ": " & sReason
+  Return $iCookie
+
+End
+
+Public Sub UnInhibit(iCookie As Integer)
+
+  If $cInhibit.Exist(CStr(iCookie)) Then $cInhibit.Remove(CStr(iCookie))
+
+End
+
+Public Sub IdleSeconds() As Integer
+
+  Return CInt(IdleMs() \ 1000)
+
+End
+
+'' ActiveChanged on both interfaces, when it changed
+Private Sub ActiveChanged()
+
+  Dim bActive As Boolean = IsActive()
+
+  If bActive = $bWasActive Then Return
+  $bWasActive = bActive
+  Try DBus.Session._SendSignal("/org/freedesktop/ScreenSaver", FdoName, "ActiveChanged", "b", [bActive])
+  Try DBus.Session._SendSignal("/ScreenSaver", FdoName, "ActiveChanged", "b", [bActive])
+  Try DBus.Session._SendSignal("/org/mate/ScreenSaver", MateName, "ActiveChanged", "b", [bActive])
+
+End
+
+' ---------------------------------------------------------------- the settings window
+
+Private Sub ShowSettings()
+
+  Dim hRow, hSpring As Panel
+  Dim hLabel As Label
+  Dim hRadio As RadioButton
+  Dim hSpin As SpinBox
+  Dim hCheck As CheckBox
+  Dim hButton As Button
+  Dim hGroup As Panel
+  Dim aShow As String[]
+  Dim sFolder As String
+
+  $bFilling = True                                      ' new controls raise Click and Change as they get their values
+  If $hSettings Then Try $hSettings.Delete()
+  $hSettings = New Window As "Settings"
+  $hSettings.Title = "Screensaver Settings - gsh desktop"
+  $hSettings.Arrangement = Arrange.Vertical
+  $hSettings.Spacing = True
+  $hSettings.Margin = True
+  $hSettings.Resizable = False
+
+  Heading("Show")
+  hGroup = New Panel($hSettings)                        ' one group of radio buttons
+  hGroup.Arrangement = Arrange.Vertical
+  hGroup.Height = 4 * 26
+  For Each aShow In [["none", "Nothing (only the lock and the display, if set below)"], ["blank", "Blank: a black screen"], ["clock", "A dim clock that moves now and then"], ["slideshow", "A slideshow of pictures"]]
+    hRadio = New RadioButton(hGroup) As "ShowRadio"
+    hRadio.Text = aShow[1]
+    hRadio.Tag = aShow[0]
+    hRadio.Height = 26
+    hRadio.Value = $hConf["Saver/Show", "blank"] = aShow[0]
+  Next
+
+  hRow = Row()
+  hLabel = New Label(hRow)
+  hLabel.Text = "Pictures"
+  hLabel.Width = 70
+  sFolder = $hConf["Saver/Folder", ""]
+  If Not sFolder Then
+    Try Exec ["xdg-user-dir", "PICTURES"] To sFolder
+    sFolder = Trim(sFolder)
+  Endif
+  hLabel = New Label(hRow) As "FolderLabel"
+  hLabel.Text = sFolder
+  hLabel.Expand = True
+  hLabel.Alignment = Align.Right
+  hButton = New Button(hRow) As "FolderButton"
+  hButton.Text = "Choose…"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground          ' set: gb.gtk3 draws a button's own text dark under the pointer
+  Spin("Each picture, seconds", "Saver/SlideSeconds", 12, 3, 600)
+
+  Heading("When")
+  Spin("Start after idle, minutes (0: never)", "Saver/IdleMinutes", IdleMinutes(), 0, 600)
+  Spin("Turn the displays off after, minutes (0: never)", "Saver/DisplayOffMinutes", 0, 0, 600)
+  hCheck = New CheckBox($hSettings) As "SettingCheck"
+  hCheck.Text = "Not while a window is full screen (a film, a game)"
+  hCheck.Tag = "Saver/SkipFullscreen"
+  hCheck.Value = CBool($hConf["Saver/SkipFullscreen", True])
+  hCheck.Height = 26
+
+  Heading("Lock")
+  hCheck = New CheckBox($hSettings) As "SettingCheck"
+  hCheck.Text = "Lock the screen when the screensaver starts"
+  hCheck.Tag = "Lock/OnIdle"
+  hCheck.Value = CBool($hConf["Lock/OnIdle", False])
+  hCheck.Height = 26
+  Spin("…after it has run, minutes", "Lock/DelayMinutes", 0, 0, 600)
+  If Not System.Find("xsecurelock") Then
+    hLabel = New Label($hSettings)
+    hLabel.Text = "xsecurelock is not installed, so the screen cannot be locked:\n  sudo apt install xsecurelock"
+    hLabel.Foreground = &HE08060
+    hLabel.Height = 40
+  Endif
+
+  hRow = Row()
+  hRow.Height = 34
+  hButton = New Button(hRow) As "PreviewButton"
+  hButton.Text = "Preview"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground
+  hButton = New Button(hRow) As "LockButton"
+  hButton.Text = "Lock Now"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  hButton = New Button(hRow) As "CloseButton"
+  hButton.Text = "Close"
+  hButton.Width = 100
+  hButton.Background = &H4A6152                         ' mild green-grey, as the other windows
+  hButton.Foreground = &HF0F0F0
+  hButton.Cancel = True
+
+  $hSettings.Resize(520, 22 * 3 + 4 * 26 + 30 * 5 + 26 * 2 + 34 + If(System.Find("xsecurelock"), 0, 40) + 18 * Desktop.Scale)
+  $hSettings.Center()
+  $hSettings.Show()
+  $hSettings.Activate()
+  $bFilling = False
+
+End
+
+Private Sub Heading(sText As String)
+
+  Dim hLabel As Label
+
+  hLabel = New Label($hSettings)
+  hLabel.Text = sText
+  hLabel.Font = Font["Bold"]
+  hLabel.Height = 22
+
+End
+
+Private Sub Row() As Panel
+
+  Dim hRow As Panel
+
+  hRow = New Panel($hSettings)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 30
+  Return hRow
+
+End
+
+Private Sub Spin(sText As String, sKey As String, iDefault As Integer, iMin As Integer, iMax As Integer)
+
+  Dim hRow As Panel = Row()
+  Dim hLabel As Label
+  Dim hSpin As SpinBox
+
+  hLabel = New Label(hRow)
+  hLabel.Text = sText
+  hLabel.Expand = True
+  hSpin = New SpinBox(hRow) As "SettingSpin"
+  hSpin.Tag = sKey                                      ' first: setting the value raises Change
+  hSpin.MinValue = iMin
+  hSpin.MaxValue = iMax
+  hSpin.Value = CInt($hConf[sKey, iDefault])
+  hSpin.Width = 110
+
+End
+
+Public Sub SettingSpin_Change()
+
+  If $bFilling Or If Not Last.Tag Then Return
+  $hConf[Last.Tag] = Last.Value
+  $hConf.Save()
+
+End
+
+Public Sub SettingCheck_Click()
+
+  If $bFilling Then Return
+  $hConf[Last.Tag] = Last.Value
+  $hConf.Save()
+
+End
+
+Public Sub ShowRadio_Click()
+
+  If $bFilling Or If Not Last.Value Then Return
+  $hConf["Saver/Show"] = Last.Tag
+  $hConf.Save()
+
+End
+
+Public Sub FolderButton_Click()
+
+  Dialog.Title = "The slideshow's pictures"
+  Try Dialog.Path = $hConf["Saver/Folder", User.Home &/ "Pictures"] & "/"
+  If Dialog.SelectDirectory() Then Return
+  $hConf["Saver/Folder"] = Dialog.Path
+  $hConf.Save()
+  ShowSettings()                                        ' the new folder shown
+
+End
+
+Public Sub PreviewButton_Click()
+
+  $hSettings.Hide()
+  ShowSaver(True)
+
+End
+
+Public Sub LockButton_Click()
+
+  $hSettings.Hide()
+  Lock()
+
+End
+
+Public Sub CloseButton_Click()
+
+  $hSettings.Hide()
+
+End
+
+Public Sub Settings_Close()
+
+  $hSettings.Hide()
+  Stop Event                                            ' made again next time; deskscreen goes on
+
+End
+
+' ---------------------------------------------------------------- colour mode, start and stop
+
+Private Sub Attach() As Boolean
+
+  If $bAttached Then Return True
+  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Return False   ' attaching to a missing segment crashes the JIT
+  Try Shm.Begin($sSegment, 0, 0, "", True)
+  If Error Then Return False
+  $bAttached = True
+  Return True
+
+End
+
+Private Sub Mode() As String
+
+  Dim sMode As String
+
+  Attach()
+  If $bAttached And If Shm.Exist("deskmode") Then Try sMode = Shm["deskmode"]
+  If Not Split(Modes).Exist(sMode) Then sMode = "dark"
+  Return sMode
+
+End
+
+'' The colours come from GTK_THEME, which GTK reads only at start: a new mode starts the program again
+Private Sub Themed(sMode As String)
+
+  If Env["DESKSCREEN_MODE"] = sMode Then Return
+  Env["DESKSCREEN_MODE"] = sMode
+  Select Case sMode
+    Case "dark"
+      Env["GTK_THEME"] = "Adwaita:dark"
+    Case "light"
+      Env["GTK_THEME"] = "Adwaita"
+    Case Else
+      Env["GTK_THEME"] = Env["DESKSCREEN_SYSTEM_THEME"]
+  End Select
+  Restart()
+
+End
+
+'' exec in the same pid, with the new environment
+Private Sub Restart()
+
+  Dim aArgs, aDirs As String[]
+  Dim sDir As String
+  Dim pArgv As Pointer
+  Dim i As Integer
+
+  If $hConf Then $hConf.Save()
+  If $bAttached Then Shm.End(False)
+  aDirs = [Application.TempDir]
+  If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))
+  For Each sDir In aDirs
+    If sDir Ends "/" & CStr(Application.Id) Then Try Exec ["rm", "-rf", sDir] Wait
+  Next
+  aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
+  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
+  For i = 0 To aArgs.Max
+    Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
+  Next
+  Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
+  execv("/proc/self/exe", pArgv)
+  Fail("cannot start again")
+
+End
+
+Private Sub SignalRunning(sSignal As String) As Boolean
+
+  Dim sPid As String
+
+  If Not Exist($sPidFile) Then Return False
+  sPid = Trim(File.Load($sPidFile))
+  If sPid = CStr(Application.Id) Then Return False      ' ourselves, started again with other colours
+  If Not Exist("/proc" &/ sPid) Then Return False
+  If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "deskscreen") = 0 Then Return False
+  If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
+  Return True
+
+End
+
+Public Sub Application_Signal(iSignal As Integer)
+
+  If iSignal = Signal.SIGUSR1 Then
+    Request()
+    Return
+  Endif
+  Finish()
+  Quit 0
+
+End
+
+Private Sub Finish()
+
+  If $hIdle Then $hIdle.Stop()
+  HideSaver()                                           ' never left on the screen; a lock stays (xsecurelock is apart)
+  Try DBus.Session._ReleaseName(FdoName)
+  Try DBus.Session._ReleaseName(MateName)
+  If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
+  If $bAttached Then
+    $bAttached = False
+    Try Shm.End(False)
+  Endif
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "deskscreen: "; sText
+  Quit 1
+
+End
+
+'' org.freedesktop.ScreenSaver, at /org/freedesktop/ScreenSaver and /ScreenSaver: what video players and browsers use
+Class ScreenFdo
+Inherits DBusObject
+
+  Public Sub org_freedesktop_ScreenSaver_Lock()
+    MMain.Lock()
+  End
+
+  Public Sub org_freedesktop_ScreenSaver_SimulateUserActivity()
+    MMain.SimulateUserActivity()
+  End
+
+  Public Function org_freedesktop_ScreenSaver_GetActive() As Boolean
+    Return MMain.IsActive()
+  End
+
+  Public Function org_freedesktop_ScreenSaver_GetActiveTime() As ScreenUint
+    Dim hValue As New ScreenUint
+    hValue.Value = MMain.ActiveSeconds()
+    Return hValue
+  End
+
+  Public Function org_freedesktop_ScreenSaver_GetSessionIdleTime() As ScreenUint
+    Dim hValue As New ScreenUint
+    hValue.Value = MMain.IdleSeconds()
+    Return hValue
+  End
+
+  Public Function org_freedesktop_ScreenSaver_SetActive(Active As Boolean) As Boolean
+    MMain.SetActive(Active)
+    Return True
+  End
+
+  Public Function org_freedesktop_ScreenSaver_Inhibit(ApplicationName As String, ReasonForInhibit As String) As ScreenUint
+    Dim hValue As New ScreenUint
+    hValue.Value = MMain.Inhibit(ApplicationName, ReasonForInhibit)
+    Return hValue
+  End
+
+  Public Sub org_freedesktop_ScreenSaver_UnInhibit(Cookie As Integer)
+    MMain.UnInhibit(Cookie)
+  End
+
+End Class
+
+'' org.mate.ScreenSaver at /org/mate/ScreenSaver: what mate-screensaver-command and MATE's power manager use
+Class ScreenMate
+Inherits DBusObject
+
+  Public Sub org_mate_ScreenSaver_Lock()
+    MMain.Lock()
+  End
+
+  Public Sub org_mate_ScreenSaver_Cycle()
+  End
+
+  Public Sub org_mate_ScreenSaver_SimulateUserActivity()
+    MMain.SimulateUserActivity()
+  End
+
+  Public Function org_mate_ScreenSaver_GetActive() As Boolean
+    Return MMain.IsActive()
+  End
+
+  Public Function org_mate_ScreenSaver_GetActiveTime() As ScreenUint
+    Dim hValue As New ScreenUint
+    hValue.Value = MMain.ActiveSeconds()
+    Return hValue
+  End
+
+  Public Sub org_mate_ScreenSaver_SetActive(Value As Boolean)
+    MMain.SetActive(Value)
+  End
+
+  Public Function org_mate_ScreenSaver_Inhibit(ApplicationName As String, Reason As String) As ScreenUint
+    Dim hValue As New ScreenUint
+    hValue.Value = MMain.Inhibit(ApplicationName, Reason)
+    Return hValue
+  End
+
+  Public Sub org_mate_ScreenSaver_UnInhibit(Cookie As Integer)
+    MMain.UnInhibit(Cookie)
+  End
+
+  Public Function org_mate_ScreenSaver_Throttle(ApplicationName As String, Reason As String) As ScreenUint
+    Dim hValue As New ScreenUint
+    hValue.Value = 0
+    Return hValue
+  End
+
+  Public Sub org_mate_ScreenSaver_UnThrottle(Cookie As Integer)
+  End
+
+End Class
+
+Class ScreenUint
+Inherits DBusVariant
+  Public Const Signature As String = "u"
+End Class

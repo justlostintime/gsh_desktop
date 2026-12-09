@@ -1,0 +1,11 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+[Desktop Entry]
+Type=Application
+Name=Screensaver
+GenericName=Screensaver Settings
+Comment=What the gsh desktop shows when idle, when it starts, the lock
+Exec=@BINDIR@/deskscreen --settings
+Icon=preferences-desktop-screensaver
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=screensaver;lock;idle;blank;clock;slideshow;

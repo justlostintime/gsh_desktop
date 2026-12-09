@@ -1,0 +1,12 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+[Desktop Entry]
+Type=Application
+Name=gsh desktop screensaver
+Comment=The screensaver of the gsh desktop: the idle time, blank, clock or slideshow, the lock (xsecurelock)
+Exec=@BINDIR@/deskscreen
+Icon=preferences-desktop-screensaver
+Terminal=false
+X-MATE-Autostart-enabled=true
+X-MATE-Autostart-Delay=3
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=3

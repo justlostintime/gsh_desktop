@@ -511,6 +511,10 @@ Private Sub MakeWindow()
     .Text = "Colour…"
     .Tag = "colour"
   End With
+  With New Menu($hPanelMenu) As "PanelScreensaver"     ' deskscreen's settings window
+    .Text = "Screensaver Settings…"
+    .Tag = "screensaver"
+  End With
   hMenu = New Menu($hPanelMenu)                         ' the whole desktop's, as desklist -m sets it
   hMenu.Text = "Desktop Colour Mode"
   For Each sItem In Split(Modes)
@@ -769,6 +773,15 @@ End
 
 '' The desktop's colour mode, deskmode: every gsh desktop program follows it, the panel too (unless its background is
 '' the system theme or a colour of its own)
+Public Sub PanelScreensaver_Click()
+
+  Dim sScreen As String = Application.Path &/ "deskscreen"
+
+  If Not Exist(sScreen) Then sScreen = System.Find("deskscreen")
+  If sScreen Then Start([sScreen, "--settings", $sSegment])
+
+End
+
 Public Sub PanelMode_Click()
 
   If Not $bAttached Then Return

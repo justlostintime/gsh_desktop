@@ -1087,7 +1087,7 @@ Private Sub ReadSession()
   For Each aItem In SessionList()
     Select Case aItem[0]
       Case "lock"
-        If Not System.Find("mate-screensaver-command") And If Not System.Find("xdg-screensaver") Then Continue
+        If Not Exist(Application.Path &/ "deskscreen") And If Not System.Find("deskscreen") And If Not System.Find("mate-screensaver-command") And If Not System.Find("xdg-screensaver") Then Continue
       Case "switch"
         If Not System.Find("dm-tool") Or If Not Env["XDG_SEAT_PATH"] Then Continue
       Case "suspend"
@@ -1251,10 +1251,16 @@ Catch
 
 End
 
+'' The desktop's screensaver locks (deskscreen, with xsecurelock); else MATE's, else whatever xdg-screensaver finds
 Private Sub LockScreen()
 
-  If System.Find("mate-screensaver-command") Then
-    Exec ["mate-screensaver-command", "-l"] Wait        ' locked before anything that follows (a suspend)
+  Dim sScreen As String = Application.Path &/ "deskscreen"
+
+  If Not Exist(sScreen) Then sScreen = System.Find("deskscreen")
+  If sScreen Then
+    Exec [sScreen, "--lock", $sSegment] Wait            ' locked before anything that follows (a suspend)
+  Else If System.Find("mate-screensaver-command") Then
+    Exec ["mate-screensaver-command", "-l"] Wait
   Else
     Exec ["xdg-screensaver", "lock"] Wait
   Endif
