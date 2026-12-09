@@ -41,7 +41,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   the active screen when that place is off every screen). Its own settings, the place, the pinned programs and
   the use counts, are in `~/.gshdesktop/config/desklaunch.conf` (gb.settings), so they last without deskd.
 - `bin/deskpanel` - the panel: a dark bar along the top of a screen with the gsh logo (`share/icons/gsh-desktop.svg`,
-  installed as the icon `gsh-desktop`) for the applications menu by category, as MATE's, with a search by regular
+  installed as the icon `gsh-desktop`) for the applications menu by category, as MATE's, with Add to Desktop (the
+  same categories: the program goes on the desktop), a search by regular
   expression and the session items (lock, switch user, log out, suspend, restart, shut down; a right click on the
   logo leaves some out), the launcher button, a show desktop button, a window list button (opens desklist), the pinned programs,
   a button for each window on the current workspace (click: to the front, or minimize when in front; right click:

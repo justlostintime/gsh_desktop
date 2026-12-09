@@ -1044,6 +1044,12 @@ Public Sub Find_Deactivate()
 
 End
 
+Public Sub AppAdd_Click()
+
+  AddToDesktop(DesktopFile(Last.Tag))
+
+End
+
 Public Sub AppItem_Click()
 
   Start(["gtk-launch", Replace(Last.Tag, ".desktop", "")])
@@ -1087,6 +1093,10 @@ Private Sub MakeAppsMenu()
   Dim hGroupMenu, hItem As Menu
   Dim bIn, bAny As Boolean
   Dim cUsed As New Collection
+  Dim hAddMenu, hAddGroup As Menu
+  Dim aAdd As New String[][]                            ' each category: its name, then its desktop ids in order
+  Dim aIds As String[]
+  Dim i As Integer
 
   For Each sDir In AppDirs()
     ReadAppDir(sDir, "", cApps)
@@ -1131,19 +1141,38 @@ Private Sub MakeAppsMenu()
       aNames.Add(cGroup.Key)
     Next
     aNames.Sort(gb.IgnoreCase)
+    aIds = [aGroup[0]]
     For Each sCat In aNames
       sId = cGroup[sCat]
       hItem = New Menu(hGroupMenu) As "AppItem"
       hItem.Text = Replace(cApps[sId][0], "&", "&&")
       hItem.Tag = sId
       Try hItem.Picture = Icon(cApps[sId][1])
+      aIds.Add(sId)
     Next
+    aAdd.Add(aIds)
     bAny = True
   Next
   If Not bAny Then
     hItem = New Menu($hAppsMenu)
     hItem.Text = "No programs found"
     hItem.Enabled = False
+  Else
+    ' the same programs again under Add to Desktop: a menu item cannot tell a right click from a left one
+    hItem = New Menu($hAppsMenu)                        ' a line
+    hAddMenu = New Menu($hAppsMenu)
+    hAddMenu.Text = "Add to Desktop"
+    Try hAddMenu.Picture = Icon("user-desktop")
+    For Each aIds In aAdd
+      hAddGroup = New Menu(hAddMenu)
+      hAddGroup.Text = aIds[0]
+      For i = 1 To aIds.Max
+        hItem = New Menu(hAddGroup) As "AppAdd"
+        hItem.Text = Replace(cApps[aIds[i]][0], "&", "&&")
+        hItem.Tag = aIds[i]
+        Try hItem.Picture = Icon(cApps[aIds[i]][1])
+      Next
+    Next
   Endif
   SessionItems()
 
