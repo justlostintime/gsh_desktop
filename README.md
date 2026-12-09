@@ -40,11 +40,17 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `desklaunch -q` stops it. Drag the bar at its top to move it; it opens there next time (back in the middle of
   the active screen when that place is off every screen). Its own settings, the place, the pinned programs and
   the use counts, are in `~/.gshdesktop/config/desklaunch.conf` (gb.settings), so they last without deskd.
+- `bin/deskmenu` - the applications menu, opened by the panel's gsh logo: a dark window with a search box (a
+  regular expression over names, descriptions, keywords and commands), MATE's categories (All Programs first) and
+  the session buttons (lock, switch user, log out, suspend, restart, shut down, asked first where they end the
+  session); the category under the pointer opens its programs in a window beside it. A click starts a program, a
+  right click offers Start and Add to Desktop. Its own windows, not a Gambas Menu, which cannot tell a right click
+  from a left one. It waits in the background (`deskmenu --hidden`, at login); the panel writes the logo's place to
+  `$XDG_RUNTIME_DIR/deskmenu-<segment>.request` and sends SIGUSR1. `deskmenu` opens it at the pointer,
+  `deskmenu -q` stops it. A right click on the session buttons: which show (`Session/Hidden`) and the lock on
+  suspend (`Session/LockOnSuspend`), in `config/deskmenu.conf`.
 - `bin/deskpanel` - the panel: a dark bar along the top of a screen with the gsh logo (`share/icons/gsh-desktop.svg`,
-  installed as the icon `gsh-desktop`) for the applications menu by category, as MATE's, with Add to Desktop (the
-  same categories: the program goes on the desktop), a search by regular
-  expression and the session items (lock, switch user, log out, suspend, restart, shut down; a right click on the
-  logo leaves some out), the launcher button, a show desktop button, a window list button (opens desklist), the pinned programs,
+  installed as the icon `gsh-desktop`) that opens the applications menu (deskmenu), the launcher button, a show desktop button, a window list button (opens desklist), the pinned programs,
   a button for each window on the current workspace (click: to the front, or minimize when in front; right click:
   minimize/restore, maximize, move to another workspace, close), the workspaces, the system tray (the XApp status icons from D-Bus, and the
   old X11 tray, taken over from any other tray) and a clock. At login it puts the pointer in the middle of its screen, the primary one. A dock window: on every workspace, above the

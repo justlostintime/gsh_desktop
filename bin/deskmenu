@@ -1,0 +1,1351 @@
+#!/usr/bin/env -S gsh -u --
+' deskmenu: the applications menu of the gsh desktop, opened by the gsh logo on the panel. A window with a search box,
+' MATE's categories and the session buttons; the category under the pointer opens its programs in a second window
+' beside it. Its own windows, not a Gambas Menu: a menu item cannot tell a right click from a left one, these lists
+' can. A click starts a program, a right click offers Start and Add to Desktop.
+'
+' Usage:  deskmenu --hidden [segment]   start it in the background (at login): it opens at once when asked
+'         deskmenu [segment]            open it at the pointer (or close it when it is open)
+'         deskmenu --at x,y,w,h,side    open it beside a button (the panel's logo: its place and the panel's side)
+'         deskmenu -q [segment]         stop it
+'
+' The panel asks the running one directly: it writes the logo's place to $XDG_RUNTIME_DIR/deskmenu-<segment>.request
+' and sends SIGUSR1.
+'
+' Keys: type to search (a regular expression, in names, descriptions, keywords and commands), Up and Down choose,
+' Right goes into a category's programs and Left back, Enter starts, Escape clears the search, then closes.
+' The session buttons along the bottom: lock, switch user, log out, suspend, restart, shut down, each asked first
+' where it ends the session. A right click on them: which ones show, and whether suspend locks the screen first.
+'
+' Settings, ~/.gshdesktop/config/deskmenu.conf:
+'   Session/Hidden          the session buttons not shown, by name, with commas (lock,switch,logout,suspend,...)
+'   Session/LockOnSuspend   lock the screen before a suspend (default True)
+'
+' The colours follow the desktop's colour mode (deskmode in the desktop's segment), as the other programs do.
+'
+' Needs X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.settings, gb.pcre, gtk-launch; logind and MATE's session
+' manager for the session buttons.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+ClassRef Shm
+ClassRef ShmMem
+Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.settings", "gb.pcre", "westwood.shmmem:2.4", "gb.signal"
+
+Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+
+Private Const Modes As String = "dark,light,system"
+Private Const IconSize As Integer = 22
+Private Const RowH As Integer = 30
+Private Const MainW As Integer = 290
+Private Const SubW As Integer = 330
+
+Private $sSegment As String
+Private $sPidFile As String
+Private $sRequest As String
+Private $hConf As Settings
+Private $bAttached As Boolean
+
+Private $hMain As Window
+Private $hBox As TextBox
+Private $hCats As GridView
+Private $hFoot As Panel
+Private $hSub As Window
+Private $hProgs As GridView
+
+Private $cApps As Collection                            ' desktop id -> [Name, Icon, Categories, search text, Comment]
+Private $sAppsStamp As String
+Private $aCats As String[][]                            ' each category: name, icon, then its desktop ids sorted by name
+Private $aShown As String[]                             ' the desktop ids in the program list, in its order
+Private $iCategory As Integer = -1                      ' the category open in the program list; -1: search results
+Private $bInProgs As Boolean                            ' the keys move in the program list, not the categories
+Private $iButton As Integer                             ' the button the program list was clicked with
+Private $aSession As String[][]                         ' the session actions this computer allows
+
+Private $hTrack As Timer                                ' follows the pointer while the menu is open
+Private $iHoverRow As Integer = -1
+Private $iHoverTicks As Integer
+Private $fShown As Float
+Private $bBusy As Boolean                               ' a menu or a question of ours is open: the menu stays
+
+Private $hAppMenu As Menu
+Private $sAppMenuId As String
+
+Private $aThemes As String[]
+Private $aIconDirs As String[]
+Private $cIcons As New Collection
+
+Public Sub Main()
+
+  Dim bHidden, bQuit As Boolean
+  Dim sAt As String
+  Dim i As Integer
+
+  $sSegment = User.Name & "desk"
+  If Env["DESKMENU_MODE"] = "" Then Env["DESKMENU_SYSTEM_THEME"] = Env["GTK_THEME"]
+  i = 1
+  While i < Args.Count
+    Select Case Args[i]
+      Case "-q"
+        bQuit = True
+      Case "--hidden"
+        bHidden = True
+      Case "--at"
+        Inc i
+        If i < Args.Count Then sAt = Args[i]
+      Case "-h", "--help"
+        Print "deskmenu --hidden [segment]   start it in the background"
+        Print "deskmenu [segment]            open it at the pointer, or close it"
+        Print "deskmenu --at x,y,w,h,side    open it beside a button on a panel at that side"
+        Print "deskmenu -q [segment]         stop it"
+        Quit 0
+      Case Else
+        If Args[i] Begins "-" Then Fail("unknown option " & Args[i])
+        $sSegment = Args[i]
+    End Select
+    Inc i
+  Wend
+  $sPidFile = RunDir() &/ "deskmenu-" & $sSegment & ".pid"
+  $sRequest = RunDir() &/ "deskmenu-" & $sSegment & ".request"
+  If bQuit Then
+    If Not SignalRunning("TERM") Then Fail("not running")
+    Quit 0
+  Endif
+  If Not bHidden Then Try File.Save($sRequest, If(sAt, sAt, "pointer"))
+  If SignalRunning("USR1") Then Quit 0                 ' the running one opens it
+  If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+
+  If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
+  If $sSegment = User.Name & "desk" Then
+    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskmenu.conf", "gsh desktop menu")
+  Else
+    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskmenu-" & $sSegment & ".conf", "gsh desktop menu")
+  Endif
+  Attach()
+  Themed(Mode())
+  File.Save($sPidFile, CStr(Application.Id) & "\n")
+
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGHUP].Catch
+  Signal[Signal.SIGUSR1].Catch
+
+  MakeWindows()
+  ReadApps()
+  $hTrack = New Timer As "Track"
+  $hTrack.Delay = 60
+  If Exist($sRequest) Then Open()                      ' asked to open, or started again with other colours while open
+
+End
+
+Private Sub RunDir() As String
+
+  Return If(Env["XDG_RUNTIME_DIR"], Env["XDG_RUNTIME_DIR"], File.Dir(Temp$()))
+
+End
+
+' ---------------------------------------------------------------- the windows
+
+Private Sub MakeWindows()
+
+  Dim hLine As Panel
+
+  $hMain = New Window As "Main"
+  $hMain.Title = "Applications - gsh desktop"
+  $hMain.Border = False
+  $hMain.SkipTaskbar = True
+  $hMain.Stacking = Window.Above
+  $hMain.Arrangement = Arrange.Vertical
+  $hMain.Spacing = True
+  $hMain.Margin = True
+
+  $hBox = New TextBox($hMain) As "Box"
+  $hBox.Height = $hBox.Font.Height + 14                 ' without a height GTK gives it a few pixels
+  $hBox.Placeholder = "Search (a regular expression)"
+
+  $hCats = New GridView($hMain) As "Cats"
+  $hCats.Columns.Count = 3
+  $hCats.Header = GridView.None
+  $hCats.Grid = False
+  $hCats.Mode = Select.Single
+  $hCats.Columns[0].Width = IconSize + 12
+  $hCats.Columns[1].Expand = True
+  $hCats.Columns[2].Width = 18
+  $hCats.Rows.Height = RowH
+  $hCats.ScrollBar = Scroll.None
+
+  hLine = New Panel($hMain)
+  hLine.Height = 1
+  hLine.Background = Color.Merge(Color.Foreground, Color.Background, 0.8)
+
+  $hFoot = New Panel($hMain) As "Foot"
+  $hFoot.Arrangement = Arrange.Horizontal
+  $hFoot.Height = IconSize + 12
+  $hFoot.Spacing = True
+
+  $hSub = New Window As "Sub"
+  $hSub.Title = "Programs - gsh desktop"
+  $hSub.Border = False
+  $hSub.SkipTaskbar = True
+  $hSub.Stacking = Window.Above
+  $hSub.TakeFocus = False                               ' the keys stay in the search box
+  $hSub.Arrangement = Arrange.Fill
+  $hSub.Padding = 4
+
+  $hProgs = New GridView($hSub) As "Progs"
+  $hProgs.Columns.Count = 2
+  $hProgs.Header = GridView.None
+  $hProgs.Grid = False
+  $hProgs.Mode = Select.Single
+  $hProgs.Columns[0].Width = IconSize + 12
+  $hProgs.Columns[1].Expand = True
+  $hProgs.Rows.Height = RowH
+
+End
+
+'' Open beside what the request names (the panel's logo), or at the pointer; open already: closed
+Private Sub Open()
+
+  Dim sAt As String = "pointer"
+
+  If Exist($sRequest) Then
+    Try sAt = Trim(File.Load($sRequest))
+    Try Kill $sRequest
+  Endif
+  If Mode() <> Env["DESKMENU_MODE"] Then
+    File.Save($sRequest, sAt)                           ' kept for the new start
+    Themed(Mode())
+    Return
+  Endif
+  If $hMain.Visible Then
+    Close()
+    Return
+  Endif
+  If AppsStamp() <> $sAppsStamp Then ReadApps()
+  $hBox.Text = ""
+  FillCats()
+  SessionButtons()
+  $hMain.Resize(MainW, $hBox.Height + $hCats.Rows.Count * RowH + 4 + 1 + $hFoot.Height + 5 * Desktop.Scale + 4)
+  $hCats.Height = $hCats.Rows.Count * RowH + 4
+  Place(sAt)
+  $iCategory = -1
+  $bInProgs = False
+  $hSub.Hide()
+  $hMain.Show()
+  $hMain.Activate()
+  Try X11.Flush()
+  $hBox.SetFocus()
+  $fShown = Timer
+  $iHoverRow = -1
+  $hTrack.Start()
+
+End
+
+Private Sub Close()
+
+  $hTrack.Stop()
+  $hSub.Hide()
+  $hMain.Hide()
+
+End
+
+'' Beside the button the request names: under it on a top panel, above it on a bottom one, beside it at a side
+Private Sub Place(sAt As String)
+
+  Dim aAt As String[] = Split(sAt, ",")
+  Dim iX, iY, iBX, iBY, iBW, iBH As Integer
+  Dim hScreen As Screen
+  Dim sSide As String
+
+  If aAt.Count >= 5 Then
+    iBX = CInt(aAt[0])
+    iBY = CInt(aAt[1])
+    iBW = CInt(aAt[2])
+    iBH = CInt(aAt[3])
+    sSide = aAt[4]
+  Else
+    iBX = Mouse.ScreenX
+    iBY = Mouse.ScreenY
+    sSide = "pointer"
+  Endif
+  hScreen = ScreenAt(iBX + iBW \ 2, iBY + iBH \ 2)
+  Select Case sSide
+    Case "top"
+      iX = iBX
+      iY = iBY + iBH
+    Case "bottom"
+      iX = iBX
+      iY = iBY - $hMain.Height
+    Case "left"
+      iX = iBX + iBW
+      iY = iBY
+    Case "right"
+      iX = iBX - $hMain.Width
+      iY = iBY
+    Case Else
+      iX = iBX
+      iY = iBY
+  End Select
+  iX = Max(hScreen.X, Min(iX, hScreen.X + hScreen.Width - $hMain.Width))
+  iY = Max(hScreen.Y, Min(iY, hScreen.Y + hScreen.Height - $hMain.Height))
+  $hMain.Move(iX, iY)
+
+End
+
+Private Sub ScreenAt(iX As Integer, iY As Integer) As Screen
+
+  Dim hScreen As Screen
+
+  For Each hScreen In Screens
+    If iX >= hScreen.X And iX < hScreen.X + hScreen.Width And iY >= hScreen.Y And iY < hScreen.Y + hScreen.Height Then Return hScreen
+  Next
+  Return Screens[0]
+
+End
+
+' ---------------------------------------------------------------- categories and programs
+
+Private Sub FillCats()
+
+  Dim i As Integer
+
+  $hCats.Rows.Count = $aCats.Count
+  For i = 0 To $aCats.Max
+    Try $hCats[i, 0].Picture = Icon($aCats[i][1])
+    $hCats[i, 1].Text = $aCats[i][0]
+    $hCats[i, 2].Text = "›"
+  Next
+  $hCats.Row = -1
+
+End
+
+'' A category's programs in the second window, level with its row
+Private Sub OpenCategory(iRow As Integer)
+
+  Dim aIds As New String[]
+  Dim i As Integer
+
+  If iRow < 0 Or iRow > $aCats.Max Then Return
+  If $hBox.Text Then $hBox.Text = ""                    ' a category instead of the search
+  $iCategory = iRow
+  $hCats.Row = iRow
+  For i = 2 To $aCats[iRow].Max
+    aIds.Add($aCats[iRow][i])
+  Next
+  FillProgs(aIds)
+  PlaceSub($hCats.ScreenY + iRow * RowH)
+
+End
+
+Private Sub FillProgs(aIds As String[])
+
+  Dim i As Integer
+
+  $aShown = aIds
+  $hProgs.Rows.Count = aIds.Count
+  For i = 0 To aIds.Max
+    Try $hProgs[i, 0].Picture = Icon($cApps[aIds[i]][1])
+    $hProgs[i, 1].Text = $cApps[aIds[i]][0]
+  Next
+  $hProgs.Row = -1
+
+End
+
+'' The second window beside the first (on the other side when there is no room), its top at iY, inside the screen
+Private Sub PlaceSub(iY As Integer)
+
+  Dim hScreen As Screen = ScreenAt($hMain.X + 10, $hMain.Y + 10)
+  Dim iH, iX As Integer
+
+  iH = Min(Max(1, $hProgs.Rows.Count) * RowH + 12, hScreen.Height - 20)
+  $hSub.Resize(SubW, iH)
+  iX = $hMain.X + $hMain.Width
+  If iX + SubW > hScreen.X + hScreen.Width Then iX = $hMain.X - SubW
+  iY = Max(hScreen.Y, Min(iY, hScreen.Y + hScreen.Height - iH))
+  $hSub.Move(iX, iY)
+  If Not $hSub.Visible Then $hSub.Show()
+  $hSub.Raise()
+
+End
+
+'' The programs whose text matches the expression, ignoring case, sorted by name
+Private Sub Search()
+
+  Dim sPattern As String = Trim($hBox.Text)
+  Dim aApp As String[]
+  Dim aKeys As New String[]
+  Dim cFound As New Collection
+  Dim aIds As New String[]
+  Dim sKey As String
+
+  If Not sPattern Then
+    $hSub.Hide()
+    $iCategory = -1
+    $hCats.Row = -1
+    Return
+  Endif
+  $iCategory = -1
+  $hCats.Row = -1
+  $bInProgs = True
+  For Each aApp In $cApps
+    If Not aApp Then Continue
+    If Not RegExp.Match(aApp[3] & "\n" & $cApps.Key, sPattern, RegExp.Caseless) Then Continue
+    sKey = aApp[0] & "\t" & $cApps.Key
+    cFound[sKey] = $cApps.Key
+    aKeys.Add(sKey)
+  Next
+  aKeys.Sort(gb.IgnoreCase)
+  For Each sKey In aKeys
+    aIds.Add(cFound[sKey])
+  Next
+  FillProgs(aIds)
+  If aIds.Count Then $hProgs.Row = 0
+  PlaceSub($hMain.Y)
+  Return
+
+Catch
+  aIds.Clear()                                          ' a pattern still being typed: (abc, [a-
+  FillProgs(aIds)
+  PlaceSub($hMain.Y)
+
+End
+
+Public Sub Box_Change()
+
+  Search()
+
+End
+
+Public Sub Box_KeyPress()
+
+  Select Case Key.Code
+    Case Key.Escape
+      If $hBox.Text Then
+        $hBox.Text = ""
+      Else
+        Close()
+      Endif
+    Case Key.Down, Key.Up
+      If $bInProgs And $hSub.Visible Then
+        MoveIn($hProgs, $aShown.Count, IIf(Key.Code = Key.Down, 1, -1))
+      Else
+        MoveIn($hCats, $aCats.Count, IIf(Key.Code = Key.Down, 1, -1))
+        OpenCategory($hCats.Row)
+      Endif
+    Case Key.Right
+      If $hBox.Text Then Return                         ' in the text
+      If $iCategory < 0 Then OpenCategory(Max(0, $hCats.Row))
+      $bInProgs = True
+      If $hProgs.Row < 0 And $aShown.Count Then $hProgs.Row = 0
+    Case Key.Left
+      If $hBox.Text Then Return
+      $bInProgs = False
+      $hProgs.Row = -1
+    Case Key.Enter, Key.Return
+      If $hSub.Visible And $hProgs.Row >= 0 Then
+        Launch($aShown[$hProgs.Row])
+      Else If $hCats.Row >= 0 Then
+        OpenCategory($hCats.Row)
+        $bInProgs = True
+        If $aShown.Count Then $hProgs.Row = 0
+      Endif
+    Case Else
+      Return
+  End Select
+  Stop Event
+
+End
+
+Private Sub MoveIn(hGrid As GridView, iCount As Integer, iStep As Integer)
+
+  If iCount = 0 Then Return
+  If hGrid.Row < 0 Then
+    hGrid.Row = IIf(iStep > 0, 0, iCount - 1)
+  Else
+    hGrid.Row = Max(0, Min(iCount - 1, hGrid.Row + iStep))
+  Endif
+  Try hGrid.EnsureVisible()
+
+End
+
+Public Sub Cats_Click()
+
+  OpenCategory($hCats.Row)
+  $bInProgs = False
+  $hBox.SetFocus()
+
+End
+
+Public Sub Progs_MouseDown()
+
+  $iButton = Mouse.Button
+
+End
+
+'' A click starts the program, a right click offers Start and Add to Desktop
+Public Sub Progs_Click()
+
+  Dim iRow As Integer = $hProgs.Row
+
+  If iRow < 0 Or iRow > $aShown.Max Then Return
+  If $iButton = 3 Then
+    AppMenu($aShown[iRow])
+  Else
+    Launch($aShown[iRow])
+  Endif
+
+End
+
+'' The pointer over a category for a moment opens it; out of the menu, the menu waits for a click elsewhere
+Public Sub Track_Timer()
+
+  Dim iX As Integer = Mouse.ScreenX
+  Dim iY As Integer = Mouse.ScreenY
+  Dim iRow As Integer = -1
+  Dim iActive As Integer
+  Dim aActive As Integer[]
+
+  If iX >= $hCats.ScreenX And iX < $hCats.ScreenX + $hCats.Width And iY >= $hCats.ScreenY And iY < $hCats.ScreenY + $hCats.Height Then
+    iRow = (iY - $hCats.ScreenY) \ RowH
+    If iRow > $aCats.Max Then iRow = -1
+  Endif
+  If iRow >= 0 And iRow <> $iCategory Then
+    If iRow = $iHoverRow Then
+      Inc $iHoverTicks
+    Else
+      $iHoverRow = iRow
+      $iHoverTicks = 1
+    Endif
+    If $iHoverTicks >= 3 Then                           ' about 0.2 s: crossing a row on the way to the programs does not open it
+      OpenCategory(iRow)
+      $bInProgs = False
+    Endif
+  Else
+    $iHoverRow = -1
+  Endif
+
+  ' another window took the focus (a click on the desktop or a program): the menu closes
+  If $bBusy Or Timer - $fShown < 0.5 Then Return
+  Try aActive = X11.GetWindowProperty(X11.RootWindow, "_NET_ACTIVE_WINDOW")
+  If aActive And If aActive.Count Then iActive = aActive[0]
+  If iActive <> 0 And iActive <> $hMain.Handle And iActive <> $hSub.Handle Then Close()
+
+End
+
+Public Sub Main_Close()
+
+  Close()
+  Stop Event                                            ' it only hides: it stays ready
+
+End
+
+' ---------------------------------------------------------------- starting programs
+
+Private Sub Launch(sId As String)
+
+  Close()
+  Start(["gtk-launch", Replace(sId, ".desktop", "")])
+
+End
+
+'' Starts a program in your home folder, with the session's colours, not the menu's own
+Private Sub Start(aProgram As String[])
+
+  Dim aCmd As String[] = ["env", "-C", User.Home, "-u", "DESKMENU_MODE", "-u", "DESKMENU_SYSTEM_THEME", "-u", "DESKMENU_SHOW", "-u", "GTK_THEME"]
+
+  If Env["DESKMENU_SYSTEM_THEME"] Then aCmd.Add("GTK_THEME=" & Env["DESKMENU_SYSTEM_THEME"])
+  aCmd.Insert(aProgram)
+  Try Exec aCmd
+  If Error Then Error "deskmenu: cannot start "; aProgram.Join(" "); ": "; Error.Text
+
+End
+
+Private Sub AppMenu(sId As String)
+
+  Dim hItem As Menu
+
+  $sAppMenuId = sId
+  $hAppMenu = New Menu($hMain, True)
+  hItem = New Menu($hAppMenu) As "AppMenu"
+  hItem.Text = "Start"
+  hItem.Tag = "start"
+  hItem = New Menu($hAppMenu) As "AppMenu"
+  hItem.Text = "Add to Desktop"
+  hItem.Tag = "desktop"
+  $bBusy = True
+  $hAppMenu.Popup()
+  $bBusy = False
+  $fShown = Timer                                       ' the focus comes back to the menu: a moment before it is checked
+  If $hMain.Visible Then $hBox.SetFocus()
+
+End
+
+Public Sub AppMenu_Click()
+
+  Select Case Last.Tag
+    Case "start"
+      Launch($sAppMenuId)
+    Case "desktop"
+      AddToDesktop(DesktopFile($sAppMenuId))
+  End Select
+
+End
+
+'' A copy of a program's launcher in the Desktop folder, runnable: the desktop (deskicons) shows it at once
+Private Sub AddToDesktop(sPath As String)
+
+  Dim sDesk, sTarget As String
+
+  If Not sPath Then Return
+  Try Exec ["xdg-user-dir", "DESKTOP"] To sDesk
+  sDesk = Trim(sDesk)
+  If Not sDesk Or If sDesk = User.Home Then sDesk = User.Home &/ "Desktop"
+  If Not IsDir(sDesk) Then Try Mkdir sDesk
+  sTarget = sDesk &/ File.Name(sPath)
+  If Exist(sTarget) Then
+    Try Exec ["notify-send", "-i", "user-desktop", "Already on the desktop", File.Name(sPath)]
+    Return
+  Endif
+  Try Copy sPath To sTarget
+  If Error Then
+    Try Exec ["notify-send", "-i", "dialog-error", "Not added to the desktop", File.Name(sPath) & ": " & Error.Text]
+    Return
+  Endif
+  Try Exec ["chmod", "755", sTarget] Wait
+
+End
+
+' ---------------------------------------------------------------- the programs: MATE's menu
+
+'' The folders the programs come from, your own first
+Private Sub AppDirs() As String[]
+
+  Dim aDirs As New String[]
+  Dim sDir As String
+
+  aDirs.Add(If(Env["XDG_DATA_HOME"], Env["XDG_DATA_HOME"], User.Home &/ ".local/share") &/ "applications")
+  For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
+    If Not aDirs.Exist(sDir &/ "applications") Then aDirs.Add(sDir &/ "applications")
+  Next
+  Return aDirs
+
+End
+
+'' The folders' times: the programs are read again when they change
+Private Sub AppsStamp() As String
+
+  Dim sDir, sStamp As String
+
+  For Each sDir In AppDirs()
+    If IsDir(sDir) Then sStamp &= CStr(Stat(sDir).LastModified) & ";"
+  Next
+  Return sStamp
+
+End
+
+'' The programs and MATE's categories: each program once per category it names, sorted by name; All Programs first
+Private Sub ReadApps()
+
+  ' MATE's menu: its name, the categories it takes, the ones it leaves to another menu, its icon
+  Dim aGroups As String[][] = [["Accessories", "Utility", "Accessibility;System;Settings", "applications-accessories"], ["Education", "Education", "", "applications-science"], ["Games", "Game", "", "applications-games"], ["Graphics", "Graphics", "", "applications-graphics"], ["Internet", "Network", "", "applications-internet"], ["Office", "Office", "", "applications-office"], ["Programming", "Development", "", "applications-development"], ["Science", "Science", "", "applications-science"], ["Sound & Video", "AudioVideo;Audio;Video", "", "applications-multimedia"], ["System Tools", "System", "", "applications-system"], ["Universal Access", "Accessibility", "", "preferences-desktop-accessibility"], ["Preferences", "Settings", "System", "preferences-desktop"], ["Other", "", "", "applications-other"]]
+  Dim cApps As New Collection
+  Dim cGroup As Collection
+  Dim aGroup, aApp, aCat, aNames As String[]
+  Dim sDir, sId, sCats, sCat As String
+  Dim bIn As Boolean
+  Dim cUsed As New Collection
+
+  For Each sDir In AppDirs()
+    ReadAppDir(sDir, "", cApps)
+  Next
+  $cApps = cApps
+  $sAppsStamp = AppsStamp()
+  $aCats = New String[][]
+
+  aCat = ["All Programs", "gsh-desktop"]
+  aNames = New String[]
+  For Each aApp In cApps
+    If aApp Then aNames.Add(aApp[0] & "\t" & cApps.Key)
+  Next
+  aNames.Sort(gb.IgnoreCase)
+  For Each sCat In aNames
+    aCat.Add(Split(sCat, "\t")[1])
+  Next
+  $aCats.Add(aCat)
+
+  For Each aGroup In aGroups
+    cGroup = New Collection
+    For Each aApp In cApps
+      If Not aApp Then Continue                         ' hidden: NoDisplay, or not for MATE
+      sId = cApps.Key
+      sCats = ";" & aApp[2] & ";"
+      If aGroup[1] Then
+        bIn = False
+        For Each sCat In Split(aGroup[1], ";")
+          If InStr(sCats, ";" & sCat & ";") Then bIn = True
+        Next
+        If aGroup[2] Then
+          For Each sCat In Split(aGroup[2], ";")
+            If InStr(sCats, ";" & sCat & ";") Then bIn = False
+          Next
+        Endif
+      Else
+        bIn = Not cUsed.Exist(sId)                      ' Other: what no category above took
+      Endif
+      If Not bIn Then Continue
+      cUsed[sId] = True
+      cGroup[aApp[0] & "\t" & sId] = sId
+    Next
+    If cGroup.Count = 0 Then Continue
+    aNames = New String[]
+    For Each sId In cGroup
+      aNames.Add(cGroup.Key)
+    Next
+    aNames.Sort(gb.IgnoreCase)
+    aCat = [aGroup[0], aGroup[3]]
+    For Each sCat In aNames
+      aCat.Add(cGroup[sCat])
+    Next
+    $aCats.Add(aCat)
+  Next
+  ReadSession()
+
+End
+
+'' The programs of a folder and its subfolders; the first file of an id wins (your own folder comes first)
+Private Sub ReadAppDir(sDir As String, sPrefix As String, cApps As Collection)
+
+  Dim sFile, sId As String
+  Dim aApp As String[]
+
+  If Not IsDir(sDir) Then Return
+  For Each sFile In Dir(sDir)
+    If IsDir(sDir &/ sFile) Then
+      ReadAppDir(sDir &/ sFile, sPrefix & sFile & "-", cApps)
+      Continue
+    Endif
+    If Not (sFile Ends ".desktop") Then Continue
+    sId = sPrefix & sFile
+    If cApps.Exist(sId) Then Continue
+    aApp = AppEntry(sDir &/ sFile)
+    If aApp Then cApps[sId] = aApp Else cApps[sId] = Null
+  Next
+
+End
+
+'' [Name, Icon, Categories, search text, Comment] of a program to show; Null for one MATE's menu does not show
+Private Sub AppEntry(sPath As String) As String[]
+
+  Dim cKeys As Collection = EntryKeys(sPath)
+  Dim sDesktop, sTry As String
+  Dim bShow As Boolean
+
+  If cKeys["Type"] <> "Application" Then Return
+  If cKeys["NoDisplay"] = "true" Or If cKeys["Hidden"] = "true" Then Return
+  If Not cKeys["Name"] Then Return
+  If InStr(";" & cKeys["Categories"], ";Screensaver;") Then Return
+  If cKeys["OnlyShowIn"] Then
+    For Each sDesktop In Split(cKeys["OnlyShowIn"], ";", "", True)
+      If sDesktop = "MATE" Then bShow = True
+    Next
+    If Not bShow Then Return
+  Endif
+  If cKeys["NotShowIn"] Then
+    For Each sDesktop In Split(cKeys["NotShowIn"], ";", "", True)
+      If sDesktop = "MATE" Then Return
+    Next
+  Endif
+  sTry = cKeys["TryExec"]
+  If sTry Then
+    If sTry Begins "/" Then
+      If Not Exist(sTry) Then Return
+    Else If Not System.Find(sTry) Then
+      Return
+    Endif
+  Endif
+  Return [cKeys["Name"], cKeys["Icon"], cKeys["Categories"], cKeys["Name"] & "\n" & cKeys["GenericName"] & "\n" & cKeys["Comment"] & "\n" & cKeys["Keywords"] & "\n" & cKeys["Exec"], cKeys["Comment"]]
+
+End
+
+'' The keys of the [Desktop Entry] group, Name localized
+Private Sub EntryKeys(sPath As String) As Collection
+
+  Dim cKeys As New Collection
+  Dim sLine, sLang As String
+  Dim bEntry As Boolean
+  Dim iPos As Integer
+
+  Try sLine = File.Load(sPath)
+  For Each sLine In Split(sLine, "\n")
+    If sLine Begins "[" Then
+      If bEntry Then Break
+      bEntry = Trim(sLine) = "[Desktop Entry]"
+      Continue
+    Endif
+    If Not bEntry Then Continue
+    iPos = InStr(sLine, "=")
+    If iPos Then cKeys[Trim(Left(sLine, iPos - 1))] = Trim(Mid(sLine, iPos + 1))
+  Next
+  sLang = Split(Split(If(Env["LC_MESSAGES"], Env["LC_MESSAGES"], Env["LANG"]), ".")[0], "@")[0]
+  If cKeys.Exist("Name[" & sLang & "]") Then
+    cKeys["Name"] = cKeys["Name[" & sLang & "]"]
+  Else If InStr(sLang, "_") And If cKeys.Exist("Name[" & Split(sLang, "_")[0] & "]") Then
+    cKeys["Name"] = cKeys["Name[" & Split(sLang, "_")[0] & "]"]
+  Endif
+  Return cKeys
+
+End
+
+'' The .desktop file of a desktop id: your own folder first, then $XDG_DATA_DIRS
+Private Sub DesktopFile(sId As String) As String
+
+  Dim sDir, sTry As String
+
+  For Each sDir In AppDirs()
+    sTry = sDir &/ sId
+    If Exist(sTry) Then Return sTry
+    sTry = sDir &/ Replace(sId, "-", "/")               ' an id of a file in a subfolder: kde-foo.desktop is kde/foo.desktop
+    If Exist(sTry) Then Return sTry
+  Next
+
+End
+
+' ---------------------------------------------------------------- the session buttons
+
+Private Sub SessionList() As String[][]
+
+  Return [["lock", "Lock Screen", "system-lock-screen"], ["switch", "Switch User", "system-users"], ["logout", "Log Out…", "system-log-out"], ["suspend", "Suspend", "system-suspend"], ["reboot", "Restart…", "system-reboot"], ["shutdown", "Shut Down…", "system-shutdown"]]
+
+End
+
+'' What this computer and this user may do: asked once, when the programs are read
+Private Sub ReadSession()
+
+  Dim aItem As String[]
+
+  $aSession = New String[][]
+  For Each aItem In SessionList()
+    Select Case aItem[0]
+      Case "lock"
+        If Not System.Find("mate-screensaver-command") And If Not System.Find("xdg-screensaver") Then Continue
+      Case "switch"
+        If Not System.Find("dm-tool") Or If Not Env["XDG_SEAT_PATH"] Then Continue
+      Case "suspend"
+        If Login1("CanSuspend") <> "yes" Then Continue
+      Case "reboot"
+        If Login1("CanReboot") <> "yes" Then Continue
+      Case "shutdown"
+        If Login1("CanPowerOff") <> "yes" Then Continue
+    End Select
+    $aSession.Add(aItem)
+  Next
+
+End
+
+'' The user's name at the left, the buttons at the right
+Private Sub SessionButtons()
+
+  Dim aItem As String[]
+  Dim hButton As ToolButton
+  Dim hWho As Label
+
+  $hFoot.Children.Clear()
+  hWho = New Label($hFoot) As "Foot"
+  hWho.Text = User.Name
+  hWho.Tooltip = User.Name & " on " & System.Host
+  hWho.Foreground = Color.Merge(Color.Foreground, Color.Background, 0.35)
+  hWho.Expand = True
+  For Each aItem In $aSession
+    If SessionHidden(aItem[0]) Then Continue
+    hButton = New ToolButton($hFoot) As "SessionItem"
+    hButton.Tag = aItem[0]
+    hButton.Tooltip = SessionText(aItem[0])
+    hButton.Picture = Icon(aItem[2])
+    If Not hButton.Picture Then hButton.Text = Left(aItem[1], 1)
+    hButton.Foreground = Color.Foreground               ' set: gb.gtk3 draws a button's own text dark under the pointer
+    hButton.Resize(IconSize + 10, IconSize + 10)
+  Next
+
+End
+
+'' What a button does and to whom
+Private Sub SessionText(sAction As String) As String
+
+  Select Case sAction
+    Case "lock"
+      Return "Lock the Screen"
+    Case "switch"
+      Return "Switch to Another User"
+    Case "logout"
+      Return "Log Out " & User.Name & "…"
+    Case "suspend"
+      Return "Suspend " & System.Host & "…"
+    Case "reboot"
+      Return "Restart " & System.Host & "…"
+    Case "shutdown"
+      Return "Shut Down " & System.Host & "…"
+  End Select
+
+End
+
+Private Sub SessionHidden(sAction As String) As Boolean
+
+  Return InStr("," & $hConf["Session/Hidden", ""] & ",", "," & sAction & ",") > 0
+
+End
+
+Private Sub LockOnSuspend() As Boolean
+
+  Return $hConf["Session/LockOnSuspend", True]
+
+End
+
+Public Sub SessionItem_Click()
+
+  Dim sAction As String = Last.Tag
+  Dim sQuestion As String
+
+  Close()
+  Select Case sAction
+    Case "logout"
+      sQuestion = "Log out " & Who() & " now?\n\nPrograms are asked to close first."
+    Case "suspend"
+      sQuestion = "Suspend " & System.Host & " now?\n\nA key or the power button wakes it" & If(LockOnSuspend(), "; your password unlocks it.", ".")
+    Case "reboot"
+      sQuestion = "Restart " & System.Host & " now?\n\nEveryone logged in to it is logged out."
+    Case "shutdown"
+      sQuestion = "Shut " & System.Host & " down now?\n\nEveryone logged in to it is logged out."
+  End Select
+  If sQuestion Then
+    If Not Confirm(sQuestion, Replace(SessionText(sAction), "…", "")) Then Return
+  Endif
+
+  Select Case sAction
+    Case "lock"
+      LockScreen()
+    Case "switch"
+      Exec ["dm-tool", "switch-to-greeter"]
+    Case "suspend"
+      If LockOnSuspend() Then LockScreen()                ' as MATE's power manager does: locked when it wakes
+      Exec ["systemctl", "suspend"]
+    Case "logout"
+      If Not Session("Logout", "uint32 1") Then Exec ["loginctl", "terminate-session", Env["XDG_SESSION_ID"]]   ' 1: no second question
+    Case "reboot"
+      If Not Session("RequestReboot") Then Exec ["systemctl", "reboot"]
+    Case "shutdown"
+      If Not Session("RequestShutdown") Then Exec ["systemctl", "poweroff"]
+  End Select
+
+Catch
+  Error "deskmenu: "; sAction; " failed: "; Error.Text
+
+End
+
+'' A right click on the bottom row: which buttons show, and the lock on suspend
+Public Sub Foot_Menu()
+
+  SessionSettings()
+  Stop Event
+
+End
+
+Public Sub SessionItem_Menu()
+
+  SessionSettings()
+  Stop Event
+
+End
+
+Private Sub SessionSettings()
+
+  Dim hMenu, hItem As Menu
+  Dim aItem As String[]
+
+  hMenu = New Menu($hMain, True)
+  hItem = New Menu(hMenu)
+  hItem.Text = "Show in the menu:"
+  hItem.Enabled = False
+  For Each aItem In $aSession
+    hItem = New Menu(hMenu) As "SessionShow"
+    hItem.Text = Replace(aItem[1], "…", "")
+    hItem.Tag = aItem[0]
+    hItem.Toggle = True
+    hItem.Checked = Not SessionHidden(aItem[0])
+  Next
+  hItem = New Menu(hMenu)                               ' a line
+  hItem = New Menu(hMenu) As "LockOnSuspend"
+  hItem.Text = "Lock the screen on suspend"
+  hItem.Toggle = True
+  hItem.Checked = LockOnSuspend()
+  $bBusy = True
+  hMenu.Popup()
+  $bBusy = False
+  $fShown = Timer
+
+End
+
+Public Sub LockOnSuspend_Click()
+
+  $hConf["Session/LockOnSuspend"] = Not LockOnSuspend()
+  $hConf.Save()
+
+End
+
+Public Sub SessionShow_Click()
+
+  Dim aHidden As New String[]
+  Dim aItem As String[]
+  Dim sAction As String = Last.Tag
+  Dim bShow As Boolean = Not SessionHidden(sAction)    ' as it was: the click turns it over
+
+  For Each aItem In SessionList()
+    If aItem[0] = sAction Then
+      If bShow Then aHidden.Add(aItem[0])
+    Else If SessionHidden(aItem[0]) Then
+      aHidden.Add(aItem[0])
+    Endif
+  Next
+  $hConf["Session/Hidden"] = aHidden.Join(",")
+  $hConf.Save()
+  SessionButtons()
+
+End
+
+'' What logind says this user may do now: "yes", "no", "challenge" (a password)...
+Private Sub Login1(sMethod As String) As String
+
+  Dim sOut As String
+
+  Exec ["gdbus", "call", "--system", "--dest", "org.freedesktop.login1", "--object-path", "/org/freedesktop/login1", "--method", "org.freedesktop.login1.Manager." & sMethod] To sOut
+  Return Replace(Replace(Replace(Trim(sOut), "('", ""), "',)", ""), "'", "")
+
+Catch
+  Return "no"
+
+End
+
+'' The user: the login name, and the full name when the account has one (brian (Brian G))
+Private Sub Who() As String
+
+  Dim sLine, sFull As String
+
+  Try sLine = File.Load("/etc/passwd")
+  For Each sLine In Split(sLine, "\n")
+    If sLine Begins User.Name & ":" Then
+      sFull = Trim(Split(Split(sLine, ":")[4], ",")[0])
+      Break
+    Endif
+  Next
+  If sFull And If sFull <> User.Name Then Return User.Name & " (" & sFull & ")"
+  Return User.Name
+
+Catch
+  Return User.Name
+
+End
+
+Private Sub LockScreen()
+
+  If System.Find("mate-screensaver-command") Then
+    Exec ["mate-screensaver-command", "-l"] Wait        ' locked before anything that follows (a suspend)
+  Else
+    Exec ["xdg-screensaver", "lock"] Wait
+  Endif
+  Wait 1                                                ' the lock window is up before the screen goes dark
+
+End
+
+'' Through the session manager, so programs can save and ask; False when there is none (a session without MATE's)
+Private Sub Session(sMethod As String, Optional sArg As String) As Boolean
+
+  Dim aCmd As String[] = ["gdbus", "call", "--session", "--dest", "org.gnome.SessionManager", "--object-path", "/org/gnome/SessionManager", "--method", "org.gnome.SessionManager." & sMethod]
+  Dim hProcess As Process
+
+  If sArg Then aCmd.Add(sArg)
+  hProcess = Exec aCmd Wait
+  Return hProcess.Value = 0
+
+End
+
+'' A question of our own, dark and readable: the default button has its text colour set (gb.gtk3 draws a button's
+'' default text in the theme's selected colour while the pointer is over it, dark on a dark button)
+Private Sub Confirm(sText As String, sYes As String) As Boolean
+
+  Dim hBox As Window
+  Dim hText As Label
+  Dim hButtons As Panel
+  Dim hYes, hNo As Button
+  Dim hSpring As Panel
+
+  hBox = New Window
+  hBox.Title = sYes & " - " & User.Name & " on " & System.Host
+  hBox.Arrangement = Arrange.Vertical
+  hBox.Spacing = True
+  hBox.Margin = True
+  hBox.Resizable = False
+  hBox.SkipTaskbar = True
+  hBox.Stacking = Window.Above
+
+  hText = New Label(hBox)
+  hText.Text = sText
+  hText.AutoResize = True
+  hText.Font = Font["+1"]
+
+  hButtons = New Panel(hBox)
+  hButtons.Arrangement = Arrange.Horizontal
+  hButtons.Spacing = True
+  hButtons.Height = 34
+  hSpring = New Panel(hButtons)                         ' the buttons at the right
+  hSpring.Expand = True
+
+  hYes = New Button(hButtons) As "ConfirmYes"
+  hYes.Text = sYes
+  hYes.Width = Max(110, hYes.Font.TextWidth(sYes) + 32)
+  hYes.Background = &H4A6152                            ' mild green-grey
+  hYes.Foreground = &HF0F0F0
+  hYes.Default = True
+
+  hNo = New Button(hButtons) As "ConfirmNo"
+  hNo.Text = "Cancel"
+  hNo.Width = Max(110, hNo.Font.TextWidth("Cancel") + 32)
+  hNo.Foreground = Color.ButtonForeground
+  hNo.Cancel = True
+
+  hBox.Resize(Max(360, hText.Width + 40), hText.Height + 34 + 40)
+  hBox.Center()
+  hYes.SetFocus()
+  Return hBox.ShowModal() = 1
+
+End
+
+Public Sub ConfirmYes_Click()
+
+  Last.Window.Close(1)
+
+End
+
+Public Sub ConfirmNo_Click()
+
+  Last.Window.Close(0)
+
+End
+
+' ---------------------------------------------------------------- icons of the theme
+
+'' An icon of the theme by name, or a file, IconSize square
+Private Sub Icon(sIcon As String) As Picture
+
+  Dim sPath, sDir, sExt As String
+  Dim hImage As Image
+
+  If Not sIcon Then Return Null
+  If $cIcons.Exist(sIcon) Then Return $cIcons[sIcon]
+  If sIcon Begins "/" Then
+    sPath = sIcon
+  Else
+    If sIcon Ends ".png" Or If sIcon Ends ".svg" Or If sIcon Ends ".xpm" Then sIcon = Left(sIcon, -4)
+    If Not $aIconDirs Then $aIconDirs = ThemeDirs(["24x24/apps", "22x22/apps", "apps/24", "apps/22", "scalable/apps", "apps/scalable", "32x32/apps", "apps/32", "48x48/apps", "apps/48", "64x64/apps", "128x128/apps", "256x256/apps", "16x16/apps", "apps/16", "24x24/categories", "22x22/categories", "categories/24", "categories/22", "scalable/categories", "32x32/categories", "48x48/categories", "24x24/actions", "22x22/actions", "actions/24", "actions/22", "scalable/actions", "24x24/places", "22x22/places", "places/24", "scalable/places", "24x24/status", "status/24", "scalable/status"])
+    For Each sDir In $aIconDirs
+      For Each sExt In ["svg", "png", "xpm"]
+        If Exist(sDir &/ sIcon & "." & sExt) Then
+          sPath = sDir &/ sIcon & "." & sExt
+          Break
+        Endif
+      Next
+      If sPath Then Break
+    Next
+  Endif
+  If sPath Then
+    Try hImage = Image.Load(sPath)
+    If hImage And If hImage.Width <> IconSize Or hImage.Height <> IconSize Then hImage = hImage.Stretch(IconSize, IconSize)
+  Endif
+  If hImage Then
+    $cIcons[sIcon] = hImage.Picture
+  Else
+    $cIcons[sIcon] = Null
+  Endif
+  Return $cIcons[sIcon]
+
+End
+
+'' The icon themes in the order they are searched: the theme of MATE, the themes it inherits, then hicolor
+Private Sub Themes() As String[]
+
+  Dim aBases As String[] = IconBases()
+  Dim sTheme, sBase, sLine, sValue As String
+  Dim i As Integer
+
+  If $aThemes Then Return $aThemes
+  $aThemes = New String[]
+  Try Exec ["gsettings", "get", "org.mate.interface", "icon-theme"] To sValue
+  sTheme = Trim(Replace(sValue, "'", ""))
+  If sTheme Then $aThemes.Add(sTheme)
+  While i < $aThemes.Count
+    For Each sBase In aBases
+      If Exist(sBase &/ $aThemes[i] &/ "index.theme") Then
+        For Each sLine In Split(File.Load(sBase &/ $aThemes[i] &/ "index.theme"), "\n")
+          If sLine Begins "Inherits=" Then
+            For Each sTheme In Split(Mid(sLine, 10), ",", "", True)
+              If Not $aThemes.Exist(Trim(sTheme)) Then $aThemes.Add(Trim(sTheme))
+            Next
+          Endif
+        Next
+        Break
+      Endif
+    Next
+    Inc i
+  Wend
+  If Not $aThemes.Exist("hicolor") Then $aThemes.Add("hicolor")
+  Return $aThemes
+
+End
+
+Private Sub IconBases() As String[]
+
+  Dim aBases As New String[]
+  Dim sDir As String
+
+  aBases.Add(User.Home &/ ".local/share/icons")
+  aBases.Add(User.Home &/ ".icons")
+  For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
+    aBases.Add(sDir &/ "icons")
+  Next
+  Return aBases
+
+End
+
+Private Sub ThemeDirs(aSubs As String[]) As String[]
+
+  Dim aDirs As New String[]
+  Dim aBases As String[] = IconBases()
+  Dim sTheme, sSub, sBase As String
+
+  For Each sTheme In Themes()
+    For Each sSub In aSubs
+      For Each sBase In aBases
+        If IsDir(sBase &/ sTheme &/ sSub) Then aDirs.Add(sBase &/ sTheme &/ sSub)
+      Next
+    Next
+  Next
+  For Each sBase In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/share"), ":", "", True)
+    If IsDir(sBase &/ "pixmaps") Then aDirs.Add(sBase &/ "pixmaps")
+  Next
+  Return aDirs
+
+End
+
+' ---------------------------------------------------------------- colour mode, start and stop
+
+Private Sub Attach() As Boolean
+
+  If $bAttached Then Return True
+  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Return False   ' attaching to a missing segment crashes the JIT
+  Try Shm.Begin($sSegment, 0, 0, "", True)
+  If Error Then Return False
+  $bAttached = True
+  Return True
+
+End
+
+Private Sub Mode() As String
+
+  Dim sMode As String
+
+  Attach()
+  If $bAttached And If Shm.Exist("deskmode") Then Try sMode = Shm["deskmode"]
+  If Not Split(Modes).Exist(sMode) Then sMode = "dark"
+  Return sMode
+
+End
+
+'' The colours come from GTK_THEME, which GTK reads only at start: a new mode starts the program again
+Private Sub Themed(sMode As String)
+
+  If Env["DESKMENU_MODE"] = sMode Then Return
+  Env["DESKMENU_MODE"] = sMode
+  Select Case sMode
+    Case "dark"
+      Env["GTK_THEME"] = "Adwaita:dark"
+    Case "light"
+      Env["GTK_THEME"] = "Adwaita"
+    Case Else
+      Env["GTK_THEME"] = Env["DESKMENU_SYSTEM_THEME"]
+  End Select
+  Restart()
+
+End
+
+'' exec in the same pid, with the new environment
+Private Sub Restart()
+
+  Dim aArgs, aDirs As String[]
+  Dim sDir As String
+  Dim pArgv As Pointer
+  Dim i As Integer
+
+  If $hConf Then $hConf.Save()
+  If $bAttached Then Shm.End(False)
+  ' exec keeps the pid: remove the Gambas temporary folders Quit would have removed, else gb.jit fails
+  aDirs = [Application.TempDir]
+  If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))
+  For Each sDir In aDirs
+    If sDir Ends "/" & CStr(Application.Id) Then Try Exec ["rm", "-rf", sDir] Wait
+  Next
+  aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
+  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
+  For i = 0 To aArgs.Max
+    Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
+  Next
+  Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
+  execv("/proc/self/exe", pArgv)
+  Fail("cannot start again")
+
+End
+
+Private Sub SignalRunning(sSignal As String) As Boolean
+
+  Dim sPid As String
+
+  If Not Exist($sPidFile) Then Return False
+  sPid = Trim(File.Load($sPidFile))
+  If sPid = CStr(Application.Id) Then Return False      ' ourselves, started again with other colours
+  If Not Exist("/proc" &/ sPid) Then Return False
+  If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "deskmenu") = 0 Then Return False
+  If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
+  Return True
+
+End
+
+Public Sub Application_Signal(iSignal As Integer)
+
+  If iSignal = Signal.SIGUSR1 Then
+    Open()
+    Return
+  Endif
+  Finish()
+  Quit 0
+
+End
+
+Private Sub Finish()
+
+  If $hTrack Then $hTrack.Stop()
+  If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
+  If $bAttached Then
+    $bAttached = False
+    Try Shm.End(False)
+  Endif
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "deskmenu: "; sText
+  Quit 1
+
+End

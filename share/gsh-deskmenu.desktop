@@ -1,0 +1,12 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+[Desktop Entry]
+Type=Application
+Name=gsh desktop menu
+Comment=The applications menu of the gsh desktop, waiting in the background for the panel's logo
+Exec=@BINDIR@/deskmenu --hidden
+Icon=gsh-desktop
+Terminal=false
+X-MATE-Autostart-enabled=true
+X-MATE-Autostart-Delay=5
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=5
