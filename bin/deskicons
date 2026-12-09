@@ -1432,7 +1432,7 @@ Private Sub DesktopMenu()
     hItem.Checked = CInt(aSizes[i]) = $iIconSize
   Next
   hSize = New Menu($hMenu)
-  hSize.Text = "Dropped Files"
+  hSize.Text = "Drop Files Action"
   For Each sAction In ["move", "copy"]
     hItem = New Menu(hSize) As "Act"
     hItem.Text = IIf(sAction = "move", "Move Them Here", "Copy Them Here")

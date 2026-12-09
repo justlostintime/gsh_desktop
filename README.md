@@ -72,7 +72,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   ends up there (a panel moved, a screen gone) moves to the nearest free place. A click selects (Ctrl adds), a
   drag on empty space selects a rectangle, a double click or Enter opens, a drag moves the icons (onto Trash: to
   the trash; onto a folder: into it); Delete, F2 (rename) and Ctrl+A work. Files dropped from other programs (caja...)
-  are moved or copied there, as the right click menu's Dropped Files says (`Drop/Action`, move by default),
+  are moved or copied there, as the right click menu's Drop Files Action says (`Drop/Action`, move by default),
   linked with Ctrl+Shift; onto Trash or a folder the same way. Right click on an icon: open, edit launcher (MATE's launcher editor, in the colour mode), rename,
   move to trash, empty trash; on empty space: new folder, new document, new launcher, the Desktop folder, a terminal there,
   arrange by name, icon size (small, normal, large, extra large; Ctrl+wheel on the desktop too), the background
