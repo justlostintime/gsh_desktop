@@ -62,6 +62,7 @@ Private $sLayout As String                              ' screens and struts as 
 Private $aItems As New DeskItem[]
 Private $cPlaces As New Collection                      ' name -> "x,y", saved
 Private $hHover As DeskItem
+Private $aNewPlace As Integer[]                         ' where the next new icon goes (New Launcher: its name is not known yet)
 
 Private $hPress As DeskItem                             ' the icon the button went down on
 Private $iPressX As Integer
@@ -666,7 +667,12 @@ Private Sub Place(bAll As Boolean)
   For Each hItem In $aItems
     If hItem.Placed Then Continue
     aWant = Null
-    If $cPlaces.Exist(hItem.Name) Then aWant = ParsePlace($cPlaces[hItem.Name])
+    If $cPlaces.Exist(hItem.Name) Then
+      aWant = ParsePlace($cPlaces[hItem.Name])
+    Else If $aNewPlace And If $cPlaces.Count > 0 Then
+      aWant = $aNewPlace
+      $aNewPlace = Null
+    Endif
     If aWant Then
       aCell = Nearest(aWant[0], aWant[1], cUsed)       ' under a dock now, or taken: the nearest free cell
     Else
@@ -1243,6 +1249,18 @@ Private Sub MoveSelectedInto(sDir As String)
 
 End
 
+'' Starts one of the desktop's own tools (the launcher editor) in deskicons' colours: dark in the dark mode, whatever
+'' the GTK theme is
+Private Sub StartThemed(aProgram As String[])
+
+  Dim aCmd As String[] = ["env", "-C", User.Home, "-u", "DESKICONS_MODE", "-u", "DESKICONS_SYSTEM_THEME"]
+
+  aCmd.Insert(aProgram)
+  Try Exec aCmd
+  If Error Then Error "deskicons: cannot start "; aProgram.Join(" "); ": "; Error.Text
+
+End
+
 '' Starts a program in a folder, with the session's colours, not deskicons' own
 Private Sub Start(aProgram As String[], sDir As String)
 
@@ -1269,6 +1287,11 @@ Private Sub IconMenu()
   hItem = New Menu($hMenu) As "Act"
   hItem.Text = IIf(aSel.Count > 1, "Open " & CStr(aSel.Count) & " Items", "Open")
   hItem.Tag = "open"
+  If aSel.Count = 1 And If aSel[0].IsLauncher Then
+    hItem = New Menu($hMenu) As "Act"
+    hItem.Text = "Edit Launcher…"
+    hItem.Tag = "editlauncher"
+  Endif
   If aSel.Count = 1 And If Not aSel[0].IsSpecial Then
     hItem = New Menu($hMenu) As "Act"
     hItem.Text = "Rename…"
@@ -1302,6 +1325,9 @@ Private Sub DesktopMenu()
   hItem = New Menu($hMenu) As "Act"
   hItem.Text = "New Empty Document"
   hItem.Tag = "newfile"
+  hItem = New Menu($hMenu) As "Act"
+  hItem.Text = "New Launcher…"
+  hItem.Tag = "newlauncher"
   hItem = New Menu($hMenu)
   hItem = New Menu($hMenu) As "Act"
   hItem.Text = "Open the Desktop Folder"
@@ -1341,6 +1367,11 @@ Public Sub Act_Click()
       OpenItems(aSel)
     Case "rename"
       If aSel.Count = 1 Then RenameItem(aSel[0])
+    Case "editlauncher"
+      If aSel.Count = 1 Then StartThemed(["mate-desktop-item-edit", aSel[0].Path])
+    Case "newlauncher"
+      $aNewPlace = Snap($iMenuX - $iCellW \ 2, $iMenuY - $iCellH \ 2)   ' the launcher made there goes there
+      StartThemed(["mate-desktop-item-edit", "--create-new", $sDesk])
     Case "trash"
       TrashSelected()
     Case "emptytrash"

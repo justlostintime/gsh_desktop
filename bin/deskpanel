@@ -312,6 +312,7 @@ Private Sub MakeWindow()
   $iScreen = iScreen
   If $aOutputs[iScreen] And If $aOutputs[iScreen] <> $sPrimary Then SetPrimary($aOutputs[iScreen])
   $hScreen = Screens[iScreen]
+  PointerHome()
   If Not SideFree($sSide) Then $sSide = "top"          ' another screen there now: the top, which is free here
   If Not SideFree($sSide) Then $sSide = "bottom"
   $bVertical = $sSide = "left" Or $sSide = "right"
@@ -2308,6 +2309,20 @@ Private Sub ThemeDirs(aSubs As String[], Optional bNoPixmaps As Boolean) As Stri
     If IsDir(sBase &/ "pixmaps") Then aDirs.Add(sBase &/ "pixmaps")
   Next
   Return aDirs
+
+End
+
+'' Once a login: the pointer to the middle of the panel's screen, the primary one. A marker in $XDG_RUNTIME_DIR
+'' (emptied at logout) keeps restarts of the panel from moving it
+Private Sub PointerHome()
+
+  Dim sMark As String
+
+  If Not Env["XDG_RUNTIME_DIR"] Then Return
+  sMark = Env["XDG_RUNTIME_DIR"] &/ "deskpanel-pointer-" & $sSegment
+  If Exist(sMark) Then Return
+  Try File.Save(sMark, "")
+  Try Mouse.Move($hScreen.X + $hScreen.Width \ 2, $hScreen.Y + $hScreen.Height \ 2)
 
 End
 

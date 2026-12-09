@@ -46,7 +46,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   logo leaves some out), the launcher button, a show desktop button, a window list button (opens desklist), the pinned programs,
   a button for each window on the current workspace (click: to the front, or minimize when in front; right click:
   minimize/restore, maximize, move to another workspace, close), the workspaces, the system tray (the XApp status icons from D-Bus, and the
-  old X11 tray, taken over from any other tray) and a clock. A dock window: on every workspace, above the
+  old X11 tray, taken over from any other tray) and a clock. At login it puts the pointer in the middle of its screen, the primary one. A dock window: on every workspace, above the
   others, and maximized windows stay clear of it. `deskpanel -q` stops it. A right click on an empty part: its
   screen, position (top, bottom, left, right: only sides at the desktop's edge), size, background (colour mode,
   system theme or a colour) and the desktop's colour mode (dark, light, system). Settings in `config/deskpanel.conf`: `Panel/Screen` (a connector such as `HDMI-A-1`, made the system's primary screen; default the primary one), `Panel/Position`
@@ -70,8 +70,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   manager. Icons sit on a grid and never under a panel: the space docks reserve is kept free, and an icon that
   ends up there (a panel moved, a screen gone) moves to the nearest free place. A click selects (Ctrl adds), a
   drag on empty space selects a rectangle, a double click or Enter opens, a drag moves the icons (onto Trash: to
-  the trash; onto a folder: into it); Delete, F2 (rename) and Ctrl+A work. Right click on an icon: open, rename,
-  move to trash, empty trash; on empty space: new folder, new document, the Desktop folder, a terminal there,
+  the trash; onto a folder: into it); Delete, F2 (rename) and Ctrl+A work. Right click on an icon: open, edit launcher (MATE's launcher editor, in the colour mode), rename,
+  move to trash, empty trash; on empty space: new folder, new document, new launcher, the Desktop folder, a terminal there,
   arrange by name, icon size (small, normal, large, extra large; Ctrl+wheel on the desktop too), the background
   settings. Places and size in `config/deskicons.conf`; the first time it takes caja's.
   `deskicons -q` stops it.
