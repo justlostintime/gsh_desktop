@@ -1215,7 +1215,7 @@ Public Sub Area_DragMove()
 End
 
 '' Files dropped: onto Trash to the trash, onto a folder (or Home) into it, else into the Desktop folder where they
-'' were dropped. Moved, copied (Ctrl) or linked (Ctrl+Shift), as the program they come from says
+'' were dropped. Moved or copied as Drop/Action says (move, the default, or copy); linked with Ctrl+Shift
 Public Sub Area_Drop()
 
   Dim sData, sLine, sPath, sDir As String
@@ -1257,14 +1257,13 @@ Public Sub Area_Drop()
   Endif
   For Each sPath In aPaths
     If File.Dir(sPath) = sDir Then Continue             ' already there
-    Select Case Drag.Action
-      Case Drag.Link
-        aCmd = ["ln", "-s", sPath, sDir &/ File.Name(sPath)]
-      Case Drag.Copy
-        aCmd = ["gio", "copy", "-r", sPath, sDir & "/"]
-      Case Else
-        aCmd = ["gio", "move", sPath, sDir & "/"]
-    End Select
+    If Drag.Action = Drag.Link Then
+      aCmd = ["ln", "-s", sPath, sDir &/ File.Name(sPath)]
+    Else If DropAction() = "copy" Then
+      aCmd = ["gio", "copy", "-r", sPath, sDir & "/"]
+    Else
+      aCmd = ["gio", "move", sPath, sDir & "/"]
+    Endif
     sOut = ""
     Exec aCmd To sOut
     If Process.LastValue <> 0 Then Try Exec ["notify-send", "-i", "dialog-error", "Not put on the desktop", File.Name(sPath) & ": " & Trim(sOut)]
@@ -1272,6 +1271,16 @@ Public Sub Area_Drop()
   Reload()
 Catch
   Error "deskicons: drop: "; Error.Text
+
+End
+
+'' What a plain drop does: move (the default) or copy
+Private Sub DropAction() As String
+
+  Dim sAction As String = LCase($hConf["Drop/Action", "move"])
+
+  If sAction <> "copy" Then sAction = "move"
+  Return sAction
 
 End
 
@@ -1388,6 +1397,7 @@ Private Sub DesktopMenu()
   Dim hItem, hSize As Menu
   Dim aSizes As String[]
   Dim i As Integer
+  Dim sAction As String
 
   $hMenu = New Menu($hWin, True)
   hItem = New Menu($hMenu) As "Act"
@@ -1420,6 +1430,15 @@ Private Sub DesktopMenu()
     hItem.Tag = "size" & aSizes[i]
     hItem.Toggle = True
     hItem.Checked = CInt(aSizes[i]) = $iIconSize
+  Next
+  hSize = New Menu($hMenu)
+  hSize.Text = "Dropped Files"
+  For Each sAction In ["move", "copy"]
+    hItem = New Menu(hSize) As "Act"
+    hItem.Text = IIf(sAction = "move", "Move Them Here", "Copy Them Here")
+    hItem.Tag = "drop" & sAction
+    hItem.Toggle = True
+    hItem.Checked = DropAction() = sAction
   Next
   hItem = New Menu($hMenu) As "Act"
   hItem.Text = "Change the Background…"
@@ -1462,6 +1481,10 @@ Public Sub Act_Click()
       Start(["mate-appearance-properties", "--show-page=background"], User.Home)
     Case Else
       If sTag Begins "size" Then Resize(CInt(Mid(sTag, 5)))
+      If sTag Begins "drop" Then
+        $hConf["Drop/Action"] = Mid(sTag, 5)
+        $hConf.Save()
+      Endif
   End Select
 Catch
   Error "deskicons: menu: "; Error.Text

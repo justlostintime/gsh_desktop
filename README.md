@@ -71,10 +71,11 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   ends up there (a panel moved, a screen gone) moves to the nearest free place. A click selects (Ctrl adds), a
   drag on empty space selects a rectangle, a double click or Enter opens, a drag moves the icons (onto Trash: to
   the trash; onto a folder: into it); Delete, F2 (rename) and Ctrl+A work. Files dropped from other programs (caja...)
-  are moved there (Ctrl: copied, Ctrl+Shift: linked), onto Trash or a folder the same way. Right click on an icon: open, edit launcher (MATE's launcher editor, in the colour mode), rename,
+  are moved or copied there, as the right click menu's Dropped Files says (`Drop/Action`, move by default),
+  linked with Ctrl+Shift; onto Trash or a folder the same way. Right click on an icon: open, edit launcher (MATE's launcher editor, in the colour mode), rename,
   move to trash, empty trash; on empty space: new folder, new document, new launcher, the Desktop folder, a terminal there,
   arrange by name, icon size (small, normal, large, extra large; Ctrl+wheel on the desktop too), the background
-  settings. Places and size in `config/deskicons.conf`; the first time it takes caja's.
+  settings. Places, size and the drop action in `config/deskicons.conf`; the first time it takes caja's.
   `deskicons -q` stops it.
 - `share/gsh-deskicons.desktop` - starts the desktop at login, after 3 s.
 - `share/gsh-deskpanel.desktop` - starts the panel at login, after 4 s.
