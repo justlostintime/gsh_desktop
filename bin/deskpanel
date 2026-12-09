@@ -121,6 +121,10 @@ Private $hAttach As Timer
 Private $hTick As Timer
 Private $sDrawn As String                               ' what the buttons show now: redraw only when it changes
 Private $bFilling As Boolean                            ' setting a toggle button's Value raises Click: not a user's click
+Private $bMenuOpen As Boolean                           ' a window button's menu is open: no redraw deletes that button
+Private $hAction As Timer                               ' a window action runs after the menu's click has returned
+Private $sAction As String
+Private $sActionId As String
 
 Private $hTrayScan As Timer
 Private $hTrayProps As DBusObserver
@@ -1639,7 +1643,9 @@ Public Sub WinButton_MouseDown()
 
   If Mouse.Right Then
     $sMenuId = Last.Tag
+    $bMenuOpen = True
     WindowMenu()
+    $bMenuOpen = False
     Stop Event
   Endif
 
@@ -1715,16 +1721,29 @@ Public Sub MenuSpace_Click()
 
 End
 
-'' After the menu closed: while it is open it holds the mouse, as in desklist
+'' A window button's menu item: done from a timer, once the button's own mouse event is over. Done at once, the
+'' window closing made the panel redraw and delete that button while GTK still used it: a crash (2026-12-09)
 Private Sub WindowAction(sAction As String)
+
+  $sAction = sAction
+  $sActionId = $sMenuId
+  If Not $hAction Then
+    $hAction = New Timer As "WindowAction"
+    $hAction.Delay = 100
+  Endif
+  $hAction.Restart()
+
+End
+
+Public Sub WindowAction_Timer()
 
   Dim hDesk As DesktopWindow
 
-  Wait 0.1
-  Try hDesk = New DesktopWindow(Val("&H" & Mid$($sMenuId, 3)))
+  $hAction.Stop()
+  Try hDesk = New DesktopWindow(Val("&H" & Mid$($sActionId, 3)))
   If Not hDesk Then Return
   Try hDesk.Refresh()
-  Select Case sAction
+  Select Case $sAction
     Case "minimize"
       Try hDesk.Minimized = Not hDesk.Minimized
     Case "maximize"
@@ -1782,6 +1801,10 @@ End
 Public Sub Refresh_Timer()
 
   $hRefresh.Stop()
+  If $bMenuOpen Then                                    ' the button whose menu is open is still in use: later
+    $hRefresh.Start()
+    Return
+  Endif
   If Mode() <> Env["DESKPANEL_MODE"] Then Themed(Mode())
   Fill()
 
