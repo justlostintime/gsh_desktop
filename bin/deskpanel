@@ -14,6 +14,12 @@
 ' colour (the text is then light or dark to match). Clicks and the wheel on a tray icon go to its program, which
 ' shows its own menu.
 '
+' The network button (when nmcli is there) shows the connection of the default route: wired, Wi-Fi and its signal,
+' limited, offline. A click opens every device by kind with Connect or Disconnect, Wi-Fi with its switch and networks
+' (a new secured one asks its password), mobile broadband, Bluetooth, VPNs, the devices of other programs (shown only),
+' the Networking switch and Reset Network (off, then on again by itself), Network Settings. A right click: Wi-Fi on or
+' off, networking on or off, reset, settings. It follows every change (nmcli monitor).
+'
 ' The sound button (before the tray, when pactl is there: PipeWire or PulseAudio) shows the volume of the default
 ' output: a click opens the slider, mute and the outputs to choose from; the wheel makes it louder or softer by 5 %,
 ' a middle click mutes, a right click offers Mute and Sound Settings. It follows every change (pactl subscribe).
@@ -131,6 +137,22 @@ Private $iVolWanted As Integer = -1
 Private $fVolTouched As Float                           ' when the slider was last moved: the events of our own change do not move it back
 Private $fVolHidden As Float                            ' when the pop-up closed: the click that closed it does not open it again
 Private $iVolButton As Integer                          ' the mouse button pressed on the sound button
+Private $hNet As ToolButton                             ' the network: its icon shows the connection, a click opens the list
+Private $hNetWin As Window
+Private $hNetWifi As GridView                           ' the Wi-Fi networks in the pop-up
+Private $aNetWifi As String[][]                         ' [ssid, signal, security, in use, saved uuid] each, in its order
+Private $sNetWifiDev As String                          ' the Wi-Fi device
+Private $hNetEvents As Process                          ' nmcli monitor: a line for each change
+Private $hNetRead As Timer
+Private $hNetRestart As Timer
+Private $hNetRescan As Timer                            ' the Wi-Fi list again, a moment after a scan was asked for
+Private $fNetHidden As Float
+Private $iNetButton As Integer
+Private $bNetAsking As Boolean                          ' a question of ours is open: the pop-up does not close for it
+Private $hNetPass As TextBox
+Private $iNetH As Integer                               ' the pop-up's height and width as its rows are made
+Private $iNetW As Integer
+Private $iNetGaps As Integer
 Private $hMenu As Menu
 Private $hMinItem As Menu
 Private $hMaxItem As Menu
@@ -301,6 +323,7 @@ Private Sub Restart()
   If $bAttached Then Shm.End(False)
   XTrayRelease()
   VolumeStop()
+  NetStop()
 
   ' exec keeps the pid: remove the Gambas temporary folders Quit would have removed, else gb.jit fails
   aDirs = [Application.TempDir]
@@ -413,6 +436,12 @@ Private Sub MakeWindow()
 
   hSpring = New Panel($hWin) As "Empty"                 ' and before the sound and the tray
   hSpring.Resize(8, 8)
+
+  If System.Find("nmcli") Then
+    $hNet = New ToolButton($hWin) As "Net"
+    $hNet.Resize($iHeight - 4, $iHeight - 4)
+    NetStart()
+  Endif
 
   If System.Find("pactl") Then
     $hVolume = New ToolButton($hWin) As "Volume"
@@ -1711,6 +1740,7 @@ Private Sub Finish()
   If $hTick Then $hTick.Stop()
   XTrayRelease()
   VolumeStop()
+  NetStop()
   If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
   If $bAttached Then
     $bAttached = False
@@ -1738,7 +1768,7 @@ Private Sub Icon(sIcon As String) As Picture
     sPath = sIcon
   Else
     If sIcon Ends ".png" Or If sIcon Ends ".svg" Or If sIcon Ends ".xpm" Then sIcon = Left(sIcon, -4)
-    If Not $aIconDirs Then $aIconDirs = ThemeDirs(["24x24/apps", "22x22/apps", "apps/24", "apps/22", "scalable/apps", "apps/scalable", "32x32/apps", "apps/32", "48x48/apps", "apps/48", "64x64/apps", "128x128/apps", "256x256/apps", "16x16/apps", "apps/16", "24x24/actions", "22x22/actions", "actions/24", "actions/22", "scalable/actions", "24x24/places", "22x22/places", "places/24", "places/22", "scalable/places", "24x24/status", "22x22/status", "status/24", "status/22", "scalable/status", "32x32/status", "48x48/status"])
+    If Not $aIconDirs Then $aIconDirs = ThemeDirs(["24x24/apps", "22x22/apps", "apps/24", "apps/22", "scalable/apps", "apps/scalable", "32x32/apps", "apps/32", "48x48/apps", "apps/48", "64x64/apps", "128x128/apps", "256x256/apps", "16x16/apps", "apps/16", "24x24/actions", "22x22/actions", "actions/24", "actions/22", "scalable/actions", "24x24/places", "22x22/places", "places/24", "places/22", "scalable/places", "24x24/status", "22x22/status", "status/24", "status/22", "scalable/status", "32x32/status", "48x48/status", "24x24/panel", "22x22/panel", "24x24/devices", "22x22/devices", "devices/24", "devices/22", "scalable/devices"])
     For Each sDir In $aIconDirs
       For Each sExt In ["svg", "png", "xpm"]
         If Exist(sDir &/ sIcon & "." & sExt) Then
@@ -2032,7 +2062,7 @@ Private Sub VolumePopup()
   Dim hButton As Button
   Dim aSinks As String[][]
   Dim aSink As String[]
-  Dim iX, iY, iH, iW, iGaps As Integer
+  Dim iH, iW, iGaps As Integer
 
   If $hVolWin And If $hVolWin.Visible Then
     $hVolWin.Hide()
@@ -2111,24 +2141,7 @@ Private Sub VolumePopup()
   VolumeShow()
   $hVolWin.Resize(Min(iW, 560), iH + (iGaps + 2) * Desktop.Scale)   ' the spacing between the rows, the margin above and below
 
-  ' beside the button: above it on a bottom panel, under it on a top one, beside it at a side; inside the screen
-  Select Case $sSide
-    Case "bottom"
-      iX = $hVolume.ScreenX + $hVolume.Width - $hVolWin.Width
-      iY = $hVolume.ScreenY - $hVolWin.Height - 4
-    Case "top"
-      iX = $hVolume.ScreenX + $hVolume.Width - $hVolWin.Width
-      iY = $hVolume.ScreenY + $hVolume.Height + 4
-    Case "left"
-      iX = $hVolume.ScreenX + $hVolume.Width + 4
-      iY = $hVolume.ScreenY
-    Case Else
-      iX = $hVolume.ScreenX - $hVolWin.Width - 4
-      iY = $hVolume.ScreenY
-  End Select
-  iX = Max($hScreen.X, Min(iX, $hScreen.X + $hScreen.Width - $hVolWin.Width))
-  iY = Max($hScreen.Y, Min(iY, $hScreen.Y + $hScreen.Height - $hVolWin.Height))
-  $hVolWin.Move(iX, iY)
+  PlaceBeside($hVolWin, $hVolume)
   $hVolWin.Show()
   $hVolWin.Activate()
   $hVolSlider.SetFocus()                                ' the arrow keys move it, Escape closes
@@ -2173,6 +2186,991 @@ End
 Public Sub VolSettings_Click()
 
   VolumeSettings()
+
+End
+
+'' A pop-up beside its panel button: above it on a bottom panel, under it on a top one, beside it at a side; inside
+'' the screen
+Private Sub PlaceBeside(hPopup As Window, hButton As Control)
+
+  Dim iX, iY As Integer
+
+  Select Case $sSide
+    Case "bottom"
+      iX = hButton.ScreenX + hButton.Width - hPopup.Width
+      iY = hButton.ScreenY - hPopup.Height - 4
+    Case "top"
+      iX = hButton.ScreenX + hButton.Width - hPopup.Width
+      iY = hButton.ScreenY + hButton.Height + 4
+    Case "left"
+      iX = hButton.ScreenX + hButton.Width + 4
+      iY = hButton.ScreenY
+    Case Else
+      iX = hButton.ScreenX - hPopup.Width - 4
+      iY = hButton.ScreenY
+  End Select
+  iX = Max($hScreen.X, Min(iX, $hScreen.X + $hScreen.Width - hPopup.Width))
+  iY = Max($hScreen.Y, Min(iY, $hScreen.Y + $hScreen.Height - hPopup.Height))
+  hPopup.Move(iX, iY)
+
+End
+
+' ---------------------------------------------------------------- the network
+
+'' Follow NetworkManager: nmcli monitor prints a line for each change, the state is read again a moment later
+Private Sub NetStart()
+
+  $hNetRead = New Timer As "NetRead"
+  $hNetRead.Delay = 500
+  $hNetRestart = New Timer As "NetRestart"
+  $hNetRestart.Delay = 5000
+  $hNetRescan = New Timer As "NetRescan"
+  $hNetRescan.Delay = 4000
+  NetRead()
+  NetSubscribe()
+
+End
+
+Private Sub NetSubscribe()
+
+  Try $hNetEvents = Exec ["setpriv", "--pdeathsig", "TERM", "nmcli", "monitor"] For Read As "NetEvents"   ' ends with us, a crash too
+  If Error Then $hNetRestart.Start()
+
+End
+
+Private Sub NetStop()
+
+  Dim hProcess As Process = $hNetEvents
+
+  $hNetEvents = Null                                    ' its Kill event then starts no new one
+  If hProcess Then Try hProcess.Kill()
+
+End
+
+Public Sub NetEvents_Read()
+
+  Dim sLine As String
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+    $hNetRead.Restart()                                 ' changes come in bursts: one read after them
+  Wend
+
+End
+
+Public Sub NetEvents_Kill()
+
+  If Last <> $hNetEvents Then Return
+  $hNetEvents = Null
+  $hNetRestart.Start()                                  ' NetworkManager restarted: follow it again
+
+End
+
+Public Sub NetRestart_Timer()
+
+  $hNetRestart.Stop()
+  NetRead()
+  NetSubscribe()
+
+End
+
+Public Sub NetRead_Timer()
+
+  $hNetRead.Stop()
+  NetRead()
+  If $hNetWin And If $hNetWin.Visible Then NetFill()
+
+End
+
+'' nmcli -t: fields split at ":", a ":" in a value written "\:", a "\" written "\\"
+Private Sub NmFields(sLine As String) As String[]
+
+  Dim aFields As New String[]
+  Dim sField, sChar As String
+  Dim i As Integer
+
+  While i < Len(sLine)
+    Inc i
+    sChar = Mid(sLine, i, 1)
+    If sChar = "\\" And If i < Len(sLine) Then
+      Inc i
+      sField &= Mid(sLine, i, 1)
+    Else If sChar = ":" Then
+      aFields.Add(sField)
+      sField = ""
+    Else
+      sField &= sChar
+    Endif
+  Wend
+  aFields.Add(sField)
+  Return aFields
+
+End
+
+'' The lines of an nmcli -t command, each split into its fields
+Private Sub Nm(aArgs As String[]) As String[][]
+
+  Dim aLines As New String[][]
+  Dim sOut, sLine As String
+  Dim aCmd As String[] = ["nmcli", "-t"]
+
+  aCmd.Insert(aArgs)
+  Try Exec aCmd To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    aLines.Add(NmFields(sLine))
+  Next
+  Return aLines
+
+End
+
+'' The network devices: [device, type, state, connection uuid, connection name, its members], all but the loopback,
+'' Wi-Fi Direct's helper (wifi-p2p) and containers' virtual cables (veth). A bridge's or bond's members are not rows
+'' of their own: they are listed with it
+Private Sub NetDevices() As String[][]
+
+  Dim aAll As String[][] = Nm(["-f", "DEVICE,TYPE,STATE,CON-UUID,CONNECTION", "device"])
+  Dim aDevices As New String[][]
+  Dim cMembers As New Collection                        ' master device or uuid -> its members
+  Dim cMember As New Collection
+  Dim aDev As String[]
+  Dim sMaster As String
+
+  For Each aDev In aAll
+    If aDev.Count < 5 Or If Not aDev[3] Then Continue
+    sMaster = ""
+    Try Exec ["nmcli", "-g", "connection.master", "connection", "show", aDev[3]] To sMaster
+    sMaster = Trim(sMaster)
+    If Not sMaster Then Continue
+    cMember[aDev[0]] = True
+    If cMembers.Exist(sMaster) Then
+      cMembers[sMaster] &= ", " & aDev[0]
+    Else
+      cMembers[sMaster] = aDev[0]
+    Endif
+  Next
+  For Each aDev In aAll
+    If aDev.Count < 5 Then Continue
+    If aDev[1] = "loopback" Or If aDev[1] = "wifi-p2p" Or If aDev[1] = "veth" Then Continue
+    If cMember.Exist(aDev[0]) Then Continue
+    If cMembers.Exist(aDev[0]) Then
+      aDev.Add(cMembers[aDev[0]])
+    Else If aDev[3] And If cMembers.Exist(aDev[3]) Then
+      aDev.Add(cMembers[aDev[3]])
+    Else
+      aDev.Add("")
+    Endif
+    aDevices.Add(aDev)
+  Next
+  Return aDevices
+
+End
+
+'' The device and address of the default route (the lowest metric): the connection to the world
+Private Sub DefaultRoute() As String[]
+
+  Dim sOut As String
+  Dim aWords As String[]
+  Dim i As Integer
+  Dim sDev, sSrc As String
+
+  Try Exec ["ip", "route", "show", "default"] To sOut
+  aWords = Split(Split(sOut, "\n")[0], " ", "", True)
+  For i = 0 To aWords.Max - 1
+    If aWords[i] = "dev" Then sDev = aWords[i + 1]
+    If aWords[i] = "src" Then sSrc = aWords[i + 1]
+  Next
+  Return [sDev, sSrc]
+
+End
+
+'' The button: the kind of the default route's device (wired, Wi-Fi with its signal), limited, or offline
+Private Sub NetRead()
+
+  Dim aGeneral As String[][]
+  Dim sState, sConnectivity, sType, sIcon, sTip, sDev As String
+  Dim aRoute As String[] = DefaultRoute()
+  Dim aDev, aNet As String[]
+  Dim iSignal As Integer = -1
+  Dim aTips As New String[]
+
+  If Not $hNet Then Return
+  aGeneral = Nm(["-f", "STATE,CONNECTIVITY", "general"])
+  If aGeneral.Count And If aGeneral[0].Count >= 2 Then
+    sState = aGeneral[0][0]
+    sConnectivity = aGeneral[0][1]
+  Endif
+  For Each aDev In Nm(["-f", "DEVICE,TYPE,STATE,CONNECTION", "device"])
+    If aDev.Count < 4 Then Continue
+    If aDev[0] = aRoute[0] Then sType = aDev[1]
+    If aDev[2] = "connected" And If aDev[1] <> "loopback" Then
+      If aDev[1] = "ethernet" Or If aDev[1] = "wifi" Or If aDev[1] = "bridge" Or If aDev[1] = "bond" Or If aDev[1] = "vlan" Or If aDev[1] = "vpn" Or If aDev[1] = "wireguard" Then aTips.Add(aDev[3] & " (" & aDev[0] & ")")
+    Endif
+  Next
+  If sType = "wifi" Then
+    For Each aNet In Nm(["-f", "IN-USE,SIGNAL", "device", "wifi", "list", "ifname", aRoute[0], "--rescan", "no"])
+      If aNet.Count >= 2 And If aNet[0] = "*" Then iSignal = CInt(Val(aNet[1]))
+    Next
+  Endif
+
+  If Not sState Then
+    sIcon = "network-error"
+    sTip = "NetworkManager does not answer"
+  Else If Not aRoute[0] Or If sState Begins "disconnected" Or If sState = "asleep" Then
+    sIcon = "network-offline"
+    sTip = "Not connected"
+  Else
+    If sType = "wifi" Then
+      If iSignal >= 80 Then
+        sIcon = "network-wireless-signal-excellent"
+      Else If iSignal >= 55 Then
+        sIcon = "network-wireless-signal-good"
+      Else If iSignal >= 30 Then
+        sIcon = "network-wireless-signal-ok"
+      Else If iSignal >= 5 Then
+        sIcon = "network-wireless-signal-weak"
+      Else
+        sIcon = "network-wireless-signal-none"
+      Endif
+    Else
+      sIcon = "network-wired"
+    Endif
+    If sConnectivity = "limited" Or If sConnectivity = "portal" Or If sConnectivity = "none" Then sIcon = "network-error"
+    sTip = aTips.Join("\n")
+    If aRoute[1] Then sTip &= "\n" & aRoute[1] & " on " & aRoute[0]
+    Select Case sConnectivity
+      Case "full"
+        sTip &= "\nInternet: yes"
+      Case "limited", "none"
+        sTip &= "\nInternet: no (the local network only)"
+      Case "portal"
+        sTip &= "\nInternet: behind a login page (a captive portal)"
+    End Select
+  Endif
+  $hNet.Picture = Icon(sIcon)
+  If Not $hNet.Picture Then $hNet.Picture = Icon("network-wired")
+  If Not $hNet.Picture Then
+    $hNet.Text = "Net"
+    $hNet.Foreground = TextColor()
+  Endif
+  $hNet.Tooltip = sTip
+
+End
+
+Public Sub Net_MouseDown()
+
+  $iNetButton = Mouse.Button
+
+End
+
+Public Sub Net_Click()
+
+  If $iNetButton <> 1 Then Return
+  If Timer - $fNetHidden < 0.3 Then Return             ' this click closed it
+  NetPopup()
+
+End
+
+'' A right click: Wi-Fi on or off (when there is Wi-Fi), the network settings
+Public Sub Net_Menu()
+
+  Dim hMenu, hItem As Menu
+  Dim aRadio As String[][]
+
+  hMenu = New Menu($hWin, True)
+  aRadio = Nm(["-f", "WIFI-HW,WIFI", "radio"])
+  If aRadio.Count And If aRadio[0].Count >= 2 And If aRadio[0][0] = "enabled" Then
+    hItem = New Menu(hMenu) As "NetMenu"
+    hItem.Text = If(aRadio[0][1] = "enabled", "Turn Wi-Fi Off", "Turn Wi-Fi On")
+    hItem.Tag = If(aRadio[0][1] = "enabled", "wifi-off", "wifi-on")
+  Endif
+  hItem = New Menu(hMenu) As "NetMenu"
+  hItem.Text = If(NetworkingOn(), "Turn Networking Off…", "Turn Networking On")
+  hItem.Tag = If(NetworkingOn(), "all-off", "all-on")
+  hItem = New Menu(hMenu) As "NetMenu"
+  hItem.Text = "Reset Network…"
+  hItem.Tag = "reset"
+  If System.Find("nm-connection-editor") Then
+    hItem = New Menu(hMenu) As "NetMenu"
+    hItem.Text = "Network Settings…"
+    hItem.Tag = "settings"
+  Endif
+  If hMenu.Children.Count Then hMenu.Popup()
+  Stop Event
+
+End
+
+Public Sub NetMenu_Click()
+
+  Select Case Last.Tag
+    Case "wifi-on"
+      NetJob(["nmcli", "radio", "wifi", "on"], "Turn Wi-Fi on")
+    Case "wifi-off"
+      NetJob(["nmcli", "radio", "wifi", "off"], "Turn Wi-Fi off")
+    Case "settings"
+      NetSettings()
+    Case "all-on"
+      NetAll(True)
+    Case "all-off"
+      NetAll(False)
+    Case "reset"
+      NetReset()
+  End Select
+
+End
+
+Private Sub NetworkingOn() As Boolean
+
+  Dim sOut As String
+
+  Try Exec ["nmcli", "networking"] To sOut
+  Return Trim(sOut) <> "disabled"
+
+End
+
+'' Every connection off, or on again; off asks first: from afar it cannot be turned on again
+Private Sub NetAll(bOn As Boolean)
+
+  If bOn Then
+    NetJob(["nmcli", "networking", "on"], "Turn networking on")
+  Else
+    If Not NetConfirm("Turn networking off?\n\nEvery connection ends until you turn it on again. If you reach this computer\nfrom afar (remote desktop, ssh), you lose it and cannot turn it on from there.\nReset Network turns it off and on again by itself.", "Turn Off") Then Return
+    NetJob(["nmcli", "networking", "off"], "Turn networking off")
+  Endif
+
+End
+
+'' Networking off and on again by itself a few seconds later, every connection afresh: run apart from the panel
+'' (setsid), so it is turned on again even if the panel ends meanwhile
+Private Sub NetReset()
+
+  If Not NetConfirm("Reset the network?\n\nEvery connection goes off and comes back on by itself a few seconds later.\nA remote session pauses meanwhile and should come back.", "Reset") Then Return
+  NetJob(["setsid", "-f", "sh", "-c", "nmcli networking off; sleep 3; nmcli networking on"], "Reset the network")
+
+End
+
+Public Sub NetAllSwitch_Click()
+
+  If $bFilling Then Return
+  NetAll(Last.Value)
+  If $hNetWin And If $hNetWin.Visible Then NetFill()  ' cancelled: the switch shows the state again
+
+End
+
+Public Sub NetReset_Click()
+
+  NetReset()
+
+End
+
+Private Sub NetSettings()
+
+  If $hNetWin Then $hNetWin.Hide()
+  Start(["nm-connection-editor"])
+
+End
+
+'' An nmcli action in the background; when it fails, a notification says why
+Private Sub NetJob(aCmd As String[], sWhat As String, Optional sPassFile As String, Optional sDropUuid As String)
+
+  Dim hProcess As Process
+
+  Try hProcess = Exec aCmd For Read As "NetJob"
+  If Error Then
+    NetNotify(sWhat, Error.Text)
+    Return
+  Endif
+  hProcess.Tag = [sWhat, "", sPassFile, sDropUuid]
+
+End
+
+Public Sub NetJob_Read()
+
+  Dim aTag As String[] = Last.Tag
+
+  aTag[1] &= Read #Last, Lof(Last)
+
+End
+
+Public Sub NetJob_Kill()
+
+  Dim aTag As String[] = Last.Tag
+
+  If aTag[2] Then Try Kill aTag[2]                      ' the password, never left on disk
+  If Last.Value <> 0 Then
+    If aTag[3] Then Try Exec ["nmcli", "connection", "delete", "uuid", aTag[3]]   ' a new network that did not connect: not kept with a wrong password
+    NetNotify(aTag[0], Trim(aTag[1]))
+  Endif
+  $hNetRead.Restart()
+
+End
+
+Private Sub NetNotify(sWhat As String, sWhy As String)
+
+  Try Exec ["notify-send", "-i", "network-error", sWhat & " failed", Replace(sWhy, "Error: ", "")]
+
+End
+
+'' The pop-up: the wired connections, Wi-Fi, the VPNs, each only when there is one; the network settings
+Public Sub NetPopup()
+
+  If $hNetWin And If $hNetWin.Visible Then
+    $hNetWin.Hide()
+    Return
+  Endif
+  If $hNetWin Then $hNetWin.Delete()
+  $hNetWin = New Window As "NetWin"
+  $hNetWin.Border = False
+  $hNetWin.SkipTaskbar = True
+  $hNetWin.Stacking = Window.Above
+  $hNetWin.Arrangement = Arrange.Vertical
+  $hNetWin.Spacing = True
+  $hNetWin.Margin = True
+  NetFill()
+  $hNetWin.Show()
+  $hNetWin.Activate()
+
+End
+
+'' The pop-up's rows, again after each change while it is open
+Private Sub NetFill()
+
+  Dim aDevices As String[][]
+  Dim aDev, aCon, aNet As String[]
+  Dim iRow As Integer
+  Dim hRow, hSpring As Panel
+  Dim hButton As Button
+  Dim hCheck As CheckBox
+  Dim aRadio As String[][]
+  Dim bWifiHw, bWifiOn As Boolean
+  Dim aVpns As New String[][]
+  Dim cSaved As New Collection                          ' ssid -> uuid of a saved Wi-Fi connection
+  Dim cSeen As New Collection
+  Dim sSsid As String
+  Dim aRoute As String[] = DefaultRoute()
+
+  $hNetWin.Children.Clear()
+  $hNetWifi = Null
+  $iNetH = 0
+  $iNetGaps = 0
+  $iNetW = 380
+  aDevices = NetDevices()
+
+  ' wired: ethernet, bridges, bonds, vlans; the Wi-Fi device is the Wi-Fi section's
+  $sNetWifiDev = ""
+  For Each aDev In aDevices
+    If aDev[1] = "wifi" Then $sNetWifiDev = aDev[0]
+  Next
+  NetGroup(aDevices, "Wired", "ethernet,bridge,bond,vlan,team,infiniband,macsec,macvlan", aRoute)
+
+  ' Wi-Fi: the switch, then the networks
+  aRadio = Nm(["-f", "WIFI-HW,WIFI", "radio"])
+  If aRadio.Count And If aRadio[0].Count >= 2 Then
+    bWifiHw = aRadio[0][0] = "enabled"
+    bWifiOn = aRadio[0][1] = "enabled"
+  Endif
+  If $sNetWifiDev And If Not bWifiHw Then
+    NetHeading("Wi-Fi")
+    NetLabel($hNetWin, "Switched off by the computer's own Wi-Fi switch or key").Height = 26
+    $iNetH += 26
+    Inc $iNetGaps
+  Else If $sNetWifiDev Then
+    hRow = New Panel($hNetWin)
+    hRow.Arrangement = Arrange.Horizontal
+    hRow.Height = 26
+    hCheck = New CheckBox(hRow) As "NetWifiSwitch"
+    hCheck.Text = "Wi-Fi"
+    hCheck.Font = Font["Bold"]
+    hCheck.Expand = True
+    $bFilling = True
+    hCheck.Value = bWifiOn
+    $bFilling = False
+    $iNetH += 26
+    Inc $iNetGaps
+    If bWifiOn Then
+      For Each aCon In Nm(["-f", "UUID,TYPE", "connection", "show"])
+        If aCon.Count < 2 Or If aCon[1] <> "802-11-wireless" Then Continue
+        sSsid = ""
+        Try Exec ["nmcli", "-g", "802-11-wireless.ssid", "connection", "show", aCon[0]] To sSsid
+        If Trim(sSsid) Then cSaved[Trim(sSsid)] = aCon[0]
+      Next
+      $aNetWifi = New String[][]
+      For Each aNet In Nm(["-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", $sNetWifiDev, "--rescan", "no"])
+        If aNet.Count < 4 Or If Not aNet[1] Then Continue   ' a hidden network: Network Settings
+        If cSeen.Exist(aNet[1]) Then Continue           ' the strongest of its access points (the list is by signal)
+        cSeen[aNet[1]] = True
+        $aNetWifi.Add([aNet[1], aNet[2], aNet[3], aNet[0], If(cSaved.Exist(aNet[1]), cSaved[aNet[1]], "")])
+      Next
+      $hNetWifi = New GridView($hNetWin) As "NetWifi"
+      $hNetWifi.Columns.Count = 3
+      $hNetWifi.Header = GridView.None
+      $hNetWifi.Grid = False
+      $hNetWifi.Mode = Select.Single
+      $hNetWifi.Columns[0].Width = 30
+      $hNetWifi.Columns[1].Expand = True
+      $hNetWifi.Columns[2].Width = 90
+      $hNetWifi.Rows.Height = 28
+      $hNetWifi.Rows.Count = $aNetWifi.Count
+      For iRow = 0 To $aNetWifi.Max
+        $hNetWifi[iRow, 0].Picture = Icon(WifiIcon(CInt(Val($aNetWifi[iRow][1]))))
+        $hNetWifi[iRow, 1].Text = $aNetWifi[iRow][0] & If($aNetWifi[iRow][3] = "*", "  (connected)", "")
+        $hNetWifi[iRow, 2].Text = $aNetWifi[iRow][1] & " %" & If($aNetWifi[iRow][2] And $aNetWifi[iRow][2] <> "--", "  🔒", "")
+        If $aNetWifi[iRow][3] = "*" Then $hNetWifi[iRow, 1].Font = Font["Bold"]
+      Next
+      If $aNetWifi.Count = 0 Then
+        $hNetWifi.Rows.Count = 1
+        $hNetWifi[0, 1].Text = "Looking for networks…"
+      Endif
+      $hNetWifi.Height = Min(8, Max(1, $aNetWifi.Count)) * 28 + 4
+      $iNetH += $hNetWifi.Height
+      Inc $iNetGaps
+      If Not $hNetRescan.Enabled Then
+        Try Exec ["nmcli", "device", "wifi", "rescan", "ifname", $sNetWifiDev]   ' the list again in a moment
+        $hNetRescan.Start()
+      Endif
+    Endif
+  Endif
+
+  ' mobile broadband with its switch, Bluetooth
+  If NetGroup(aDevices, "Mobile Broadband", "gsm,cdma,modem,wwan", aRoute) Then
+    hCheck = New CheckBox($hNetWin) As "NetWwanSwitch"
+    hCheck.Text = "Mobile broadband on"
+    hCheck.Height = 26
+    aRadio = Nm(["-f", "WWAN", "radio"])
+    $bFilling = True
+    If aRadio.Count Then hCheck.Value = aRadio[0][0] = "enabled"
+    $bFilling = False
+    $iNetH += 26
+    Inc $iNetGaps
+  Endif
+  NetGroup(aDevices, "Bluetooth", "bt", aRoute)
+
+  ' VPNs
+  For Each aCon In Nm(["-f", "NAME,UUID,TYPE,ACTIVE", "connection", "show"])
+    If aCon.Count < 4 Then Continue
+    If aCon[2] = "vpn" Or aCon[2] = "wireguard" Then aVpns.Add(aCon)
+  Next
+  If aVpns.Count Then
+    NetHeading("VPN")
+    For Each aCon In aVpns
+      hRow = New Panel($hNetWin)
+      hRow.Arrangement = Arrange.Horizontal
+      hRow.Spacing = True
+      hRow.Height = 30
+      NetLabel(hRow, aCon[0] & If(aCon[3] = "yes", " - connected", ""))
+      hButton = New Button(hRow) As "NetVpn"
+      hButton.Text = If(aCon[3] = "yes", "Disconnect", "Connect")
+      hButton.Tag = [aCon[1], aCon[3], aCon[0]]
+      hButton.Width = 110
+      hButton.Foreground = Color.ButtonForeground
+      $iNetH += 30
+      Inc $iNetGaps
+    Next
+  Endif
+
+  ' the rest: tunnels, other programs' bridges (docker, libvirt), Tailscale... shown; buttons where NetworkManager runs them
+  NetGroup(aDevices, "Other", "*", aRoute)
+
+  If $iNetGaps = 0 Then
+    NetLabel($hNetWin, "No network devices").Height = 28
+    $iNetH += 28
+    Inc $iNetGaps
+  Endif
+  ' networking as a whole: on or off, and a reset (off, then on again by itself)
+  hRow = New Panel($hNetWin)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 32
+  hCheck = New CheckBox(hRow) As "NetAllSwitch"
+  hCheck.Text = "Networking"
+  hCheck.Font = Font["Bold"]
+  hCheck.Expand = True
+  $bFilling = True
+  hCheck.Value = NetworkingOn()
+  $bFilling = False
+  hButton = New Button(hRow) As "NetReset"
+  hButton.Text = "Reset Network…"
+  hButton.Width = hButton.Font.TextWidth(hButton.Text) + 32
+  hButton.Tooltip = "Networking off, then on again a few seconds later: every connection starts afresh"
+  hButton.Foreground = Color.ButtonForeground
+  $iNetH += 32
+  Inc $iNetGaps
+
+  If System.Find("nm-connection-editor") Then
+    hRow = New Panel($hNetWin)
+    hRow.Arrangement = Arrange.Horizontal
+    hRow.Height = 32
+    hSpring = New Panel(hRow)
+    hSpring.Expand = True
+    hButton = New Button(hRow) As "NetSettings"
+    hButton.Text = "Network Settings…"
+    hButton.Width = hButton.Font.TextWidth(hButton.Text) + 32
+    hButton.Foreground = Color.ButtonForeground        ' set: gb.gtk3 draws a button's own text dark under the pointer
+    $iNetH += 32
+    Inc $iNetGaps
+  Endif
+  $hNetWin.Resize(Min($iNetW, 720), $iNetH + ($iNetGaps + 1) * Desktop.Scale)
+  PlaceBeside($hNetWin, $hNet)
+
+End
+
+Private Sub NetHeading(sText As String)
+
+  Dim hLabel As Label
+
+  hLabel = NetLabel($hNetWin, sText)
+  hLabel.Font = Font["Bold"]
+  hLabel.Height = 22
+  $iNetH += 22
+  Inc $iNetGaps
+
+End
+
+Private Sub NetLabel(hParent As Container, sText As String) As Label
+
+  Dim hLabel As Label
+
+  hLabel = New Label(hParent)
+  hLabel.Text = sText
+  hLabel.Expand = True
+  $iNetW = Max($iNetW, hLabel.Font.TextWidth(sText) + 26 + 110 + 6 * Desktop.Scale)   ' an icon, a button, the gaps
+  Return hLabel
+
+End
+
+'' The devices of some types (a list with commas; "*": every type no other group takes, and the devices other
+'' programs run) under a heading; True when there was one
+Private Sub NetGroup(aDevices As String[][], sHeading As String, sTypes As String, aRoute As String[]) As Boolean
+
+  Dim aDev As String[]
+  Dim bAny, bOthers As Boolean
+  Dim sKnown As String = ",ethernet,bridge,bond,vlan,team,infiniband,macsec,macvlan,wifi,gsm,cdma,modem,wwan,bt,"
+
+  For Each aDev In aDevices
+    bOthers = InStr(aDev[2], "externally") > 0 Or aDev[2] = "unmanaged"   ' run by another program: under Other
+    If sTypes = "*" Then
+      If InStr(sKnown, "," & aDev[1] & ",") And Not bOthers Then Continue
+    Else If bOthers Or If Not InStr("," & sTypes & ",", "," & aDev[1] & ",") Then
+      Continue
+    Endif
+    If Not bAny Then NetHeading(sHeading)
+    bAny = True
+    NetRow(aDev, aRoute)
+  Next
+  Return bAny
+
+End
+
+'' A device: its connection, address and state; a Connect or Disconnect button where NetworkManager runs it (not for
+'' the devices of other programs, docker, libvirt, Tailscale: shown only)
+Private Sub NetRow(aDev As String[], aRoute As String[])
+
+  Dim hRow As Panel
+  Dim hIcon As PictureBox
+  Dim hButton As Button
+  Dim sText, sAddr, sTip, sIcon As String
+  Dim bOthers As Boolean = InStr(aDev[2], "externally") > 0 Or aDev[2] = "unmanaged"
+
+  hRow = New Panel($hNetWin)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 30
+  hIcon = New PictureBox(hRow)
+  hIcon.Width = 26
+  hIcon.Alignment = Align.Center
+  Select Case aDev[1]
+    Case "bt"
+      sIcon = "bluetooth"
+    Case "gsm", "cdma", "modem", "wwan"
+      sIcon = "network-cellular"
+    Case "tun", "wireguard", "vpn"
+      sIcon = "network-vpn"
+    Default
+      sIcon = "network-wired"
+  End Select
+  If Not (aDev[2] Begins "connected") Then sIcon = "network-offline"
+  hIcon.Picture = Icon(sIcon)
+  If Not hIcon.Picture Then hIcon.Picture = Icon("network-wired")
+  If aDev[2] Begins "connected" Then
+    Try Exec ["nmcli", "-g", "IP4.ADDRESS", "device", "show", aDev[0]] To sAddr
+    sAddr = Split(Split(Trim(sAddr), " |")[0], "/")[0]
+  Endif
+  If aDev[2] = "connected" And If aDev[4] Then
+    sText = aDev[4] & " (" & aDev[0] & ")"
+  Else
+    sText = aDev[0]
+  Endif
+  If aDev[5] Then sText &= " via " & aDev[5]
+  If sAddr Then sText &= "  " & sAddr
+  Select Case aDev[2]
+    Case "connected", "connected (externally)"
+    Case "unavailable"
+      sText &= If(aDev[1] = "ethernet", ": no cable", ": unavailable")
+    Case "disconnected"
+      sText &= ": not connected"
+    Case "unmanaged"
+      sText &= ": not in use"
+    Default
+      sText &= ": " & aDev[2]                           ' connecting (getting IP configuration) and so on
+  End Select
+  sTip = aDev[1] & " device " & aDev[0]
+  If aDev[0] = aRoute[0] Then sTip &= ", the default route"
+  If bOthers Then sTip &= "\nrun by another program, not NetworkManager: nothing to connect here"
+  NetLabel(hRow, sText).Tooltip = sTip
+  If Not bOthers And (aDev[2] = "connected" Or aDev[2] = "disconnected") Then
+    hButton = New Button(hRow) As "NetDevice"
+    hButton.Text = If(aDev[2] = "connected", "Disconnect", "Connect")
+    hButton.Tag = [aDev[0], aDev[2], If(aDev[4], aDev[4], aDev[0])]
+    hButton.Width = 110
+    hButton.Foreground = Color.ButtonForeground
+  Endif
+  $iNetH += 30
+  Inc $iNetGaps
+
+End
+
+Private Sub WifiIcon(iSignal As Integer) As String
+
+  If iSignal >= 80 Then Return "network-wireless-signal-excellent"
+  If iSignal >= 55 Then Return "network-wireless-signal-good"
+  If iSignal >= 30 Then Return "network-wireless-signal-ok"
+  If iSignal >= 5 Then Return "network-wireless-signal-weak"
+  Return "network-wireless-signal-none"
+
+End
+
+Public Sub NetRescan_Timer()
+
+  $hNetRescan.Stop()
+  If $hNetWin And If $hNetWin.Visible Then NetFill()
+
+End
+
+Public Sub NetWin_Deactivate()
+
+  If $bNetAsking Then Return                            ' our own question took the focus
+  $hNetWin.Hide()
+  $fNetHidden = Timer
+
+End
+
+Public Sub NetWin_KeyPress()
+
+  If Key.Code = Key.Escape Then $hNetWin.Hide()
+
+End
+
+Public Sub NetSettings_Click()
+
+  NetSettings()
+
+End
+
+Public Sub NetWwanSwitch_Click()
+
+  If $bFilling Then Return
+  NetJob(["nmcli", "radio", "wwan", If(Last.Value, "on", "off")], If(Last.Value, "Turn mobile broadband on", "Turn mobile broadband off"))
+
+End
+
+Public Sub NetWifiSwitch_Click()
+
+  If $bFilling Then Return
+  NetJob(["nmcli", "radio", "wifi", If(Last.Value, "on", "off")], If(Last.Value, "Turn Wi-Fi on", "Turn Wi-Fi off"))
+
+End
+
+'' Connect or disconnect a wired device; a disconnect asks first: it may be the connection you are using
+Public Sub NetDevice_Click()
+
+  Dim aTag As String[] = Last.Tag
+
+  If aTag[1] = "connected" Then
+    If Not NetConfirm("Disconnect " & aTag[2] & " (" & aTag[0] & ")?\n\nIf you reach this computer over this connection (remote\ndesktop, ssh), you lose it, and you cannot connect it again from afar.", "Disconnect") Then Return
+    NetJob(["nmcli", "device", "disconnect", aTag[0]], "Disconnect " & aTag[0])
+  Else
+    NetJob(["nmcli", "device", "connect", aTag[0]], "Connect " & aTag[0])
+  Endif
+
+End
+
+Public Sub NetVpn_Click()
+
+  Dim aTag As String[] = Last.Tag
+
+  If aTag[1] = "yes" Then
+    NetJob(["nmcli", "connection", "down", "uuid", aTag[0]], "Disconnect " & aTag[2])
+  Else
+    NetJob(["nmcli", "connection", "up", "uuid", aTag[0]], "Connect " & aTag[2])
+  Endif
+
+End
+
+'' A Wi-Fi network: connect; a saved one with its saved settings, an open one at once, a new secured one after its
+'' password is asked. The password goes to nmcli in a file only you can read, removed at once: not on its command
+'' line, where every user could see it
+Public Sub NetWifi_Click()
+
+  Dim aNet As String[]
+  Dim sSec, sKey, sPass, sFile, sUuid, sOut As String
+
+  If Not $aNetWifi Or If $hNetWifi.Row < 0 Or If $hNetWifi.Row > $aNetWifi.Max Then Return
+  aNet = $aNetWifi[$hNetWifi.Row]
+  If aNet[3] = "*" Then
+    If Not NetConfirm("Disconnect from " & aNet[0] & "?", "Disconnect") Then Return
+    NetJob(["nmcli", "device", "disconnect", $sNetWifiDev], "Disconnect from " & aNet[0])
+    Return
+  Endif
+  If aNet[4] Then
+    NetJob(["nmcli", "connection", "up", "uuid", aNet[4]], "Connect to " & aNet[0])
+    Return
+  Endif
+  sSec = aNet[2]
+  If Not sSec Or If sSec = "--" Then
+    NetJob(["nmcli", "device", "wifi", "connect", aNet[0], "ifname", $sNetWifiDev], "Connect to " & aNet[0])
+    Return
+  Endif
+  If InStr(sSec, "802.1X") Or If InStr(sSec, "WEP") Then
+    If NetConfirm(aNet[0] & " uses " & sSec & ", which needs more than a password.\n\nSet it up in Network Settings?", "Network Settings") Then NetSettings()
+    Return
+  Endif
+  sKey = If(InStr(sSec, "WPA3") And Not InStr(sSec, "WPA2"), "sae", "wpa-psk")
+  sPass = NetPassword(aNet[0])
+  If Not sPass Then Return
+  Try Exec ["nmcli", "-t", "-f", "UUID", "connection", "add", "type", "wifi", "ifname", $sNetWifiDev, "con-name", aNet[0], "ssid", aNet[0], "wifi-sec.key-mgmt", sKey] To sOut
+  sUuid = Trim(Replace(Split(sOut, "(")[Split(sOut, "(").Max], ") successfully added.", ""))   ' Connection 'x' (uuid) successfully added.
+  If Not sUuid Then
+    NetNotify("Connect to " & aNet[0], sOut)
+    Return
+  Endif
+  sFile = If(Env["XDG_RUNTIME_DIR"], Env["XDG_RUNTIME_DIR"], Temp$()) &/ "deskpanel-wifi-" & CStr(Application.Id)
+  Exec ["sh", "-c", "umask 077; : > \"$1\"", "sh", sFile] Wait
+  File.Save(sFile, "802-11-wireless-security.psk:" & sPass & "\n")
+  NetJob(["nmcli", "connection", "up", "uuid", sUuid, "passwd-file", sFile], "Connect to " & aNet[0], sFile, sUuid)
+
+End
+
+'' A dark question of our own: the default button has its text colour set (gb.gtk3 draws it dark under the pointer)
+Private Sub NetConfirm(sText As String, sYes As String) As Boolean
+
+  Dim hBox As Window
+  Dim hText As Label
+  Dim hButtons, hSpring As Panel
+  Dim hYes, hNo As Button
+  Dim bYes As Boolean
+
+  hBox = New Window
+  hBox.Title = sYes & " - " & User.Name & " on " & System.Host
+  hBox.Arrangement = Arrange.Vertical
+  hBox.Spacing = True
+  hBox.Margin = True
+  hBox.Resizable = False
+  hBox.SkipTaskbar = True
+  hBox.Stacking = Window.Above
+  hText = New Label(hBox)
+  hText.Text = sText
+  hText.AutoResize = True
+  hButtons = New Panel(hBox)
+  hButtons.Arrangement = Arrange.Horizontal
+  hButtons.Spacing = True
+  hButtons.Height = 34
+  hSpring = New Panel(hButtons)
+  hSpring.Expand = True
+  hYes = New Button(hButtons) As "NetYes"
+  hYes.Text = sYes
+  hYes.Width = Max(110, hYes.Font.TextWidth(sYes) + 32)
+  hYes.Background = &H4A6152
+  hYes.Foreground = &HF0F0F0
+  hYes.Default = True
+  hNo = New Button(hButtons) As "NetNo"
+  hNo.Text = "Cancel"
+  hNo.Width = 110
+  hNo.Foreground = Color.ButtonForeground
+  hNo.Cancel = True
+  hBox.Resize(Max(360, hText.Width + 40), hText.Height + 34 + 40)
+  hBox.Center()
+  $bNetAsking = True
+  bYes = hBox.ShowModal() = 1
+  $bNetAsking = False
+  If $hNetWin Then $hNetWin.Hide()
+  Return bYes
+
+End
+
+Public Sub NetYes_Click()
+
+  Last.Window.Close(1)
+
+End
+
+Public Sub NetNo_Click()
+
+  Last.Window.Close(0)
+
+End
+
+'' The password of a new Wi-Fi network, "" when cancelled
+Private Sub NetPassword(sSsid As String) As String
+
+  Dim hBox As Window
+  Dim hText As Label
+  Dim hButtons, hSpring As Panel
+  Dim hYes, hNo As Button
+  Dim hShow As CheckBox
+  Dim sPass As String
+
+  hBox = New Window
+  hBox.Title = "Wi-Fi password - " & sSsid
+  hBox.Arrangement = Arrange.Vertical
+  hBox.Spacing = True
+  hBox.Margin = True
+  hBox.Resizable = False
+  hBox.SkipTaskbar = True
+  hBox.Stacking = Window.Above
+  hText = New Label(hBox)
+  hText.Text = "The password of " & sSsid & ":"
+  hText.Height = 24
+  $hNetPass = New TextBox(hBox) As "NetPass"
+  $hNetPass.Password = True
+  $hNetPass.Height = $hNetPass.Font.Height + 14
+  hShow = New CheckBox(hBox) As "NetShowPass"
+  hShow.Text = "Show the password"
+  hShow.Height = 24
+  hButtons = New Panel(hBox)
+  hButtons.Arrangement = Arrange.Horizontal
+  hButtons.Spacing = True
+  hButtons.Height = 34
+  hSpring = New Panel(hButtons)
+  hSpring.Expand = True
+  hYes = New Button(hButtons) As "NetYes"
+  hYes.Text = "Connect"
+  hYes.Width = 110
+  hYes.Background = &H4A6152
+  hYes.Foreground = &HF0F0F0
+  hYes.Default = True
+  hNo = New Button(hButtons) As "NetNo"
+  hNo.Text = "Cancel"
+  hNo.Width = 110
+  hNo.Foreground = Color.ButtonForeground
+  hNo.Cancel = True
+  hBox.Resize(400, 24 + $hNetPass.Height + 24 + 34 + 4 * Desktop.Scale + 2 * Desktop.Scale)
+  hBox.Center()
+  $hNetPass.SetFocus()
+  $bNetAsking = True
+  If hBox.ShowModal() = 1 Then sPass = $hNetPass.Text
+  $bNetAsking = False
+  $hNetPass = Null
+  If $hNetWin Then $hNetWin.Hide()
+  If sPass And If Len(sPass) < 8 Then                   ' WPA needs 8 to 63 characters
+    NetNotify("Connect to " & sSsid, "A Wi-Fi password has at least 8 characters")
+    Return ""
+  Endif
+  Return sPass
+
+End
+
+Public Sub NetShowPass_Click()
+
+  If $hNetPass Then $hNetPass.Password = Not Last.Value
 
 End
 
