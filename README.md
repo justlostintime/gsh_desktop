@@ -63,6 +63,18 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `bottom-left`).
 - `share/dbus/org.freedesktop.Notifications.service` - installed in `~/.local/share/dbus-1/services`, where D-Bus
   finds it before the system's: D-Bus starts desknotify instead of mate-notification-daemon.
+- `bin/deskicons` - the desktop: one window under all others across every screen, with the background (MATE's
+  background settings: colour, picture and how it is placed) and an icon for each file of your Desktop folder,
+  plus Computer, Home, Network and Trash. It replaces caja's desktop (it turns
+  `org.mate.background show-desktop-icons` off; `install.sh --uninstall` turns it back on); caja stays the file
+  manager. Icons sit on a grid and never under a panel: the space docks reserve is kept free, and an icon that
+  ends up there (a panel moved, a screen gone) moves to the nearest free place. A click selects (Ctrl adds), a
+  drag on empty space selects a rectangle, a double click or Enter opens, a drag moves the icons (onto Trash: to
+  the trash; onto a folder: into it); Delete, F2 (rename) and Ctrl+A work. Right click on an icon: open, rename,
+  move to trash, empty trash; on empty space: new folder, new document, the Desktop folder, a terminal there,
+  arrange by name, the background settings. Places in `config/deskicons.conf`; the first time it takes caja's.
+  `deskicons -q` stops it.
+- `share/gsh-deskicons.desktop` - starts the desktop at login, after 3 s.
 - `share/gsh-deskpanel.desktop` - starts the panel at login, after 4 s.
 - `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
 - `share/gsh-deskd.desktop` - the autostart entry: deskd starts at login, 2 s after the session, once the window
@@ -81,6 +93,7 @@ Everything the desktop keeps is in `~/.gshdesktop`:
     and saves each change a program makes there.
   - `desklaunch.conf` - the launcher's: where it opens, pinned programs, use counts
   - `deskpanel.conf` - the panel's: screen, position, size, background, clock, session items
+  - `deskicons.conf` - the desktop's: where each icon is
   - `desknotify.conf` - the notification pop-ups': time shown, corner
   Support scripts keep their settings here too, as `config/<script>.conf`: read with a default
   (`hConf["Group/Key", default]`), so a missing file or key just gives the default. What other programs may use is
@@ -141,6 +154,8 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
 - desknotify: tested with notify-send and direct D-Bus calls: plain, markup, actions, critical, replace, close by
   the program (reason 3), expiry (reason 1), focus kept by the window in use, started by D-Bus; clicks on the
   pop-ups and their buttons tried by the user.
+- deskicons: runs on the live desktop (4 screens, the panel at the bottom), caja's places taken over; the clicks
+  and menus are not yet tried by the user.
 - Not packaged yet, and not part of the gsh package.
 
 

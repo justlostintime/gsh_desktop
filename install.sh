@@ -3,7 +3,8 @@
 #   bin/*                        -> ~/.local/bin
 #   share/icons/gsh-desktop.svg  -> ~/.local/share/icons/hicolor/scalable/apps, the gsh logo as the icon gsh-desktop
 #   share/*.desktop              -> ~/.config/autostart: deskd starts at login (after 2 s, once the window manager
-#                                   runs), the panel deskpanel after 4 s, the launcher desklaunch hidden after 5 s.
+#                                   runs), the desktop deskicons after 3 s (it turns caja's desktop off), the panel
+#                                   deskpanel after 4 s, the launcher desklaunch hidden after 5 s.
 #                                   The window list desklist is installed but not started: run it when you want it
 #   share/dbus/*.service         -> ~/.local/share/dbus-1/services: D-Bus starts desknotify, the notification
 #                                   pop-ups, when a program sends the first notification (instead of MATE's daemon)
@@ -31,6 +32,8 @@ if [ "$1" = "--uninstall" ]; then
     [ -x "$BIN/desklaunch" ] && "$BIN/desklaunch" -q 2>/dev/null || true
     [ -x "$BIN/deskpanel" ] && "$BIN/deskpanel" -q 2>/dev/null || true
     [ -x "$BIN/desknotify" ] && "$BIN/desknotify" -q 2>/dev/null || true
+    [ -x "$BIN/deskicons" ] && "$BIN/deskicons" -q 2>/dev/null || true
+    gsettings set org.mate.background show-desktop-icons true 2>/dev/null || true   # caja draws the desktop again
     [ -n "$XDG_RUNTIME_DIR" ] && [ -f "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid" ] && kill "$(cat "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid")" 2>/dev/null || true
     for e in $ENTRIES; do rm -f "$AUTO/$e"; done
     for d in $DBUSFILES; do rm -f "$SERVICES/$d"; done
@@ -48,6 +51,6 @@ for d in $DBUSFILES; do sed "s#@BINDIR@#$BIN#" "share/dbus/$d" > "$SERVICES/$d";
 mkdir -p "$ICONS" && install -m 644 share/icons/gsh-desktop.svg "$ICONS/gsh-desktop.svg"
 echo "installed: $(echo $PROGRAMS) in $BIN, $(echo $ENTRIES) in $AUTO, $(echo $DBUSFILES) in $SERVICES"
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "note: $BIN is not in PATH" ;; esac
-echo "deskd, deskpanel and desklaunch start at the next login; to start them now: $BIN/deskd > /dev/null & $BIN/deskpanel & $BIN/desklaunch --hidden &"
+echo "deskd, deskicons, deskpanel and desklaunch start at the next login; to start them now: $BIN/deskd > /dev/null & $BIN/deskicons & $BIN/deskpanel & $BIN/desklaunch --hidden &"
 echo "the window list starts when you run it: $BIN/desklist &"
 echo "desknotify starts with the first notification; if MATE's notification daemon runs now, it takes over at the next login"

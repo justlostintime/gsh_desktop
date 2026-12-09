@@ -1,0 +1,1814 @@
+#!/usr/bin/env -S gsh -u --
+' deskicons: the desktop of the gsh desktop. One window under all the others, across every screen, with the
+' background (MATE's background settings) and an icon for each file in your Desktop folder, plus Computer, Home,
+' Network and Trash. It replaces caja's desktop: at start it turns caja's desktop off
+' (org.mate.background show-desktop-icons false); caja stays as the file manager.
+'
+' Usage:  deskicons [segment]     run it
+'         deskicons -q [segment]  stop it
+'
+' Icons sit on a grid, never under a panel: the space docks reserve (their struts) is left free, and an icon that
+' ends up under one (a panel moved, a screen gone) moves to the nearest free place. Clicks: a click selects an icon
+' (Ctrl adds or removes one), a drag on empty space selects those in the rectangle, a double click or Enter opens
+' them, a drag moves them (onto Trash: to the trash; onto a folder: into it). Delete moves the selected ones to the
+' trash, F2 renames, Ctrl+A selects all. A right click on an icon: open, rename, move to trash; on empty space: new
+' folder, new document, open the Desktop folder, a terminal there, arrange by name, the background settings.
+'
+' Places are kept in ~/.gshdesktop/config/deskicons.conf (Icons/Names, Icons/Places). The first time, the places
+' caja had are taken over where they are on a screen and free.
+'
+' The menus follow the desktop's colour mode (deskmode in the desktop's segment); the labels are light with a
+' shadow, as on any background.
+'
+' Needs X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.settings, gb.inotify, gio and gsettings; deskd for the colour
+' mode (without it: dark).
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+ClassRef Shm
+ClassRef ShmMem
+Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.settings", "gb.inotify", "westwood.shmmem:2.4", "gb.signal"
+
+Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+
+Private Const Modes As String = "dark,light,system"
+Public Const CellW As Integer = 100
+Public Const CellH As Integer = 96
+Public Const IconSize As Integer = 48
+Private Const Margin As Integer = 8
+
+Private $sSegment As String
+Private $sPidFile As String
+Private $hConf As Settings
+Private $bAttached As Boolean
+Private $sDesk As String                                ' the Desktop folder
+
+Private $hWin As Window
+Private $hArea As DrawingArea
+Private $hBack As Image                                 ' the background, the size of the whole desktop
+Private $iBackColor As Integer
+Private $iRootW As Integer
+Private $iRootH As Integer
+Private $aScreens As New Integer[][]                    ' x, y, w, h of each screen, the primary first
+Private $aStruts As New Integer[][]                     ' x, y, w, h the docks keep
+Private $sLayout As String                              ' screens and struts as text: lay out again when it changes
+
+Private $aItems As New DeskItem[]
+Private $cPlaces As New Collection                      ' name -> "x,y", saved
+Private $hHover As DeskItem
+
+Private $hPress As DeskItem                             ' the icon the button went down on
+Private $iPressX As Integer
+Private $iPressY As Integer
+Private $bDragging As Boolean
+Private $iDragX As Integer
+Private $iDragY As Integer
+Private $bBand As Boolean
+Private $aBand As Integer[]
+
+Private $hMenu As Menu
+Private $iMenuX As Integer
+Private $iMenuY As Integer
+
+Private $hDirWatch As Watch
+Private $hReload As Timer
+Private $hScan As Timer
+Private $hBackWatch As Process
+Private $hBackReload As Timer
+
+Private $aThemes As String[]
+Private $aIconDirs As String[]
+Private $cIcons As New Collection
+Private $cGeneric As Collection
+
+Public Sub Main()
+
+  Dim bQuit As Boolean
+  Dim i As Integer
+
+  $sSegment = User.Name & "desk"
+  If Env["DESKICONS_MODE"] = "" Then Env["DESKICONS_SYSTEM_THEME"] = Env["GTK_THEME"]
+  For i = 1 To Args.Count - 1
+    Select Case Args[i]
+      Case "-q"
+        bQuit = True
+      Case "-h", "--help"
+        Print "deskicons [segment]     run the desktop: background and icons"
+        Print "deskicons -q [segment]  stop it"
+        Quit 0
+      Case Else
+        If Args[i] Begins "-" Then Fail("unknown option " & Args[i])
+        $sSegment = Args[i]
+    End Select
+  Next
+  $sPidFile = If(Env["XDG_RUNTIME_DIR"], Env["XDG_RUNTIME_DIR"], File.Dir(Temp$())) &/ "deskicons-" & $sSegment & ".pid"
+  If bQuit Then
+    If Not SignalRunning("TERM") Then Fail("not running")
+    Quit 0
+  Endif
+  If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+  If SignalRunning("") Then Fail("already running")
+
+  If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
+  If $sSegment = User.Name & "desk" Then
+    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskicons.conf", "gsh desktop icons")
+  Else
+    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskicons-" & $sSegment & ".conf", "gsh desktop icons")
+  Endif
+  Attach()
+  Themed(Mode())
+  File.Save($sPidFile, CStr(Application.Id) & "\n")
+
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGHUP].Catch
+
+  CajaDesktopOff()
+  $sDesk = DesktopDir()
+  LoadPlaces()
+  ReadLayout()
+  MakeWindow()
+  LoadBackground()
+  Reload()
+
+  If IsDir($sDesk) Then $hDirWatch = New Watch($sDesk, False, Watch.Create + Watch.Delete + Watch.MoveFrom + Watch.MoveTo + Watch.Write) As "DeskDir"
+  $hReload = New Timer As "Reload"
+  $hReload.Delay = 400
+  $hBackReload = New Timer As "BackReload"
+  $hBackReload.Delay = 300
+  $hBackWatch = Exec ["gsettings", "monitor", "org.mate.background"] For Read As "BackWatch"
+  $hScan = New Timer As "Scan"
+  $hScan.Delay = 3000
+  $hScan.Start()
+
+End
+
+'' caja draws its own desktop window when show-desktop-icons is on: two desktop windows cannot share the screen
+Private Sub CajaDesktopOff()
+
+  Dim sValue As String
+
+  Try Exec ["gsettings", "get", "org.mate.background", "show-desktop-icons"] To sValue
+  If Trim(sValue) <> "true" Then Return
+  If Not Exist(User.Home &/ ".gshdesktop/caja-show-desktop-icons.before-deskicons") Then Try File.Save(User.Home &/ ".gshdesktop/caja-show-desktop-icons.before-deskicons", "true\n")
+  Try Exec ["gsettings", "set", "org.mate.background", "show-desktop-icons", "false"] Wait
+  Error "deskicons: caja's desktop turned off (org.mate.background show-desktop-icons false)"
+
+End
+
+Private Sub DesktopDir() As String
+
+  Dim sDir As String
+
+  Try Exec ["xdg-user-dir", "DESKTOP"] To sDir
+  sDir = Trim(sDir)
+  If Not sDir Or If sDir = User.Home Then sDir = User.Home &/ "Desktop"
+  Return sDir
+
+End
+
+' ---------------------------------------------------------------- the window
+
+Private Sub MakeWindow()
+
+  $hWin = New Window As "Win"
+  $hWin.Title = "Desktop - gsh desktop"
+  $hWin.Border = False
+  $hWin.SkipTaskbar = True
+  $hWin.Arrangement = Arrange.Fill
+  $hWin.Background = $iBackColor
+  $hArea = New DrawingArea($hWin) As "Area"
+  $hArea.Focus = True
+  $hArea.Tracking = True
+  $hArea.Background = $iBackColor
+  X11.SetWindowProperty($hWin.Handle, "_NET_WM_WINDOW_TYPE", "ATOM", [X11.InternAtom("_NET_WM_WINDOW_TYPE_DESKTOP", True)])
+  X11.SetWindowProperty($hWin.Handle, "_NET_WM_DESKTOP", "CARDINAL", [&HFFFFFFFF])
+  $hWin.Move(0, 0, $iRootW, $iRootH)
+  $hWin.Show()
+  $hWin.Move(0, 0, $iRootW, $iRootH)
+  X11.Flush()
+
+End
+
+'' The screens (xrandr, the primary first), the desktop's size, and the space docks keep (_NET_WM_STRUT_PARTIAL)
+Private Sub ReadLayout() As Boolean
+
+  Dim sOut, sLine, sLayout As String
+  Dim aField, aSize As String[]
+  Dim aRect As Integer[]
+  Dim aWins, aStrut As Integer[]
+  Dim iWin As Integer
+
+  $aScreens = New Integer[][]
+  Try Exec ["xrandr", "--listmonitors"] To sOut
+  For Each sLine In Split(sOut, "\n")
+    aField = Split(Trim(sLine), " ", "", True)
+    If aField.Count < 4 Or If Not (aField[0] Ends ":") Then Continue
+    aSize = Split(Replace(Replace(aField[2], "x", "+"), "/", "+"), "+")   ' 1920/480x1080/270+0+0
+    If aSize.Count < 6 Then Continue
+    aRect = [CInt(aSize[4]), CInt(aSize[5]), CInt(aSize[0]), CInt(aSize[2])]
+    If InStr(aField[1], "*") Then
+      $aScreens.Add(aRect, 0)
+    Else
+      $aScreens.Add(aRect)
+    Endif
+  Next
+  If $aScreens.Count = 0 Then $aScreens.Add([0, 0, Screens[0].Width, Screens[0].Height])
+  $iRootW = 0
+  $iRootH = 0
+  For Each aRect In $aScreens
+    $iRootW = Max($iRootW, aRect[0] + aRect[2])
+    $iRootH = Max($iRootH, aRect[1] + aRect[3])
+  Next
+
+  $aStruts = New Integer[][]
+  Try aWins = X11.GetWindowProperty(X11.RootWindow, "_NET_CLIENT_LIST")
+  If aWins Then
+    For Each iWin In aWins
+      aStrut = Null
+      Try aStrut = X11.GetWindowProperty(iWin, "_NET_WM_STRUT_PARTIAL")
+      If Not aStrut Or If aStrut.Count < 12 Then Continue
+      If aStrut[0] > 0 Then $aStruts.Add([0, aStrut[4], aStrut[0], aStrut[5] - aStrut[4] + 1])
+      If aStrut[1] > 0 Then $aStruts.Add([$iRootW - aStrut[1], aStrut[6], aStrut[1], aStrut[7] - aStrut[6] + 1])
+      If aStrut[2] > 0 Then $aStruts.Add([aStrut[8], 0, aStrut[9] - aStrut[8] + 1, aStrut[2]])
+      If aStrut[3] > 0 Then $aStruts.Add([aStrut[10], $iRootH - aStrut[3], aStrut[11] - aStrut[10] + 1, aStrut[3]])
+    Next
+  Endif
+
+  For Each aRect In $aScreens
+    sLayout &= RectText(aRect)
+  Next
+  sLayout &= "|"
+  For Each aRect In $aStruts
+    sLayout &= RectText(aRect)
+  Next
+  If sLayout = $sLayout Then Return False
+  $sLayout = sLayout
+  Return True
+
+End
+
+Private Sub RectText(aRect As Integer[]) As String
+
+  Return CStr(aRect[0]) & "," & CStr(aRect[1]) & "," & CStr(aRect[2]) & "," & CStr(aRect[3]) & ";"
+
+End
+
+' ---------------------------------------------------------------- the background
+
+'' MATE's background settings: a colour, and a picture placed as picture-options says
+Private Sub LoadBackground()
+
+  Dim sFile, sOption As String
+  Dim hPicture, hScaled As Image
+  Dim aRect As Integer[]
+  Dim fScale As Float
+  Dim iW, iH, iX, iY As Integer
+
+  $iBackColor = ParseColor(GSetting("org.mate.background", "primary-color"))
+  sFile = GSetting("org.mate.background", "picture-filename")
+  sOption = GSetting("org.mate.background", "picture-options")
+  $hBack = Null
+  If sFile And If sOption <> "none" And If Exist(sFile) Then Try hPicture = Image.Load(sFile)
+  If hPicture Then
+    $hBack = New Image($iRootW, $iRootH, $iBackColor)
+    Paint.Begin($hBack)
+    If sOption = "spanned" Then
+      Paint.DrawImage(hPicture, 0, 0, $iRootW, $iRootH)
+    Else
+      For Each aRect In $aScreens
+        Paint.Save()
+        Paint.Rectangle(aRect[0], aRect[1], aRect[2], aRect[3])
+        Paint.Clip()
+        Select Case sOption
+          Case "wallpaper"                              ' tiled
+            For iY = aRect[1] To aRect[1] + aRect[3] Step hPicture.Height
+              For iX = aRect[0] To aRect[0] + aRect[2] Step hPicture.Width
+                Paint.DrawImage(hPicture, iX, iY)
+              Next
+            Next
+          Case "centered"
+            Paint.DrawImage(hPicture, aRect[0] + (aRect[2] - hPicture.Width) \ 2, aRect[1] + (aRect[3] - hPicture.Height) \ 2)
+          Case "stretched"
+            Paint.DrawImage(hPicture, aRect[0], aRect[1], aRect[2], aRect[3])
+          Case Else                                     ' zoom (fills, cut), scaled (whole picture)
+            If sOption = "scaled" Then
+              fScale = Min(aRect[2] / hPicture.Width, aRect[3] / hPicture.Height)
+            Else
+              fScale = Max(aRect[2] / hPicture.Width, aRect[3] / hPicture.Height)
+            Endif
+            iW = CInt(hPicture.Width * fScale)
+            iH = CInt(hPicture.Height * fScale)
+            hScaled = hPicture.Stretch(iW, iH)
+            Paint.DrawImage(hScaled, aRect[0] + (aRect[2] - iW) \ 2, aRect[1] + (aRect[3] - iH) \ 2)
+        End Select
+        Paint.Restore()
+      Next
+    Endif
+    Paint.End()
+  Endif
+  If $hWin Then
+    $hWin.Background = $iBackColor
+    $hArea.Background = $iBackColor
+    $hArea.Refresh()
+  Endif
+
+End
+
+Private Sub GSetting(sSchema As String, sKey As String) As String
+
+  Dim sValue As String
+
+  Try Exec ["gsettings", "get", sSchema, sKey] To sValue
+  sValue = Trim(sValue)
+  If sValue Begins "'" And If sValue Ends "'" Then sValue = Mid(sValue, 2, Len(sValue) - 2)
+  Return sValue
+
+End
+
+'' 'rgb(1,2,3)', '#rrggbb' or '#rrrrggggbbbb' to a colour; black when it cannot be read
+Private Sub ParseColor(sValue As String) As Integer
+
+  Dim aPart As String[]
+
+  If sValue Begins "rgb" Then
+    aPart = Split(Mid(sValue, InStr(sValue, "(") + 1, InStr(sValue, ")") - InStr(sValue, "(") - 1), ",")
+    If aPart.Count >= 3 Then Return Color.RGB(CInt(aPart[0]), CInt(aPart[1]), CInt(aPart[2]))
+  Else If sValue Begins "#" And If Len(sValue) = 13 Then
+    Return Color.RGB(Val("&H" & Mid(sValue, 2, 2)), Val("&H" & Mid(sValue, 6, 2)), Val("&H" & Mid(sValue, 10, 2)))
+  Else If sValue Begins "#" And If Len(sValue) = 7 Then
+    Return Val("&H" & Mid(sValue, 2))
+  Endif
+  Return Color.Black
+Catch
+  Return Color.Black
+
+End
+
+Public Sub BackWatch_Read()
+
+  Dim sLine As String
+
+  Try Line Input #Last, sLine
+  If $hBackReload Then $hBackReload.Restart()
+
+End
+
+Public Sub BackReload_Timer()
+
+  $hBackReload.Stop()
+  LoadBackground()
+
+End
+
+' ---------------------------------------------------------------- the icons
+
+'' The items: Computer, Home, Network, Trash, then the Desktop folder's files (not hidden ones), each with a place
+Public Sub Reload_Timer()
+
+  $hReload.Stop()
+  Reload()
+
+End
+
+Private Sub Reload()
+
+  Dim aOld As DeskItem[] = $aItems
+  Dim cSelected As New Collection
+  Dim hItem As DeskItem
+  Dim cTypes As Collection
+  Dim sName As String
+  Dim aNames As String[]
+
+  For Each hItem In aOld
+    If hItem.Selected Then cSelected[hItem.Name] = True
+  Next
+  $aItems = New DeskItem[]
+  AddSpecial("::computer", "Computer", "computer:///", "computer")
+  AddSpecial("::home", "Home", User.Home, "user-home")
+  AddSpecial("::network", "Network", "network:///", "network-workgroup")
+  AddSpecial("::trash", "Trash", "trash:///", TrashIcon())
+  If IsDir($sDesk) Then
+    cTypes = ContentTypes()
+    aNames = Dir($sDesk)
+    aNames.Sort(gb.Natural + gb.IgnoreCase)
+    For Each sName In aNames
+      If sName Begins "." Or If sName Ends "~" Then Continue
+      hItem = New DeskItem
+      hItem.Name = sName
+      hItem.Path = $sDesk &/ sName
+      hItem.IsDir = IsDir(hItem.Path)
+      If sName Ends ".desktop" And If Not hItem.IsDir Then
+        hItem.IsLauncher = True
+        ReadLauncher(hItem)
+      Else
+        hItem.Label = sName
+        hItem.Picture = FileIcon(hItem.Path, hItem.IsDir, If(cTypes.Exist(sName), cTypes[sName], ""))
+      Endif
+      $aItems.Add(hItem)
+    Next
+  Endif
+  For Each hItem In $aItems
+    hItem.Selected = cSelected.Exist(hItem.Name)
+    hItem.Lines = LabelLines(hItem.Label)
+  Next
+  Place(False)
+  $hHover = Null
+  $hArea.Refresh()
+
+End
+
+Private Sub AddSpecial(sName As String, sLabel As String, sUri As String, sIcon As String)
+
+  Dim hItem As New DeskItem
+
+  hItem.Name = sName
+  hItem.Label = sLabel
+  hItem.Path = sUri
+  hItem.IsSpecial = True
+  hItem.IsDir = True
+  hItem.Picture = Icon(sIcon)
+  If Not hItem.Picture Then hItem.Picture = Icon("folder")
+  $aItems.Add(hItem)
+
+End
+
+Private Sub TrashIcon() As String
+
+  Dim sFiles As String = User.Home &/ ".local/share/Trash/files"
+
+  If IsDir(sFiles) And If Dir(sFiles).Count > 0 Then Return "user-trash-full"
+  Return "user-trash"
+
+End
+
+'' The content type of every file of the Desktop folder, in one gio call
+Private Sub ContentTypes() As Collection
+
+  Dim cTypes As New Collection
+  Dim sOut, sLine As String
+  Dim aField As String[]
+  Dim iPos As Integer
+
+  Try Exec ["gio", "list", "-a", "standard::content-type", $sDesk] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    aField = Split(sLine, "\t")
+    If aField.Count < 4 Then Continue
+    iPos = InStr(aField[aField.Max], "standard::content-type=")
+    If iPos Then cTypes[aField[0]] = Mid(aField[aField.Max], iPos + 23)
+  Next
+  Return cTypes
+
+End
+
+'' A launcher's Name= and Icon= (the [Desktop Entry] group only)
+Private Sub ReadLauncher(hItem As DeskItem)
+
+  Dim sText, sLine, sName, sIcon As String
+  Dim bEntry As Boolean
+
+  Try sText = File.Load(hItem.Path)                    ' unreadable: the file's name and a plain icon
+  For Each sLine In Split(sText, "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      bEntry = sLine = "[Desktop Entry]"
+      Continue
+    Endif
+    If Not bEntry Then Continue
+    If sLine Begins "Name=" And If Not sName Then sName = Trim(Mid(sLine, 6))
+    If sLine Begins "Icon=" And If Not sIcon Then sIcon = Trim(Mid(sLine, 6))
+  Next
+  hItem.Label = If(sName, sName, Left(hItem.Name, -8))
+  hItem.Picture = Icon(sIcon)
+  If Not hItem.Picture Then hItem.Picture = Icon("application-x-executable")
+  If Not hItem.Picture Then hItem.Picture = Icon("text-x-generic")
+
+End
+
+'' A folder, a picture shown small, or the icon of the file's type
+Private Sub FileIcon(sPath As String, bDir As Boolean, sType As String) As Image
+
+  Dim hImage As Image
+  Dim sName As String
+
+  If bDir Then
+    hImage = Icon("folder")
+    If hImage Then Return hImage
+  Endif
+  If sType Begins "image/" And If Stat(sPath).Size < 4000000 Then
+    Try hImage = Image.Load(sPath)
+    If hImage Then
+      If hImage.Width > IconSize Or hImage.Height > IconSize Then
+        If hImage.Width > hImage.Height Then
+          hImage = hImage.Stretch(IconSize, Max(1, hImage.Height * IconSize \ hImage.Width))
+        Else
+          hImage = hImage.Stretch(Max(1, hImage.Width * IconSize \ hImage.Height), IconSize)
+        Endif
+      Endif
+      Return hImage
+    Endif
+  Endif
+  If sType Then
+    hImage = Icon(Replace(sType, "/", "-"))
+    If hImage Then Return hImage
+    sName = GenericIcon(sType)
+    If sName Then hImage = Icon(sName)
+    If hImage Then Return hImage
+  Endif
+  If sType Begins "text/" Then Return Icon("text-x-generic")
+  If Stat(sPath).Perm[System.User] Like "*x*" Then
+    hImage = Icon("application-x-executable")
+    If hImage Then Return hImage
+  Endif
+  hImage = Icon("text-x-generic")
+  If Not hImage Then hImage = Icon("unknown")
+  Return hImage
+
+End
+
+'' The generic icon of a content type, from the shared MIME database (text/x-csrc -> text-x-generic)
+Private Sub GenericIcon(sType As String) As String
+
+  Dim sDir, sLine As String
+  Dim iPos As Integer
+
+  If Not $cGeneric Then
+    $cGeneric = New Collection
+    For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
+      If Not Exist(sDir &/ "mime/generic-icons") Then Continue
+      For Each sLine In Split(File.Load(sDir &/ "mime/generic-icons"), "\n", "", True)
+        iPos = InStr(sLine, ":")
+        If iPos And If Not $cGeneric.Exist(Left(sLine, iPos - 1)) Then $cGeneric[Left(sLine, iPos - 1)] = Mid(sLine, iPos + 1)
+      Next
+    Next
+  Endif
+  If $cGeneric.Exist(sType) Then Return $cGeneric[sType]
+  Return Split(sType, "/")[0] & "-x-generic"
+
+End
+
+'' A label in at most two lines that fit a cell: broken at spaces, else anywhere; the rest left out with …
+Private Sub LabelLines(sLabel As String) As String[]
+
+  Dim aLines As New String[]
+  Dim iWidth As Integer = CellW - 8
+  Dim sRest As String = sLabel
+  Dim sLine As String
+  Dim i, iCut As Integer
+  Dim hFont As Font = $hArea.Font
+
+  While sRest And aLines.Count < 2
+    If hFont.TextWidth(sRest) <= iWidth Then
+      aLines.Add(sRest)
+      sRest = ""
+      Break
+    Endif
+    iCut = 0
+    For i = 1 To String.Len(sRest)
+      If hFont.TextWidth(String.Left(sRest, i)) > iWidth Then Break
+      iCut = i
+    Next
+    iCut = Max(1, iCut)
+    sLine = String.Left(sRest, iCut)
+    i = RInStr(sLine, " ")
+    If i > 1 And aLines.Count = 0 Then                  ' a word break, on the first line
+      sLine = Left(sLine, i - 1)
+      sRest = Mid(sRest, i + 1)
+    Else
+      sRest = String.Mid(sRest, iCut + 1)
+    Endif
+    aLines.Add(sLine)
+  Wend
+  If sRest Then
+    sLine = aLines[aLines.Max]
+    While String.Len(sLine) > 1 And hFont.TextWidth(sLine & "…") > iWidth
+      sLine = String.Left(sLine, -1)
+    Wend
+    aLines[aLines.Max] = sLine & "…"
+  Endif
+  Return aLines
+
+End
+
+' ---------------------------------------------------------------- places
+
+Private Sub LoadPlaces()
+
+  Dim aNames, aPlaces As String[]
+  Dim i As Integer
+
+  $cPlaces = New Collection
+  aNames = $hConf["Icons/Names", [""]]
+  aPlaces = $hConf["Icons/Places", [""]]
+  If Not aNames Or If Not aPlaces Then Return
+  For i = 0 To Min(aNames.Max, aPlaces.Max)
+    If aNames[i] Then $cPlaces[aNames[i]] = aPlaces[i]
+  Next
+
+End
+
+Private Sub SavePlaces()
+
+  Dim aNames As New String[]
+  Dim aPlaces As New String[]
+  Dim hItem As DeskItem
+
+  For Each hItem In $aItems
+    aNames.Add(hItem.Name)
+    aPlaces.Add(CStr(hItem.X) & "," & CStr(hItem.Y))
+  Next
+  $hConf["Icons/Names"] = aNames
+  $hConf["Icons/Places"] = aPlaces
+  $hConf.Save()
+
+End
+
+'' Every item on a free grid cell: its saved place when that is still free, else the nearest free cell
+Private Sub Place(bAll As Boolean)
+
+  Dim cUsed As New Collection
+  Dim hItem As DeskItem
+  Dim aWant As Integer[]
+  Dim aCell As Integer[]
+  Dim bTaken As Boolean
+  Dim cCaja As Collection
+
+  If $cPlaces.Count = 0 And If Not $hConf["Icons/Imported", False] Then
+    cCaja = CajaPlaces()
+    $hConf["Icons/Imported"] = True
+  Endif
+  ' first the ones whose place is kept, then the others into what is left
+  For Each hItem In $aItems
+    hItem.Placed = False
+    If bAll Then Continue
+    aWant = Null
+    If $cPlaces.Exist(hItem.Name) Then
+      aWant = ParsePlace($cPlaces[hItem.Name])
+    Else If cCaja And If cCaja.Exist(hItem.Name) Then
+      aWant = ParsePlace(cCaja[hItem.Name])
+      If aWant Then aWant = Snap(aWant[0] - CellW \ 2, aWant[1] - 4)   ' caja keeps the icon's middle and top
+    Endif
+    If Not aWant Then Continue
+    If Not CellFree(aWant[0], aWant[1]) Then Continue
+    If cUsed.Exist(Key(aWant[0], aWant[1])) Then Continue
+    hItem.X = aWant[0]
+    hItem.Y = aWant[1]
+    hItem.Placed = True
+    cUsed[Key(hItem.X, hItem.Y)] = hItem
+  Next
+  For Each hItem In $aItems
+    If hItem.Placed Then Continue
+    aWant = Null
+    If $cPlaces.Exist(hItem.Name) Then aWant = ParsePlace($cPlaces[hItem.Name])
+    If aWant Then
+      aCell = Nearest(aWant[0], aWant[1], cUsed)       ' under a dock now, or taken: the nearest free cell
+    Else
+      aCell = FirstFree(cUsed)
+    Endif
+    If Not aCell Then aCell = [Margin, Margin]          ' every cell taken: on top of the first
+    hItem.X = aCell[0]
+    hItem.Y = aCell[1]
+    hItem.Placed = True
+    cUsed[Key(hItem.X, hItem.Y)] = hItem
+  Next
+  bTaken = False
+  For Each hItem In $aItems
+    If Not $cPlaces.Exist(hItem.Name) Or If $cPlaces[hItem.Name] <> CStr(hItem.X) & "," & CStr(hItem.Y) Then bTaken = True
+  Next
+  If bTaken Or If $cPlaces.Count <> $aItems.Count Then
+    SavePlaces()
+    LoadPlaces()
+  Endif
+
+End
+
+'' The places caja kept: metadata::caja-icon-position of the files, the desktop-metadata file for the others
+Private Sub CajaPlaces() As Collection
+
+  Dim cPlaces As New Collection
+  Dim aArgs As String[]
+  Dim sOut, sLine, sName, sGroup As String
+  Dim cSpecial As Collection = ["home": "::home", "computer": "::computer", "network": "::network", "trash": "::trash"]
+
+  If IsDir($sDesk) Then
+    aArgs = ["gio", "info", "-a", "metadata::caja-icon-position"]
+    For Each sName In Dir($sDesk)
+      aArgs.Add($sDesk &/ sName)
+    Next
+    Try Exec aArgs To sOut
+    For Each sLine In Split(sOut, "\n")
+      If sLine Begins "local path: " Then sName = File.Name(Mid(sLine, 13))
+      If InStr(sLine, "metadata::caja-icon-position: ") Then cPlaces[sName] = Trim(Mid(sLine, InStr(sLine, ": ") + 2))
+    Next
+  Endif
+  If Exist(User.Home &/ ".config/caja/desktop-metadata") Then
+    For Each sLine In Split(File.Load(User.Home &/ ".config/caja/desktop-metadata"), "\n")
+      If sLine Begins "[" Then sGroup = Mid(sLine, 2, Len(sLine) - 2)
+      If sLine Begins "caja-icon-position=" And If cSpecial.Exist(sGroup) Then cPlaces[cSpecial[sGroup]] = Mid(sLine, 20)
+    Next
+  Endif
+  Return cPlaces
+
+End
+
+Private Sub ParsePlace(sPlace As String) As Integer[]
+
+  Dim aPart As String[] = Split(sPlace, ",")
+
+  If aPart.Count <> 2 Then Return Null
+  Try Return [CInt(aPart[0]), CInt(aPart[1])]
+  Return Null
+
+End
+
+Private Sub Key(iX As Integer, iY As Integer) As String
+
+  Return CStr(iX) & "," & CStr(iY)
+
+End
+
+'' The screen a point is on, the primary when on none
+Private Sub ScreenOf(iX As Integer, iY As Integer) As Integer[]
+
+  Dim aRect As Integer[]
+
+  For Each aRect In $aScreens
+    If iX >= aRect[0] And iX < aRect[0] + aRect[2] And iY >= aRect[1] And iY < aRect[1] + aRect[3] Then Return aRect
+  Next
+  Return $aScreens[0]
+
+End
+
+'' The grid cell nearest to a point, on the screen the point is on
+Private Sub Snap(iX As Integer, iY As Integer) As Integer[]
+
+  Dim aRect As Integer[] = ScreenOf(iX + CellW \ 2, iY + CellH \ 2)
+  Dim iCol, iRow As Integer
+
+  iCol = Max(0, CInt(Round((iX - aRect[0] - Margin) / CellW)))
+  iRow = Max(0, CInt(Round((iY - aRect[1] - Margin) / CellH)))
+  Return [aRect[0] + Margin + iCol * CellW, aRect[1] + Margin + iRow * CellH]
+
+End
+
+'' A cell is free when it is all on one screen and clear of every dock
+Private Sub CellFree(iX As Integer, iY As Integer) As Boolean
+
+  Dim aRect As Integer[]
+  Dim bOn As Boolean
+
+  For Each aRect In $aScreens
+    If iX >= aRect[0] And iY >= aRect[1] And iX + CellW <= aRect[0] + aRect[2] And iY + CellH <= aRect[1] + aRect[3] Then
+      bOn = True
+      Break
+    Endif
+  Next
+  If Not bOn Then Return False
+  For Each aRect In $aStruts
+    If iX < aRect[0] + aRect[2] And iX + CellW > aRect[0] And iY < aRect[1] + aRect[3] And iY + CellH > aRect[1] Then Return False
+  Next
+  Return True
+
+End
+
+'' All the cells of a screen, column by column
+Private Sub Cells(aRect As Integer[]) As Integer[][]
+
+  Dim aCells As New Integer[][]
+  Dim iX, iY As Integer
+
+  For iX = aRect[0] + Margin To aRect[0] + aRect[2] - CellW Step CellW
+    For iY = aRect[1] + Margin To aRect[1] + aRect[3] - CellH Step CellH
+      If CellFree(iX, iY) Then aCells.Add([iX, iY])
+    Next
+  Next
+  Return aCells
+
+End
+
+'' The first free cell, column by column from the top left of the primary screen, then the other screens
+Private Sub FirstFree(cUsed As Collection) As Integer[]
+
+  Dim aRect, aCell As Integer[]
+
+  For Each aRect In $aScreens
+    For Each aCell In Cells(aRect)
+      If Not cUsed.Exist(Key(aCell[0], aCell[1])) Then Return aCell
+    Next
+  Next
+  Return Null
+
+End
+
+'' The free cell nearest to a point, on the same screen when it has one, else anywhere
+Private Sub Nearest(iX As Integer, iY As Integer, cUsed As Collection) As Integer[]
+
+  Dim aRect, aCell, aBest As Integer[]
+  Dim iDist, iBest As Integer
+  Dim aOrder As New Integer[][]
+
+  aOrder.Add(ScreenOf(iX + CellW \ 2, iY + CellH \ 2))
+  For Each aRect In $aScreens
+    If aRect <> aOrder[0] Then aOrder.Add(aRect)
+  Next
+  For Each aRect In aOrder
+    iBest = -1
+    For Each aCell In Cells(aRect)
+      If cUsed.Exist(Key(aCell[0], aCell[1])) Then Continue
+      iDist = (aCell[0] - iX) ^ 2 + (aCell[1] - iY) ^ 2
+      If iBest < 0 Or iDist < iBest Then
+        iBest = iDist
+        aBest = aCell
+      Endif
+    Next
+    If aBest Then Return aBest
+  Next
+  Return Null
+
+End
+
+'' Screens or docks changed: every icon that is now off a screen or under a dock moves to the nearest free cell
+Public Sub Scan_Timer()
+
+  Dim sMode As String = Mode()
+  Dim hItem As DeskItem
+  Dim sIcon As String
+
+  If sMode <> Env["DESKICONS_MODE"] Then
+    Themed(sMode)
+    Return
+  Endif
+  If ReadLayout() Then
+    $hWin.Move(0, 0, $iRootW, $iRootH)
+    LoadBackground()
+    Place(False)
+    $hArea.Refresh()
+  Endif
+  For Each hItem In $aItems
+    If hItem.Name = "::trash" Then
+      sIcon = TrashIcon()
+      If sIcon <> hItem.Tag Then
+        hItem.Tag = sIcon
+        hItem.Picture = Icon(sIcon)
+        RefreshItem(hItem)
+      Endif
+    Endif
+  Next
+
+End
+
+' ---------------------------------------------------------------- drawing
+
+Public Sub Area_Draw()
+
+  Dim hItem As DeskItem
+  Dim iX, iY, iW, iH As Integer
+  Dim hClip As Rect
+
+  Try hClip = Paint.ClipRect
+  If $hBack Then
+    If hClip Then
+      Paint.DrawImage($hBack, hClip.X, hClip.Y, hClip.W, hClip.H, 1.0, hClip)
+    Else
+      Paint.DrawImage($hBack, 0, 0)
+    Endif
+  Endif
+  Paint.Font = $hArea.Font
+  For Each hItem In $aItems
+    iX = hItem.X
+    iY = hItem.Y
+    If hClip And If iX > hClip.X + hClip.W Or iX + CellW < hClip.X Or iY > hClip.Y + hClip.H Or iY + CellH < hClip.Y Then
+      If Not ($bDragging And hItem.Selected) Then Continue
+    Endif
+    DrawItem(hItem, iX, iY, 1.0)
+  Next
+  If $bDragging Then
+    For Each hItem In $aItems
+      If hItem.Selected Then DrawItem(hItem, hItem.X + $iDragX, hItem.Y + $iDragY, 0.5)
+    Next
+  Endif
+  If $bBand And $aBand Then
+    iX = Min($aBand[0], $aBand[2])
+    iY = Min($aBand[1], $aBand[3])
+    iW = Abs($aBand[2] - $aBand[0])
+    iH = Abs($aBand[3] - $aBand[1])
+    Paint.Rectangle(iX, iY, iW, iH)
+    Paint.Background = Color.SetAlpha(&H5294E2, 190)
+    Paint.Fill(True)
+    Paint.Background = &H5294E2
+    Paint.LineWidth = 1
+    Paint.Stroke()
+  Endif
+Catch
+  Error "deskicons: draw: "; Error.Text
+
+End
+
+Private Sub DrawItem(hItem As DeskItem, iX As Integer, iY As Integer, fOpacity As Float)
+
+  Dim iTextY, i As Integer
+  Dim iLineH As Integer = $hArea.Font.Height
+  Dim hPicture As Image = hItem.Picture
+
+  If hItem.Selected Or hItem = $hHover Then
+    Paint.Rectangle(iX + 2, iY + 1, CellW - 4, CellH - 2, 6)
+    Paint.Background = Color.SetAlpha(IIf(hItem.Selected, &H3D7FD6, &HFFFFFF), IIf(hItem.Selected, 110, 215))
+    Paint.Fill()
+  Endif
+  If hPicture Then Paint.DrawImage(hPicture, iX + (CellW - hPicture.Width) \ 2, iY + 4 + (IconSize - hPicture.Height) \ 2, hPicture.Width, hPicture.Height, fOpacity)
+  iTextY = iY + IconSize + 8
+  For i = 0 To hItem.Lines.Max
+    Paint.Background = Color.SetAlpha(Color.Black, 60)
+    Paint.DrawText(hItem.Lines[i], iX + 1, iTextY + 1, CellW, iLineH, Align.Center)
+    Paint.Background = Color.SetAlpha(&HF4F4F4, IIf(fOpacity < 1, 120, 0))
+    Paint.DrawText(hItem.Lines[i], iX, iTextY, CellW, iLineH, Align.Center)
+    iTextY += iLineH
+  Next
+
+End
+
+Private Sub RefreshItem(hItem As DeskItem)
+
+  If hItem Then $hArea.Refresh(hItem.X - 2, hItem.Y - 2, CellW + 4, CellH + 4)
+
+End
+
+'' The part of the window the selected icons cover, moved by dx, dy
+Private Sub RefreshSelected(iDX As Integer, iDY As Integer)
+
+  Dim hItem As DeskItem
+
+  For Each hItem In $aItems
+    If hItem.Selected Then $hArea.Refresh(hItem.X + iDX - 2, hItem.Y + iDY - 2, CellW + 4, CellH + 4)
+  Next
+
+End
+
+' ---------------------------------------------------------------- mouse and keys
+
+Private Sub ItemAt(iX As Integer, iY As Integer) As DeskItem
+
+  Dim hItem As DeskItem
+  Dim i As Integer
+
+  For i = $aItems.Max To 0 Step -1
+    hItem = $aItems[i]
+    If iX >= hItem.X + 2 And iX < hItem.X + CellW - 2 And iY >= hItem.Y + 1 And iY < hItem.Y + CellH - 1 Then Return hItem
+  Next
+  Return Null
+
+End
+
+Private Sub SelectOnly(hOnly As DeskItem)
+
+  Dim hItem As DeskItem
+
+  For Each hItem In $aItems
+    If hItem.Selected <> (hItem = hOnly) Then
+      hItem.Selected = hItem = hOnly
+      RefreshItem(hItem)
+    Endif
+  Next
+
+End
+
+Private Sub Selected() As DeskItem[]
+
+  Dim aSel As New DeskItem[]
+  Dim hItem As DeskItem
+
+  For Each hItem In $aItems
+    If hItem.Selected Then aSel.Add(hItem)
+  Next
+  Return aSel
+
+End
+
+Public Sub Area_MouseDown()
+
+  Dim hItem As DeskItem = ItemAt(Mouse.X, Mouse.Y)
+
+  $hPress = hItem
+  $iPressX = Mouse.X
+  $iPressY = Mouse.Y
+  $bDragging = False
+  $bBand = False
+  If Mouse.Button = 1 Then
+    If hItem Then
+      If Mouse.Control Then
+        hItem.Selected = Not hItem.Selected
+        RefreshItem(hItem)
+      Else If Not hItem.Selected Then
+        SelectOnly(hItem)
+      Endif
+    Else
+      If Not Mouse.Control Then SelectOnly(Null)
+      $bBand = True
+      $aBand = [Mouse.X, Mouse.Y, Mouse.X, Mouse.Y]
+    Endif
+  Else If Mouse.Button = 3 Then
+    If hItem And If Not hItem.Selected Then SelectOnly(hItem)
+    If Not hItem Then SelectOnly(Null)
+  Endif
+Catch
+  Error "deskicons: mouse: "; Error.Text
+
+End
+
+Public Sub Area_MouseMove()
+
+  Dim hItem As DeskItem
+  Dim aOld As Integer[]
+  Dim iX, iY, iW, iH As Integer
+
+  If Not Mouse.Left Then                                ' only the pointer moving: the icon under it lights up
+    hItem = ItemAt(Mouse.X, Mouse.Y)
+    If hItem <> $hHover Then
+      RefreshItem($hHover)
+      $hHover = hItem
+      RefreshItem($hHover)
+    Endif
+    Return
+  Endif
+  If $bBand Then
+    aOld = $aBand.Copy()
+    $aBand[2] = Mouse.X
+    $aBand[3] = Mouse.Y
+    iX = Min(Min(aOld[0], aOld[2]), Min($aBand[0], $aBand[2]))
+    iY = Min(Min(aOld[1], aOld[3]), Min($aBand[1], $aBand[3]))
+    iW = Max(Max(aOld[0], aOld[2]), Max($aBand[0], $aBand[2])) - iX
+    iH = Max(Max(aOld[1], aOld[3]), Max($aBand[1], $aBand[3])) - iY
+    BandSelect()
+    $hArea.Refresh(iX - 2, iY - 2, iW + 4, iH + 4)
+    Return
+  Endif
+  If Not $hPress Then Return
+  If Not $bDragging And If Abs(Mouse.X - $iPressX) + Abs(Mouse.Y - $iPressY) < 6 Then Return
+  RefreshSelected($iDragX, $iDragY)
+  $bDragging = True
+  $iDragX = Mouse.X - $iPressX
+  $iDragY = Mouse.Y - $iPressY
+  RefreshSelected($iDragX, $iDragY)
+Catch
+  Error "deskicons: mouse: "; Error.Text
+
+End
+
+'' The icons the rectangle touches are selected (with Ctrl: added)
+Private Sub BandSelect()
+
+  Dim hItem As DeskItem
+  Dim iX1, iY1, iX2, iY2 As Integer
+  Dim bIn As Boolean
+
+  iX1 = Min($aBand[0], $aBand[2])
+  iY1 = Min($aBand[1], $aBand[3])
+  iX2 = Max($aBand[0], $aBand[2])
+  iY2 = Max($aBand[1], $aBand[3])
+  For Each hItem In $aItems
+    bIn = hItem.X + 10 < iX2 And hItem.X + CellW - 10 > iX1 And hItem.Y + 4 < iY2 And hItem.Y + CellH - 10 > iY1
+    If bIn And Not hItem.Selected Then
+      hItem.Selected = True
+      RefreshItem(hItem)
+    Else If Not bIn And hItem.Selected And Not Mouse.Control Then
+      hItem.Selected = False
+      RefreshItem(hItem)
+    Endif
+  Next
+
+End
+
+Public Sub Area_MouseUp()
+
+  Dim hItem As DeskItem
+
+  If Mouse.Button = 3 Then
+    $iMenuX = Mouse.X
+    $iMenuY = Mouse.Y
+    If $hPress Then
+      IconMenu()
+    Else
+      DesktopMenu()
+    Endif
+    Return
+  Endif
+  If $bBand Then
+    $bBand = False
+    $hArea.Refresh(Min($aBand[0], $aBand[2]) - 2, Min($aBand[1], $aBand[3]) - 2, Abs($aBand[2] - $aBand[0]) + 4, Abs($aBand[3] - $aBand[1]) + 4)
+    Return
+  Endif
+  If $bDragging Then
+    $bDragging = False
+    RefreshSelected($iDragX, $iDragY)
+    hItem = ItemAt(Mouse.X, Mouse.Y)
+    If hItem And If Not hItem.Selected And If hItem.Name = "::trash" Then
+      TrashSelected()
+    Else If hItem And If Not hItem.Selected And If hItem.IsDir And If Not hItem.IsSpecial Then
+      MoveSelectedInto(hItem.Path)
+    Else If hItem And If Not hItem.Selected And If hItem.Name = "::home" Then
+      MoveSelectedInto(User.Home)
+    Else
+      MoveSelected($iDragX, $iDragY)
+    Endif
+    $iDragX = 0
+    $iDragY = 0
+    Return
+  Endif
+  If $hPress And If Not Mouse.Control And If $hPress.Selected Then SelectOnly($hPress)
+Catch
+  Error "deskicons: mouse: "; Error.Text
+
+End
+
+Public Sub Area_DblClick()
+
+  Dim hItem As DeskItem = ItemAt(Mouse.X, Mouse.Y)
+
+  If hItem Then OpenItems([hItem])
+
+End
+
+Public Sub Area_Leave()
+
+  RefreshItem($hHover)
+  $hHover = Null
+
+End
+
+Public Sub Area_KeyPress()
+
+  Dim hItem As DeskItem
+
+  Select Case Key.Code
+    Case Key.Delete
+      TrashSelected()
+    Case Key.Return, Key.Enter
+      OpenItems(Selected())
+    Case Key.F2
+      If Selected().Count = 1 Then RenameItem(Selected()[0])
+    Case Key.Escape
+      SelectOnly(Null)
+    Case Else
+      If Key.Control And If LCase(Key.Text) = "a" Then
+        For Each hItem In $aItems
+          hItem.Selected = True
+        Next
+        $hArea.Refresh()
+      Endif
+  End Select
+Catch
+  Error "deskicons: key: "; Error.Text
+
+End
+
+'' The dragged icons go to the cells nearest where they were dropped; an icon already there moves aside
+Private Sub MoveSelected(iDX As Integer, iDY As Integer)
+
+  Dim cUsed As New Collection
+  Dim hItem As DeskItem
+  Dim aWant, aCell As Integer[]
+
+  For Each hItem In $aItems
+    If Not hItem.Selected Then cUsed[Key(hItem.X, hItem.Y)] = hItem
+  Next
+  For Each hItem In $aItems
+    If Not hItem.Selected Then Continue
+    aWant = Snap(hItem.X + iDX, hItem.Y + iDY)
+    If CellFree(aWant[0], aWant[1]) And Not cUsed.Exist(Key(aWant[0], aWant[1])) Then
+      aCell = aWant
+    Else
+      aCell = Nearest(hItem.X + iDX, hItem.Y + iDY, cUsed)
+    Endif
+    If Not aCell Then Continue
+    RefreshItem(hItem)
+    hItem.X = aCell[0]
+    hItem.Y = aCell[1]
+    cUsed[Key(hItem.X, hItem.Y)] = hItem
+    RefreshItem(hItem)
+  Next
+  SavePlaces()
+  LoadPlaces()
+
+End
+
+' ---------------------------------------------------------------- actions
+
+Private Sub OpenItems(aItems As DeskItem[])
+
+  Dim hItem As DeskItem
+
+  For Each hItem In aItems
+    If hItem.IsLauncher Then
+      Start(["gio", "launch", hItem.Path], User.Home)
+    Else
+      Start(["gio", "open", hItem.Path], User.Home)
+    Endif
+  Next
+
+End
+
+Private Sub TrashSelected()
+
+  Dim hItem As DeskItem
+  Dim aCmd As String[] = ["gio", "trash"]
+
+  For Each hItem In Selected()
+    If Not hItem.IsSpecial Then aCmd.Add(hItem.Path)
+  Next
+  If aCmd.Count = 2 Then Return
+  Try Exec aCmd Wait
+  Reload()
+
+End
+
+Private Sub MoveSelectedInto(sDir As String)
+
+  Dim hItem As DeskItem
+  Dim aCmd As String[] = ["gio", "move"]
+
+  For Each hItem In Selected()
+    If Not hItem.IsSpecial And If hItem.Path <> sDir Then aCmd.Add(hItem.Path)
+  Next
+  If aCmd.Count = 2 Then Return
+  aCmd.Add(sDir & "/")
+  Try Exec aCmd Wait
+  Reload()
+
+End
+
+'' Starts a program in a folder, with the session's colours, not deskicons' own
+Private Sub Start(aProgram As String[], sDir As String)
+
+  Dim aCmd As String[] = ["env", "-C", sDir, "-u", "DESKICONS_MODE", "-u", "DESKICONS_SYSTEM_THEME", "-u", "GTK_THEME"]
+
+  If Env["DESKICONS_SYSTEM_THEME"] Then aCmd.Add("GTK_THEME=" & Env["DESKICONS_SYSTEM_THEME"])
+  aCmd.Insert(aProgram)
+  Try Exec aCmd
+  If Error Then Error "deskicons: cannot start "; aProgram.Join(" "); ": "; Error.Text
+
+End
+
+Private Sub IconMenu()
+
+  Dim aSel As DeskItem[] = Selected()
+  Dim hItem As Menu
+  Dim bFiles As Boolean
+  Dim hSel As DeskItem
+
+  For Each hSel In aSel
+    If Not hSel.IsSpecial Then bFiles = True
+  Next
+  $hMenu = New Menu($hWin, True)
+  hItem = New Menu($hMenu) As "Act"
+  hItem.Text = IIf(aSel.Count > 1, "Open " & CStr(aSel.Count) & " Items", "Open")
+  hItem.Tag = "open"
+  If aSel.Count = 1 And If Not aSel[0].IsSpecial Then
+    hItem = New Menu($hMenu) As "Act"
+    hItem.Text = "Rename…"
+    hItem.Tag = "rename"
+  Endif
+  If aSel.Count = 1 And If aSel[0].Name = "::trash" And If TrashIcon() = "user-trash-full" Then
+    hItem = New Menu($hMenu) As "Act"
+    hItem.Text = "Empty Trash…"
+    hItem.Tag = "emptytrash"
+  Endif
+  If bFiles Then
+    hItem = New Menu($hMenu)
+    hItem = New Menu($hMenu) As "Act"
+    hItem.Text = "Move to Trash"
+    hItem.Tag = "trash"
+  Endif
+  $hMenu.Popup()
+
+End
+
+Private Sub DesktopMenu()
+
+  Dim hItem As Menu
+
+  $hMenu = New Menu($hWin, True)
+  hItem = New Menu($hMenu) As "Act"
+  hItem.Text = "New Folder"
+  hItem.Tag = "newfolder"
+  hItem = New Menu($hMenu) As "Act"
+  hItem.Text = "New Empty Document"
+  hItem.Tag = "newfile"
+  hItem = New Menu($hMenu)
+  hItem = New Menu($hMenu) As "Act"
+  hItem.Text = "Open the Desktop Folder"
+  hItem.Tag = "folder"
+  hItem = New Menu($hMenu) As "Act"
+  hItem.Text = "Open a Terminal Here"
+  hItem.Tag = "terminal"
+  hItem = New Menu($hMenu)
+  hItem = New Menu($hMenu) As "Act"
+  hItem.Text = "Arrange Icons by Name"
+  hItem.Tag = "arrange"
+  hItem = New Menu($hMenu) As "Act"
+  hItem.Text = "Change the Background…"
+  hItem.Tag = "background"
+  $hMenu.Popup()
+
+End
+
+Public Sub Act_Click()
+
+  Dim sTag As String = Last.Tag
+  Dim aSel As DeskItem[] = Selected()
+
+  Select Case sTag
+    Case "open"
+      OpenItems(aSel)
+    Case "rename"
+      If aSel.Count = 1 Then RenameItem(aSel[0])
+    Case "trash"
+      TrashSelected()
+    Case "emptytrash"
+      If Confirm("Empty the trash? The files in it are deleted for good.", "Empty Trash") Then Try Exec ["gio", "trash", "--empty"] Wait
+      Scan_Timer()
+    Case "newfolder"
+      NewItem("New Folder", True)
+    Case "newfile"
+      NewItem("New Document", False)
+    Case "folder"
+      Start(["gio", "open", $sDesk], User.Home)
+    Case "terminal"
+      Start(Split(If(GSetting("org.mate.applications-terminal", "exec"), GSetting("org.mate.applications-terminal", "exec"), "x-terminal-emulator"), " ", "", True), $sDesk)
+    Case "arrange"
+      Arrange()
+    Case "background"
+      Start(["mate-appearance-properties", "--show-page=background"], User.Home)
+  End Select
+Catch
+  Error "deskicons: menu: "; Error.Text
+
+End
+
+'' Every icon again column by column, sorted by name (Computer, Home, Network, Trash first)
+Private Sub Arrange()
+
+  $cPlaces = New Collection
+  Place(True)
+  $hArea.Refresh()
+
+End
+
+'' A new folder or empty file at the place of the click, then its name asked
+Private Sub NewItem(sBase As String, bDir As Boolean)
+
+  Dim sName As String = sBase
+  Dim i As Integer = 1
+  Dim aCell As Integer[]
+  Dim hItem As DeskItem
+
+  If Not IsDir($sDesk) Then Try Mkdir $sDesk
+  While Exist($sDesk &/ sName)
+    Inc i
+    sName = sBase & " " & CStr(i)
+  Wend
+  aCell = Snap($iMenuX - CellW \ 2, $iMenuY - CellH \ 2)
+  $cPlaces[sName] = Key(aCell[0], aCell[1])
+  If bDir Then
+    Try Mkdir $sDesk &/ sName
+  Else
+    Try File.Save($sDesk &/ sName, "")
+  Endif
+  If Error Then
+    Error "deskicons: cannot make "; sName; ": "; Error.Text
+    Return
+  Endif
+  Reload()
+  For Each hItem In $aItems
+    If hItem.Name = sName Then
+      SelectOnly(hItem)
+      RenameItem(hItem)
+      Break
+    Endif
+  Next
+
+End
+
+Private Sub RenameItem(hItem As DeskItem)
+
+  Dim sName As String
+
+  If hItem.IsSpecial Then Return
+  sName = Ask("Rename", "New name for " & hItem.Name & ":", hItem.Name)
+  If Not sName Or If sName = hItem.Name Then Return
+  If InStr(sName, "/") Then
+    Error "deskicons: a name cannot have a /"
+    Return
+  Endif
+  If Exist($sDesk &/ sName) Then
+    Confirm(sName & " is there already.", "")
+    Return
+  Endif
+  Try Move hItem.Path To $sDesk &/ sName
+  If Error Then
+    Confirm("Cannot rename " & hItem.Name & ": " & Error.Text, "")
+    Return
+  Endif
+  $cPlaces[sName] = Key(hItem.X, hItem.Y)              ' it keeps its place
+  $cPlaces.Remove(hItem.Name)
+  hItem.Name = sName
+  SavePlaces()
+  Reload()
+
+End
+
+' ---------------------------------------------------------------- dialogs, dark, readable
+
+Private Sub DialogBox(sTitle As String) As Window
+
+  Dim hBox As New Window
+  Dim aColours As Integer[] = Colours()
+
+  hBox.Title = sTitle & " - gsh desktop"
+  hBox.Background = aColours[0]
+  hBox.Foreground = aColours[1]
+  hBox.Arrangement = Arrange.Vertical
+  hBox.Padding = 12
+  hBox.Spacing = True
+  hBox.SkipTaskbar = True
+  hBox.Stacking = Window.Above
+  Return hBox
+
+End
+
+Private Sub DialogButton(hParent As Container, sText As String, bDefault As Boolean) As Button
+
+  Dim hButton As New Button(hParent) As "DialogButton"
+  Dim aColours As Integer[] = Colours()
+
+  hButton.Text = sText
+  hButton.Width = Max(90, hButton.Font.TextWidth(sText) + 30)
+  hButton.Background = IIf(bDefault, &H4A6152, aColours[3])
+  hButton.Foreground = IIf(bDefault, &HF0F0F0, aColours[1])     ' set: gb.gtk3 draws a button's own text dark under the pointer
+  hButton.Default = bDefault
+  hButton.Cancel = Not bDefault
+  Return hButton
+
+End
+
+Public Sub DialogButton_Click()
+
+  Last.Window.Tag = Last.Tag
+  Last.Window.Close()
+
+End
+
+'' A line of text asked; "" when cancelled
+Private Sub Ask(sTitle As String, sPrompt As String, sValue As String) As String
+
+  Dim hBox As Window = DialogBox(sTitle)
+  Dim hLabel As Label
+  Dim hText As TextBox
+  Dim hRow As Panel
+  Dim hSpring As Panel
+  Dim hButton As Button
+  Dim aColours As Integer[] = Colours()
+
+  hLabel = New Label(hBox)
+  hLabel.Text = sPrompt
+  hLabel.AutoResize = True
+  hText = New TextBox(hBox)
+  hText.Text = sValue
+  hText.Background = aColours[3]
+  hText.Foreground = aColours[1]
+  hText.Width = 360
+  hRow = New Panel(hBox)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 32
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  hButton = DialogButton(hRow, "Cancel", False)
+  hButton.Tag = "no"
+  hButton = DialogButton(hRow, "Rename", True)
+  hButton.Tag = "yes"
+  hBox.Resize(384, 130)
+  hBox.Center()
+  hText.SetFocus()
+  hText.SelectAll()
+  If InStr(sValue, ".") > 1 And Not IsDir($sDesk &/ sValue) Then hText.Select(0, RInStr(sValue, ".") - 1)   ' the name, not its extension
+  hBox.ShowModal()
+  If hBox.Tag = "yes" Then Return Trim(hText.Text)
+  Return ""
+
+End
+
+'' A question with a yes button (sYes), or a message with OK when sYes is ""
+Private Sub Confirm(sText As String, sYes As String) As Boolean
+
+  Dim hBox As Window = DialogBox(If(sYes, sYes, "Desktop"))
+  Dim hLabel As Label
+  Dim hRow As Panel
+  Dim hSpring As Panel
+  Dim hButton As Button
+
+  hLabel = New Label(hBox)
+  hLabel.Text = sText
+  hLabel.Wrap = True
+  hLabel.Width = 360
+  hLabel.Height = 40
+  hRow = New Panel(hBox)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 32
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  If sYes Then
+    hButton = DialogButton(hRow, "Cancel", False)
+    hButton.Tag = "no"
+    hButton = DialogButton(hRow, sYes, True)
+    hButton.Tag = "yes"
+  Else
+    hButton = DialogButton(hRow, "OK", True)
+    hButton.Tag = "yes"
+  Endif
+  hBox.Resize(384, 110)
+  hBox.Center()
+  hBox.ShowModal()
+  Return hBox.Tag = "yes"
+
+End
+
+'' Background, text, dim text, field and button, border
+Private Sub Colours() As Integer[]
+
+  Select Case Mode()
+    Case "light"
+      Return [&HF2F2F2, &H202020, &H555555, &HDCDCDC, &HB8B8B8]
+    Case "system"
+      Return [Color.Background, Color.Foreground, Color.Merge(Color.Foreground, Color.Background, 0.35), Color.ButtonBackground, Color.Merge(Color.Foreground, Color.Background, 0.7)]
+    Case Else
+      Return [&H2B2B2B, &HEEEEEE, &HAAAAAA, &H3C3C3C, &H555555]
+  End Select
+
+End
+
+' ---------------------------------------------------------------- the Desktop folder changes
+
+Public Sub DeskDir_Create()
+
+  $hReload.Restart()
+
+End
+
+Public Sub DeskDir_Delete()
+
+  $hReload.Restart()
+
+End
+
+Public Sub DeskDir_MoveFrom()
+
+  $hReload.Restart()
+
+End
+
+Public Sub DeskDir_MoveTo()
+
+  $hReload.Restart()
+
+End
+
+Public Sub DeskDir_Write()
+
+  If Watch.Name Ends ".desktop" Then $hReload.Restart()   ' a launcher's name or icon may have changed
+
+End
+
+' ---------------------------------------------------------------- icons of the theme
+
+'' An icon of the theme by name, or a file, IconSize square at most
+Private Sub Icon(sIcon As String) As Image
+
+  Dim sPath, sDir, sExt, sKey As String
+  Dim hImage As Image
+
+  If Not sIcon Then Return Null
+  sKey = sIcon
+  If $cIcons.Exist(sKey) Then Return $cIcons[sKey]
+  If sIcon Begins "file://" Then sIcon = Mid(sIcon, 8)
+  If sIcon Begins "/" Then
+    sPath = sIcon
+  Else
+    If sIcon Ends ".png" Or If sIcon Ends ".svg" Or If sIcon Ends ".xpm" Then sIcon = Left(sIcon, -4)
+    If Not $aIconDirs Then $aIconDirs = ThemeDirs(["48x48/places", "places/48", "scalable/places", "48x48/apps", "apps/48", "scalable/apps", "48x48/mimetypes", "mimetypes/48", "scalable/mimetypes", "48x48/devices", "devices/48", "scalable/devices", "48x48/status", "status/48", "scalable/status", "64x64/apps", "128x128/apps", "256x256/apps", "64x64/places", "64x64/mimetypes", "32x32/apps", "apps/32", "32x32/places", "32x32/mimetypes", "mimetypes/32", "24x24/apps", "apps/24", "24x24/mimetypes", "mimetypes/24", "16x16/mimetypes", "mimetypes/16"])
+    For Each sDir In $aIconDirs
+      For Each sExt In ["svg", "png", "xpm"]
+        If Exist(sDir &/ sIcon & "." & sExt) Then
+          sPath = sDir &/ sIcon & "." & sExt
+          Break
+        Endif
+      Next
+      If sPath Then Break
+    Next
+  Endif
+  If sPath Then
+    Try hImage = Image.Load(sPath)
+    If hImage And If hImage.Width <> IconSize Or hImage.Height <> IconSize Then hImage = hImage.Stretch(IconSize, IconSize)
+  Endif
+  $cIcons[sKey] = hImage
+  Return hImage
+
+End
+
+'' The icon themes in the order they are searched: the theme of MATE, the themes it inherits, then hicolor
+Private Sub Themes() As String[]
+
+  Dim aBases As String[] = IconBases()
+  Dim sTheme, sBase, sLine As String
+  Dim i As Integer
+
+  If $aThemes Then Return $aThemes
+  $aThemes = New String[]
+  sTheme = GSetting("org.mate.interface", "icon-theme")
+  If sTheme Then $aThemes.Add(sTheme)
+  While i < $aThemes.Count
+    For Each sBase In aBases
+      If Exist(sBase &/ $aThemes[i] &/ "index.theme") Then
+        For Each sLine In Split(File.Load(sBase &/ $aThemes[i] &/ "index.theme"), "\n")
+          If sLine Begins "Inherits=" Then
+            For Each sTheme In Split(Mid(sLine, 10), ",", "", True)
+              If Not $aThemes.Exist(Trim(sTheme)) Then $aThemes.Add(Trim(sTheme))
+            Next
+          Endif
+        Next
+        Break
+      Endif
+    Next
+    Inc i
+  Wend
+  If Not $aThemes.Exist("hicolor") Then $aThemes.Add("hicolor")
+  Return $aThemes
+
+End
+
+Private Sub IconBases() As String[]
+
+  Dim aBases As New String[]
+  Dim sDir As String
+
+  aBases.Add(User.Home &/ ".local/share/icons")
+  aBases.Add(User.Home &/ ".icons")
+  For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
+    aBases.Add(sDir &/ "icons")
+  Next
+  Return aBases
+
+End
+
+Private Sub ThemeDirs(aSubs As String[]) As String[]
+
+  Dim aDirs As New String[]
+  Dim aBases As String[] = IconBases()
+  Dim sTheme, sSub, sBase As String
+
+  For Each sTheme In Themes()
+    For Each sSub In aSubs
+      For Each sBase In aBases
+        If IsDir(sBase &/ sTheme &/ sSub) Then aDirs.Add(sBase &/ sTheme &/ sSub)
+      Next
+    Next
+  Next
+  For Each sBase In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/share"), ":", "", True)
+    If IsDir(sBase &/ "pixmaps") Then aDirs.Add(sBase &/ "pixmaps")
+  Next
+  Return aDirs
+
+End
+
+' ---------------------------------------------------------------- colour mode, start and stop
+
+Private Sub Attach() As Boolean
+
+  If $bAttached Then Return True
+  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Return False   ' attaching to a missing segment crashes the JIT
+  Try Shm.Begin($sSegment, 0, 0, "", True)
+  If Error Then Return False
+  $bAttached = True
+  Return True
+
+End
+
+Private Sub Mode() As String
+
+  Dim sMode As String
+
+  Attach()
+  If $bAttached And If Shm.Exist("deskmode") Then Try sMode = Shm["deskmode"]
+  If Not Split(Modes).Exist(sMode) Then sMode = "dark"
+  Return sMode
+
+End
+
+'' The menus' colours come from GTK_THEME, which GTK reads only at start: a new mode starts the program again
+Private Sub Themed(sMode As String)
+
+  If Env["DESKICONS_MODE"] = sMode Then Return
+  Env["DESKICONS_MODE"] = sMode
+  Select Case sMode
+    Case "dark"
+      Env["GTK_THEME"] = "Adwaita:dark"
+    Case "light"
+      Env["GTK_THEME"] = "Adwaita"
+    Case Else
+      Env["GTK_THEME"] = Env["DESKICONS_SYSTEM_THEME"]
+  End Select
+  Restart()
+
+End
+
+'' exec in the same pid, with the new environment
+Private Sub Restart()
+
+  Dim aArgs, aDirs As String[]
+  Dim sDir As String
+  Dim pArgv As Pointer
+  Dim i As Integer
+
+  If $hConf Then $hConf.Save()
+  If $bAttached Then Shm.End(False)
+  If $hBackWatch Then Try $hBackWatch.Kill()
+  ' exec keeps the pid: remove the Gambas temporary folders Quit would have removed, else gb.jit fails
+  aDirs = [Application.TempDir]
+  If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))
+  For Each sDir In aDirs
+    If sDir Ends "/" & CStr(Application.Id) Then Try Exec ["rm", "-rf", sDir] Wait
+  Next
+  aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
+  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
+  For i = 0 To aArgs.Max
+    Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
+  Next
+  Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
+  execv("/proc/self/exe", pArgv)
+  Fail("cannot start again")
+
+End
+
+Private Sub SignalRunning(sSignal As String) As Boolean
+
+  Dim sPid As String
+
+  If Not Exist($sPidFile) Then Return False
+  sPid = Trim(File.Load($sPidFile))
+  If sPid = CStr(Application.Id) Then Return False      ' ourselves, started again with other colours
+  If Not Exist("/proc" &/ sPid) Then Return False
+  If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "deskicons") = 0 Then Return False
+  If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
+  Return True
+
+End
+
+Public Sub Application_Signal((Signal) As Integer)
+
+  Finish()
+  Quit 0
+
+End
+
+Private Sub Finish()
+
+  If $hScan Then $hScan.Stop()
+  If $hBackWatch Then Try $hBackWatch.Kill()
+  If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
+  If $bAttached Then
+    $bAttached = False
+    Try Shm.End(False)
+  Endif
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "deskicons: "; sText
+  Quit 1
+
+End
+
+'' One icon on the desktop
+Class DeskItem
+
+  Public Name As String                                 ' the file's name, or ::home, ::trash...
+  Public Label As String
+  Public Lines As String[]
+  Public Path As String                                 ' the file, or a URI for the special ones
+  Public Picture As Image
+  Public X As Integer
+  Public Y As Integer
+  Public Selected As Boolean
+  Public Placed As Boolean
+  Public IsDir As Boolean
+  Public IsLauncher As Boolean
+  Public IsSpecial As Boolean
+  Public Tag As String
+
+End Class
