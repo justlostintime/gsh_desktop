@@ -14,6 +14,10 @@
 ' colour (the text is then light or dark to match). Clicks and the wheel on a tray icon go to its program, which
 ' shows its own menu.
 '
+' The sound button (before the tray, when pactl is there: PipeWire or PulseAudio) shows the volume of the default
+' output: a click opens the slider, mute and the outputs to choose from; the wheel makes it louder or softer by 5 %,
+' a middle click mutes, a right click offers Mute and Sound Settings. It follows every change (pactl subscribe).
+'
 ' The system tray shows the status icons programs publish on the session D-Bus (org.x.StatusIcon, the XApp status
 ' icons): MATE's own applets do, and xapp-sn-watcher turns the KDE/Ayatana ones into them. The panel registers as a
 ' status icon monitor (org.x.StatusIconMonitor.deskpanel_<pid>), so the icons stay on D-Bus while it runs. After
@@ -103,6 +107,24 @@ Private $hXTrayStart As Timer
 Private $hXTrayIbus As Timer                            ' IBus draws its language (EN) again some time after it docked
 Private $iXTrayCount As Integer
 Private $hClock As Label
+Private $hVolume As ToolButton                          ' the sound: its icon shows the volume, a click opens the slider
+Private $hVolWin As Window                              ' the slider, mute, the outputs
+Private $hVolSlider As Slider
+Private $hVolLabel As Label
+Private $hVolMute As ToolButton
+Private $hVolOutputs As Panel
+Private $hVolEvents As Process                          ' pactl subscribe: told when the sound changes, whoever changed it
+Private $hVolRead As Timer                              ' reads the volume a moment after a change (changes come in bursts)
+Private $hVolSet As Timer                               ' sets the volume the slider asks for, not at every pixel
+Private $hVolRestart As Timer                           ' pactl subscribe again when it ended (the sound server restarted)
+Private $iVolume As Integer = -1                        ' the default output's volume in %; -1: no sound server
+Private $bMuted As Boolean
+Private $sSink As String                                ' the default output
+Private $sSinkName As String                            ' its description
+Private $iVolWanted As Integer = -1
+Private $fVolTouched As Float                           ' when the slider was last moved: the events of our own change do not move it back
+Private $fVolHidden As Float                            ' when the pop-up closed: the click that closed it does not open it again
+Private $iVolButton As Integer                          ' the mouse button pressed on the sound button
 Private $hMenu As Menu
 Private $hMinItem As Menu
 Private $hMaxItem As Menu
@@ -267,6 +289,7 @@ Private Sub Restart()
   If $hConf Then $hConf.Save()
   If $bAttached Then Shm.End(False)
   XTrayRelease()
+  VolumeStop()
 
   ' exec keeps the pid: remove the Gambas temporary folders Quit would have removed, else gb.jit fails
   aDirs = [Application.TempDir]
@@ -377,8 +400,14 @@ Private Sub MakeWindow()
   $hSpaces.AutoResize = True
   $hSpaces.Spacing = True
 
-  hSpring = New Panel($hWin) As "Empty"                 ' and before the tray
+  hSpring = New Panel($hWin) As "Empty"                 ' and before the sound and the tray
   hSpring.Resize(8, 8)
+
+  If System.Find("pactl") Then
+    $hVolume = New ToolButton($hWin) As "Volume"
+    $hVolume.Resize($iHeight - 4, $iHeight - 4)
+    VolumeStart()
+  Endif
 
   $hTray = New Panel($hWin)
   $hTray.Arrangement = iArrange
@@ -1617,6 +1646,7 @@ Private Sub Finish()
   If $hAttach Then $hAttach.Stop()
   If $hTick Then $hTick.Stop()
   XTrayRelease()
+  VolumeStop()
   If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
   If $bAttached Then
     $bAttached = False
@@ -1644,7 +1674,7 @@ Private Sub Icon(sIcon As String) As Picture
     sPath = sIcon
   Else
     If sIcon Ends ".png" Or If sIcon Ends ".svg" Or If sIcon Ends ".xpm" Then sIcon = Left(sIcon, -4)
-    If Not $aIconDirs Then $aIconDirs = ThemeDirs(["24x24/apps", "22x22/apps", "apps/24", "apps/22", "scalable/apps", "apps/scalable", "32x32/apps", "apps/32", "48x48/apps", "apps/48", "64x64/apps", "128x128/apps", "256x256/apps", "16x16/apps", "apps/16", "24x24/actions", "22x22/actions", "actions/24", "actions/22", "scalable/actions", "24x24/places", "22x22/places", "places/24", "places/22", "scalable/places"])
+    If Not $aIconDirs Then $aIconDirs = ThemeDirs(["24x24/apps", "22x22/apps", "apps/24", "apps/22", "scalable/apps", "apps/scalable", "32x32/apps", "apps/32", "48x48/apps", "apps/48", "64x64/apps", "128x128/apps", "256x256/apps", "16x16/apps", "apps/16", "24x24/actions", "22x22/actions", "actions/24", "actions/22", "scalable/actions", "24x24/places", "22x22/places", "places/24", "places/22", "scalable/places", "24x24/status", "22x22/status", "status/24", "status/22", "scalable/status", "32x32/status", "48x48/status"])
     For Each sDir In $aIconDirs
       For Each sExt In ["svg", "png", "xpm"]
         If Exist(sDir &/ sIcon & "." & sExt) Then
@@ -1665,6 +1695,416 @@ Private Sub Icon(sIcon As String) As Picture
     $cIcons[sIcon] = Null
   Endif
   Return $cIcons[sIcon]
+
+End
+
+' ---------------------------------------------------------------- the sound
+
+'' Follow the sound server: pactl subscribe prints a line for each change, the volume is read again a moment later
+Private Sub VolumeStart()
+
+  $hVolRead = New Timer As "VolRead"
+  $hVolRead.Delay = 120
+  $hVolSet = New Timer As "VolSet"
+  $hVolSet.Delay = 40
+  $hVolRestart = New Timer As "VolRestart"
+  $hVolRestart.Delay = 3000
+  VolumeRead()
+  VolumeSubscribe()
+
+End
+
+Private Sub VolumeSubscribe()
+
+  Try $hVolEvents = Exec ["pactl", "subscribe"] For Read As "VolEvents"
+  If Error Then $hVolRestart.Start()
+
+End
+
+'' pactl subscribe ends with us: an exec (a new colour mode) would leave it running
+Private Sub VolumeStop()
+
+  Dim hProcess As Process = $hVolEvents
+
+  $hVolEvents = Null                                    ' its Kill event then starts no new one
+  If hProcess Then Try hProcess.Kill()
+
+End
+
+Public Sub VolEvents_Read()
+
+  Dim sLine As String
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+    ' Event 'change' on sink #67 / on server: the volume, mute or the default output; streams do not matter here
+    If InStr(sLine, " on sink #") Or If InStr(sLine, " on server") Then $hVolRead.Restart()
+  Wend
+
+End
+
+Public Sub VolEvents_Kill()
+
+  If Last <> $hVolEvents Then Return
+  $hVolEvents = Null
+  $hVolRestart.Start()                                  ' the sound server went away: try again
+
+End
+
+Public Sub VolRestart_Timer()
+
+  $hVolRestart.Stop()
+  VolumeRead()
+  VolumeSubscribe()
+
+End
+
+Public Sub VolRead_Timer()
+
+  $hVolRead.Stop()
+  VolumeRead()
+
+End
+
+'' The default output, its volume and mute, then the button and the pop-up show them
+Private Sub VolumeRead()
+
+  Dim sOut, sLine As String
+  Dim iPos As Integer
+
+  $iVolume = -1
+  Try Exec ["pactl", "get-default-sink"] To sOut
+  $sSink = Trim(sOut)
+  sOut = ""
+  Try Exec ["pactl", "get-sink-volume", "@DEFAULT_SINK@"] To sOut
+  iPos = InStr(sOut, "%")                               ' Volume: front-left: 26214 /  40% / -23.88 dB, ...
+  If iPos Then
+    sLine = Left(sOut, iPos - 1)
+    $iVolume = CInt(Trim(Mid(sLine, RInStr(sLine, "/") + 1)))
+  Endif
+  sOut = ""
+  Try Exec ["pactl", "get-sink-mute", "@DEFAULT_SINK@"] To sOut
+  $bMuted = InStr(sOut, "yes") > 0
+  $sSinkName = SinkName($sSink)
+  VolumeShow()
+
+Catch
+  $iVolume = -1
+  VolumeShow()
+
+End
+
+'' A sink's description (Beelink Audio Analog Stereo), from pactl list sinks
+Private Sub SinkName(sSink As String) As String
+
+  Dim aSink As String[]
+
+  For Each aSink In Sinks()
+    If aSink[0] = sSink Then Return aSink[1]
+  Next
+  Return sSink
+
+End
+
+'' The outputs: [name, description] each
+Private Sub Sinks() As String[][]
+
+  Dim aSinks As New String[][]
+  Dim sOut, sLine, sName As String
+
+  Try Exec ["pactl", "list", "sinks"] To sOut
+  For Each sLine In Split(sOut, "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "Name: " Then sName = Mid(sLine, 7)
+    If sLine Begins "Description: " And If sName Then
+      aSinks.Add([sName, Mid(sLine, 14)])
+      sName = ""
+    Endif
+  Next
+  Return aSinks
+
+End
+
+Private Sub VolumeIconName() As String
+
+  If $iVolume < 0 Or $bMuted Or $iVolume = 0 Then Return "audio-volume-muted"
+  If $iVolume < 34 Then Return "audio-volume-low"
+  If $iVolume < 67 Then Return "audio-volume-medium"
+  Return "audio-volume-high"
+
+End
+
+Private Sub VolumeShow()
+
+  Dim hPicture As Picture
+
+  If Not $hVolume Then Return
+  hPicture = Icon(VolumeIconName())
+  $hVolume.Picture = hPicture
+  If Not hPicture Then
+    $hVolume.Text = If($bMuted, "×", CStr(Max(0, $iVolume)))
+    $hVolume.Foreground = TextColor()
+  Endif
+  If $iVolume < 0 Then
+    $hVolume.Tooltip = "No sound server"
+  Else
+    $hVolume.Tooltip = "Volume " & CStr($iVolume) & "%" & If($bMuted, ", muted", "") & "\n" & $sSinkName & "\n\nWheel: louder or softer, middle click: mute"
+  Endif
+  If $hVolWin And If $hVolWin.Visible Then
+    If Timer - $fVolTouched > 0.6 Then                  ' not while the slider is being moved
+      $bFilling = True
+      $hVolSlider.MaxValue = Max(100, $iVolume)
+      $hVolSlider.Value = Max(0, $iVolume)
+      $bFilling = False
+    Endif
+    $hVolLabel.Text = CStr(Max(0, $iVolume)) & "%"
+    $hVolMute.Picture = Icon(VolumeIconName())
+    $hVolMute.Tooltip = If($bMuted, "Unmute", "Mute")
+  Endif
+
+End
+
+Public Sub Volume_Click()
+
+  If $iVolButton <> 1 Then Return                       ' the middle button mutes
+  If Timer - $fVolHidden < 0.3 Then Return             ' this click closed it
+  VolumePopup()
+
+End
+
+Public Sub Volume_MouseDown()
+
+  $iVolButton = Mouse.Button
+  If Mouse.Button = 2 Then VolumeMute()
+
+End
+
+Public Sub Volume_MouseWheel()
+
+  If $iVolume < 0 Then Return
+  VolumeSet(Max(0, Min(Max(100, $iVolume), $iVolume + If(Mouse.Delta > 0, 5, -5))))
+
+End
+
+'' A right click: mute and the sound settings
+Public Sub Volume_Menu()
+
+  Dim hMenu, hItem As Menu
+
+  hMenu = New Menu($hWin, True)
+  If $iVolume >= 0 Then
+    hItem = New Menu(hMenu) As "VolMenu"
+    hItem.Text = If($bMuted, "Unmute", "Mute")
+    hItem.Tag = "mute"
+  Endif
+  If System.Find("mate-volume-control") Or If System.Find("pavucontrol") Then
+    hItem = New Menu(hMenu) As "VolMenu"
+    hItem.Text = "Sound Settings…"
+    hItem.Tag = "settings"
+  Endif
+  hMenu.Popup()
+  Stop Event
+
+End
+
+Public Sub VolMenu_Click()
+
+  Select Case Last.Tag
+    Case "mute"
+      VolumeMute()
+    Case "settings"
+      VolumeSettings()
+  End Select
+
+End
+
+Private Sub VolumeSettings()
+
+  If $hVolWin Then $hVolWin.Hide()
+  If System.Find("mate-volume-control") Then
+    Start(["mate-volume-control"])
+  Else
+    Start(["pavucontrol"])
+  Endif
+
+End
+
+Private Sub VolumeMute()
+
+  Exec ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"]
+  $bMuted = Not $bMuted                                 ' shown at once; the event confirms it
+  VolumeShow()
+
+End
+
+Private Sub VolumeSet(iVolume As Integer)
+
+  $iVolWanted = iVolume
+  $iVolume = iVolume
+  If $bMuted And iVolume > 0 Then
+    Exec ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"]   ' louder: heard again, as MATE's does
+    $bMuted = False
+  Endif
+  $hVolSet.Start()
+  VolumeShow()
+
+End
+
+Public Sub VolSet_Timer()
+
+  $hVolSet.Stop()
+  If $iVolWanted < 0 Then Return
+  Exec ["pactl", "set-sink-volume", "@DEFAULT_SINK@", CStr($iVolWanted) & "%"]
+  $iVolWanted = -1
+
+End
+
+'' The pop-up beside the button: mute, the slider, the volume; the outputs to choose from; the sound settings
+Private Sub VolumePopup()
+
+  Dim hRow, hSpring As Panel
+  Dim hLabel As Label
+  Dim hRadio As RadioButton
+  Dim hButton As Button
+  Dim aSinks As String[][]
+  Dim aSink As String[]
+  Dim iX, iY, iH As Integer
+
+  If $hVolWin And If $hVolWin.Visible Then
+    $hVolWin.Hide()
+    Return
+  Endif
+  VolumeRead()
+  If $iVolume < 0 Then
+    Start(["notify-send", "-i", "audio-volume-muted", "No sound", "The sound server (PipeWire or PulseAudio) does not answer"])
+    Return
+  Endif
+  If $hVolWin Then $hVolWin.Delete()
+  $hVolWin = New Window As "VolWin"
+  $hVolWin.Border = False
+  $hVolWin.SkipTaskbar = True
+  $hVolWin.Stacking = Window.Above
+  $hVolWin.Arrangement = Arrange.Vertical
+  $hVolWin.Spacing = True
+  $hVolWin.Margin = True
+
+  hRow = New Panel($hVolWin)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 34
+  $hVolMute = New ToolButton(hRow) As "VolMute"
+  $hVolMute.Resize(32, 32)
+  $hVolSlider = New Slider(hRow) As "VolSlider"
+  $hVolSlider.Expand = True
+  $hVolSlider.MinValue = 0
+  $hVolSlider.Step = 1
+  $hVolSlider.PageStep = 10
+  $hVolSlider.Tracking = True
+  $hVolLabel = New Label(hRow)
+  $hVolLabel.Width = 48
+  $hVolLabel.Alignment = Align.Right
+  iH = 34
+
+  aSinks = Sinks()
+  If aSinks.Count > 1 Then
+    hLabel = New Label($hVolWin)
+    hLabel.Text = "Output"
+    hLabel.Font = Font["Bold"]
+    hLabel.Height = 22
+    $hVolOutputs = New Panel($hVolWin)                  ' the radio buttons of one panel are one group
+    $hVolOutputs.Arrangement = Arrange.Vertical
+    $hVolOutputs.AutoResize = True
+    $bFilling = True
+    For Each aSink In aSinks
+      hRadio = New RadioButton($hVolOutputs) As "VolOutput"
+      hRadio.Text = aSink[1]
+      hRadio.Tag = aSink[0]
+      hRadio.Height = 26
+      hRadio.Value = aSink[0] = $sSink
+    Next
+    $bFilling = False
+    iH += 22 + 26 * aSinks.Count + 2 * 5 * Desktop.Scale
+  Endif
+
+  hRow = New Panel($hVolWin)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Height = 32
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  If System.Find("mate-volume-control") Or If System.Find("pavucontrol") Then
+    hButton = New Button(hRow) As "VolSettings"
+    hButton.Text = "Sound Settings…"
+    hButton.Width = hButton.Font.TextWidth(hButton.Text) + 32
+    hButton.Foreground = Color.ButtonForeground        ' set: gb.gtk3 draws a button's own text dark under the pointer
+  Endif
+  iH += 32 + 5 * Desktop.Scale + 2 * 6 * Desktop.Scale
+
+  $fVolTouched = 0
+  VolumeShow()
+  $hVolWin.Resize(340, iH)
+
+  ' beside the button: above it on a bottom panel, under it on a top one, beside it at a side; inside the screen
+  Select Case $sSide
+    Case "bottom"
+      iX = $hVolume.ScreenX + $hVolume.Width - $hVolWin.Width
+      iY = $hVolume.ScreenY - $hVolWin.Height - 4
+    Case "top"
+      iX = $hVolume.ScreenX + $hVolume.Width - $hVolWin.Width
+      iY = $hVolume.ScreenY + $hVolume.Height + 4
+    Case "left"
+      iX = $hVolume.ScreenX + $hVolume.Width + 4
+      iY = $hVolume.ScreenY
+    Case Else
+      iX = $hVolume.ScreenX - $hVolWin.Width - 4
+      iY = $hVolume.ScreenY
+  End Select
+  iX = Max($hScreen.X, Min(iX, $hScreen.X + $hScreen.Width - $hVolWin.Width))
+  iY = Max($hScreen.Y, Min(iY, $hScreen.Y + $hScreen.Height - $hVolWin.Height))
+  $hVolWin.Move(iX, iY)
+  $hVolWin.Show()
+  $hVolWin.Activate()
+  $hVolSlider.SetFocus()                                ' the arrow keys move it, Escape closes
+
+End
+
+Public Sub VolWin_Deactivate()
+
+  $hVolWin.Hide()
+  $fVolHidden = Timer
+
+End
+
+Public Sub VolWin_KeyPress()
+
+  If Key.Code = Key.Escape Then $hVolWin.Hide()
+
+End
+
+Public Sub VolSlider_Change()
+
+  If $bFilling Then Return
+  $fVolTouched = Timer
+  VolumeSet($hVolSlider.Value)
+
+End
+
+Public Sub VolMute_Click()
+
+  VolumeMute()
+
+End
+
+Public Sub VolOutput_Click()
+
+  If $bFilling Or If Not Last.Value Then Return
+  Exec ["pactl", "set-default-sink", Last.Tag]
+  $hVolRead.Restart()
+
+End
+
+Public Sub VolSettings_Click()
+
+  VolumeSettings()
 
 End
 
