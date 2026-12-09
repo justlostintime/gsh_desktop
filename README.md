@@ -49,8 +49,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   Entry (MATE's launcher editor; a system entry is copied to `~/.local/share/applications` first). Its own windows, not a Gambas Menu, which cannot tell a right click
   from a left one. It waits in the background (`deskmenu --hidden`, at login); the panel writes the logo's place to
   `$XDG_RUNTIME_DIR/deskmenu-<segment>.request` and sends SIGUSR1. `deskmenu` opens it at the pointer,
-  `deskmenu -q` stops it. A right click on the session buttons: which show (`Session/Hidden`) and the lock on
-  suspend (`Session/LockOnSuspend`), in `config/deskmenu.conf`.
+  `deskmenu -q` stops it. A right click on the panel's logo (or on the session buttons, or `deskmenu --settings`)
+  opens Menu Settings: the menu's height (at least) and width, the programs window's width, the icon size, how long
+  the pointer rests on a category before it opens, which session buttons show, the lock on suspend; saved at once in
+  `config/deskmenu.conf` (`Menu/...`, `Session/...`), shown at the next open; Defaults resets the look.
 - `bin/deskpanel` - the panel: a dark bar along the top of a screen with the gsh logo (`share/icons/gsh-desktop.svg`,
   installed as the icon `gsh-desktop`) that opens the applications menu (deskmenu), the launcher button, a show desktop button, a window list button (opens desklist), the pinned programs,
   a button for each window on the current workspace (click: to the front, or minimize when in front; right click:

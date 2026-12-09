@@ -7,6 +7,7 @@
 ' Usage:  deskmenu --hidden [segment]   start it in the background (at login): it opens at once when asked
 '         deskmenu [segment]            open it at the pointer (or close it when it is open)
 '         deskmenu --at x,y,w,h,side    open it beside a button (the panel's logo: its place and the panel's side)
+'         deskmenu --settings           the Menu Settings window
 '         deskmenu -q [segment]         stop it
 '
 ' The panel asks the running one directly: it writes the logo's place to $XDG_RUNTIME_DIR/deskmenu-<segment>.request
@@ -15,9 +16,15 @@
 ' Keys: type to search (a regular expression, in names, descriptions, keywords and commands), Up and Down choose,
 ' Right goes into a category's programs and Left back, Enter starts, Escape clears the search, then closes.
 ' The session buttons along the bottom: lock, switch user, log out, suspend, restart, shut down, each asked first
-' where it ends the session. A right click on them: which ones show, and whether suspend locks the screen first.
+' where it ends the session.
+'
+' Menu Settings, opened by a right click on the panel's logo or on the session buttons (deskmenu --settings): the
+' menu's height and width, the programs window's width, the icon size, how long the pointer rests on a category
+' before it opens, which session buttons show, the lock on suspend.
 '
 ' Settings, ~/.gshdesktop/config/deskmenu.conf:
+'   Menu/Height             the menu's height at least, pixels (560); Menu/Width (290); Menu/ProgramsWidth (330)
+'   Menu/IconSize           the icons in the lists, pixels (22); Menu/HoverDelay: milliseconds on a category (180)
 '   Session/Hidden          the session buttons not shown, by name, with commas (lock,switch,logout,suspend,...)
 '   Session/LockOnSuspend   lock the screen before a suspend (default True)
 '
@@ -39,11 +46,13 @@ Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.settings", "gb.pcre", "westwo
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 
 Private Const Modes As String = "dark,light,system"
-Private Const IconSize As Integer = 22
-Private Const RowH As Integer = 30
-Private Const MainW As Integer = 290
-Private Const SubW As Integer = 330
-Private Const MinMainH As Integer = 560                 ' the menu at least this tall: room for a long list of programs beside it
+' how it looks: Menu/... in deskmenu.conf, set in the Menu Settings window (a right click on the panel's logo)
+Private $iIconSize As Integer = 22
+Private $iRowH As Integer = 30                          ' the icon and a margin
+Private $iMainW As Integer = 290
+Private $iSubW As Integer = 330
+Private $iMinH As Integer = 560                         ' the menu at least this tall: room for a long list of programs beside it
+Private $iHoverMs As Integer = 180                      ' the pointer this long on a category opens it
 
 Private $sSegment As String
 Private $sPidFile As String
@@ -75,6 +84,7 @@ Private $bBusy As Boolean                               ' a menu or a question o
 
 Private $hAppMenu As Menu
 Private $sAppMenuId As String
+Private $bFilling As Boolean                            ' the settings window is being made: its controls' events are not changes
 
 Private $aThemes As String[]
 Private $aIconDirs As String[]
@@ -98,10 +108,13 @@ Public Sub Main()
       Case "--at"
         Inc i
         If i < Args.Count Then sAt = Args[i]
+      Case "--settings"
+        sAt = "settings"
       Case "-h", "--help"
         Print "deskmenu --hidden [segment]   start it in the background"
         Print "deskmenu [segment]            open it at the pointer, or close it"
         Print "deskmenu --at x,y,w,h,side    open it beside a button on a panel at that side"
+        Print "deskmenu --settings           the Menu Settings window"
         Print "deskmenu -q [segment]         stop it"
         Quit 0
       Case Else
@@ -173,10 +186,10 @@ Private Sub MakeWindows()
   $hCats.Header = GridView.None
   $hCats.Grid = False
   $hCats.Mode = Select.Single
-  $hCats.Columns[0].Width = IconSize + 12
+  $hCats.Columns[0].Width = $iIconSize + 12
   $hCats.Columns[1].Expand = True
   $hCats.Columns[2].Width = 18
-  $hCats.Rows.Height = RowH
+  $hCats.Rows.Height = $iRowH
   $hCats.ScrollBar = Scroll.None
   $hCats.Expand = True                                  ' the categories at the top, the space under them empty
 
@@ -186,7 +199,7 @@ Private Sub MakeWindows()
 
   $hFoot = New Panel($hMain) As "Foot"
   $hFoot.Arrangement = Arrange.Horizontal
-  $hFoot.Height = IconSize + 12
+  $hFoot.Height = $iIconSize + 12
   $hFoot.Spacing = True
 
   $hSub = New Window As "Sub"
@@ -203,9 +216,9 @@ Private Sub MakeWindows()
   $hProgs.Header = GridView.None
   $hProgs.Grid = False
   $hProgs.Mode = Select.Single
-  $hProgs.Columns[0].Width = IconSize + 12
+  $hProgs.Columns[0].Width = $iIconSize + 12
   $hProgs.Columns[1].Expand = True
-  $hProgs.Rows.Height = RowH
+  $hProgs.Rows.Height = $iRowH
 
 End
 
@@ -223,15 +236,21 @@ Private Sub Open()
     Themed(Mode())
     Return
   Endif
+  If sAt Begins "settings" Then                         ' a right click on the logo
+    Close()
+    ShowSettings()
+    Return
+  Endif
   If $hMain.Visible Then
     Close()
     Return
   Endif
+  LoadLook()
   If AppsStamp() <> $sAppsStamp Then ReadApps()
   $hBox.Text = ""
   FillCats()
   SessionButtons()
-  $hMain.Resize(MainW, Max(MinMainH, $hBox.Height + $hCats.Rows.Count * RowH + 4 + 1 + $hFoot.Height + 5 * Desktop.Scale + 4))
+  $hMain.Resize($iMainW, Max($iMinH, $hBox.Height + $hCats.Rows.Count * $iRowH + 4 + 1 + $hFoot.Height + 5 * Desktop.Scale + 4))
   Place(sAt)
   $iCategory = -1
   $bInProgs = False
@@ -310,6 +329,28 @@ End
 
 ' ---------------------------------------------------------------- categories and programs
 
+'' Menu/... of deskmenu.conf, within sensible limits; the lists take the sizes
+Private Sub LoadLook()
+
+  Dim iIcon As Integer = Max(16, Min(64, CInt($hConf["Menu/IconSize", 22])))
+
+  If iIcon <> $iIconSize Then $cIcons = New Collection    ' the icons again at the new size
+  $iIconSize = iIcon
+  $iRowH = $iIconSize + 8
+  $iMinH = Max(300, Min(2000, CInt($hConf["Menu/Height", 560])))
+  $iMainW = Max(200, Min(800, CInt($hConf["Menu/Width", 290])))
+  $iSubW = Max(200, Min(1000, CInt($hConf["Menu/ProgramsWidth", 330])))
+  $iHoverMs = Max(0, Min(2000, CInt($hConf["Menu/HoverDelay", 180])))
+  $hCats.Rows.Count = 0
+  $hCats.Rows.Height = $iRowH
+  $hCats.Columns[0].Width = $iIconSize + 12
+  $hProgs.Rows.Count = 0
+  $hProgs.Rows.Height = $iRowH
+  $hProgs.Columns[0].Width = $iIconSize + 12
+  $hFoot.Height = Max(22, Min($iIconSize, 32)) + 12
+
+End
+
 Private Sub FillCats()
 
   Dim i As Integer
@@ -363,9 +404,9 @@ Private Sub PlaceSub()
   Dim hScreen As Screen = ScreenAt($hMain.X + 10, $hMain.Y + 10)
   Dim iX As Integer
 
-  $hSub.Resize(SubW, $hMain.Height)
+  $hSub.Resize($iSubW, $hMain.Height)
   iX = $hMain.X + $hMain.Width
-  If iX + SubW > hScreen.X + hScreen.Width Then iX = $hMain.X - SubW
+  If iX + $iSubW > hScreen.X + hScreen.Width Then iX = $hMain.X - $iSubW
   $hSub.Move(iX, $hMain.Y)
   If Not $hSub.Visible Then $hSub.Show()
   $hSub.Raise()
@@ -511,7 +552,7 @@ Public Sub Track_Timer()
   Dim aActive As Integer[]
 
   If iX >= $hCats.ScreenX And iX < $hCats.ScreenX + $hCats.Width And iY >= $hCats.ScreenY And iY < $hCats.ScreenY + $hCats.Height Then
-    iRow = (iY - $hCats.ScreenY) \ RowH
+    iRow = (iY - $hCats.ScreenY) \ $iRowH
     If iRow > $aCats.Max Then iRow = -1
   Endif
   If iRow >= 0 And iRow <> $iCategory Then
@@ -521,7 +562,7 @@ Public Sub Track_Timer()
       $iHoverRow = iRow
       $iHoverTicks = 1
     Endif
-    If $iHoverTicks >= 3 Then                           ' about 0.2 s: crossing a row on the way to the programs does not open it
+    If $iHoverTicks * $hTrack.Delay >= $iHoverMs Then   ' a moment: crossing a row on the way to the programs does not open it
       OpenCategory(iRow)
       $bInProgs = False
     Endif
@@ -879,6 +920,148 @@ Private Sub DesktopFile(sId As String) As String
 
 End
 
+' ---------------------------------------------------------------- the settings window
+
+'' Menu Settings: how the menu looks, which session buttons it has. Each change is saved at once; the menu shows it
+'' the next time it opens
+Private Sub ShowSettings()
+
+  Dim hWin As Window
+  Dim hRow, hSpring As Panel
+  Dim hLabel As Label
+  Dim hSpin As SpinBox
+  Dim hCheck As CheckBox
+  Dim hButton As Button
+  Dim aRow As String[]
+  Dim aItem As String[]
+
+  LoadLook()
+  If Not $aSession Then ReadSession()
+  $bFilling = True                                      ' setting a value raises Change and Click
+  hWin = New Window As "Settings"
+  hWin.Title = "Menu Settings - gsh desktop"
+  hWin.Arrangement = Arrange.Vertical
+  hWin.Spacing = True
+  hWin.Margin = True
+  hWin.Resizable = False
+  hWin.SkipTaskbar = True
+  hWin.Stacking = Window.Above
+
+  hLabel = New Label(hWin)
+  hLabel.Text = "How the menu looks"
+  hLabel.Font = Font["Bold"]
+  hLabel.AutoResize = True
+  ' key, text, value, minimum, maximum, step
+  For Each aRow In [["Height", "Height (at least), pixels", CStr($iMinH), "300", "2000", "20"], ["Width", "Width, pixels", CStr($iMainW), "200", "800", "10"], ["ProgramsWidth", "Programs window width, pixels", CStr($iSubW), "200", "1000", "10"], ["IconSize", "Icon size, pixels", CStr($iIconSize), "16", "64", "2"], ["HoverDelay", "Open a category after, milliseconds", CStr($iHoverMs), "0", "2000", "20"]]
+    hRow = New Panel(hWin)
+    hRow.Arrangement = Arrange.Horizontal
+    hRow.Spacing = True
+    hRow.Height = 32
+    hLabel = New Label(hRow)
+    hLabel.Text = aRow[1]
+    hLabel.Expand = True
+    hSpin = New SpinBox(hRow) As "LookSpin"
+    hSpin.Tag = aRow[0]
+    hSpin.MinValue = CInt(aRow[3])
+    hSpin.MaxValue = CInt(aRow[4])
+    hSpin.Step = CInt(aRow[5])
+    hSpin.Value = CInt(aRow[2])
+    hSpin.Width = 110
+  Next
+
+  hLabel = New Label(hWin)
+  hLabel.Text = "Session buttons"
+  hLabel.Font = Font["Bold"]
+  hLabel.AutoResize = True
+  For Each aItem In $aSession
+    hCheck = New CheckBox(hWin) As "SessionCheck"
+    hCheck.Text = Replace(aItem[1], "…", "")
+    hCheck.Tag = aItem[0]
+    hCheck.Value = Not SessionHidden(aItem[0])
+    hCheck.Height = 26
+  Next
+  hCheck = New CheckBox(hWin) As "LockCheck"
+  hCheck.Text = "Lock the screen on suspend"
+  hCheck.Value = LockOnSuspend()
+  hCheck.Height = 26
+
+  hRow = New Panel(hWin)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 34
+  hButton = New Button(hRow) As "LookDefaults"
+  hButton.Text = "Defaults"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground          ' set: gb.gtk3 draws a button's own text dark under the pointer
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  hButton = New Button(hRow) As "LookClose"
+  hButton.Text = "Close"
+  hButton.Width = 100
+  hButton.Background = &H4A6152                         ' mild green-grey, as the other questions
+  hButton.Foreground = &HF0F0F0
+  hButton.Default = True
+  hButton.Cancel = True
+
+  hWin.Resize(420, 32 * 5 + 26 * ($aSession.Count + 1) + 34 + 2 * 24 + 15 * Desktop.Scale - 10)
+  $bFilling = False
+  hWin.Center()
+  hWin.Show()
+  hWin.Activate()
+
+End
+
+Public Sub LookSpin_Change()
+
+  If $bFilling Or If Not Last.Tag Then Return
+  $hConf["Menu/" & Last.Tag] = Last.Value
+  $hConf.Save()
+
+End
+
+Public Sub SessionCheck_Click()
+
+  Dim aHidden As New String[]
+  Dim aItem As String[]
+
+  If $bFilling Then Return
+  For Each aItem In SessionList()
+    If aItem[0] = Last.Tag Then
+      If Not Last.Value Then aHidden.Add(aItem[0])
+    Else If SessionHidden(aItem[0]) Then
+      aHidden.Add(aItem[0])
+    Endif
+  Next
+  $hConf["Session/Hidden"] = aHidden.Join(",")
+  $hConf.Save()
+
+End
+
+Public Sub LockCheck_Click()
+
+  If $bFilling Then Return
+  $hConf["Session/LockOnSuspend"] = Last.Value
+  $hConf.Save()
+
+End
+
+Public Sub LookDefaults_Click()
+
+  Dim hWin As Window = Last.Window
+
+  $hConf.Clear("Menu")
+  $hConf.Save()
+  hWin.Close()
+  ShowSettings()                                        ' again, with the defaults
+
+End
+
+Public Sub LookClose_Click()
+
+  Last.Window.Close()
+
+End
+
 ' ---------------------------------------------------------------- the session buttons
 
 Private Sub SessionList() As String[][]
@@ -932,7 +1115,7 @@ Private Sub SessionButtons()
     hButton.Picture = Icon(aItem[2])
     If Not hButton.Picture Then hButton.Text = Left(aItem[1], 1)
     hButton.Foreground = Color.Foreground               ' set: gb.gtk3 draws a button's own text dark under the pointer
-    hButton.Resize(IconSize + 10, IconSize + 10)
+    hButton.Resize($hFoot.Height - 2, $hFoot.Height - 2)
   Next
 
 End
@@ -1010,73 +1193,20 @@ Catch
 
 End
 
-'' A right click on the bottom row: which buttons show, and the lock on suspend
+'' A right click on the bottom row: the settings window
 Public Sub Foot_Menu()
 
-  SessionSettings()
+  Close()
+  ShowSettings()
   Stop Event
 
 End
 
 Public Sub SessionItem_Menu()
 
-  SessionSettings()
+  Close()
+  ShowSettings()
   Stop Event
-
-End
-
-Private Sub SessionSettings()
-
-  Dim hMenu, hItem As Menu
-  Dim aItem As String[]
-
-  hMenu = New Menu($hMain, True)
-  hItem = New Menu(hMenu)
-  hItem.Text = "Show in the menu:"
-  hItem.Enabled = False
-  For Each aItem In $aSession
-    hItem = New Menu(hMenu) As "SessionShow"
-    hItem.Text = Replace(aItem[1], "…", "")
-    hItem.Tag = aItem[0]
-    hItem.Toggle = True
-    hItem.Checked = Not SessionHidden(aItem[0])
-  Next
-  hItem = New Menu(hMenu)                               ' a line
-  hItem = New Menu(hMenu) As "LockOnSuspend"
-  hItem.Text = "Lock the screen on suspend"
-  hItem.Toggle = True
-  hItem.Checked = LockOnSuspend()
-  $bBusy = True
-  hMenu.Popup()
-  $bBusy = False
-  $fShown = Timer
-
-End
-
-Public Sub LockOnSuspend_Click()
-
-  $hConf["Session/LockOnSuspend"] = Not LockOnSuspend()
-  $hConf.Save()
-
-End
-
-Public Sub SessionShow_Click()
-
-  Dim aHidden As New String[]
-  Dim aItem As String[]
-  Dim sAction As String = Last.Tag
-  Dim bShow As Boolean = Not SessionHidden(sAction)    ' as it was: the click turns it over
-
-  For Each aItem In SessionList()
-    If aItem[0] = sAction Then
-      If bShow Then aHidden.Add(aItem[0])
-    Else If SessionHidden(aItem[0]) Then
-      aHidden.Add(aItem[0])
-    Endif
-  Next
-  $hConf["Session/Hidden"] = aHidden.Join(",")
-  $hConf.Save()
-  SessionButtons()
 
 End
 
@@ -1201,7 +1331,7 @@ End
 
 ' ---------------------------------------------------------------- icons of the theme
 
-'' An icon of the theme by name, or a file, IconSize square
+'' An icon of the theme by name, or a file, $iIconSize square
 Private Sub Icon(sIcon As String) As Picture
 
   Dim sPath, sDir, sExt As String
@@ -1226,7 +1356,7 @@ Private Sub Icon(sIcon As String) As Picture
   Endif
   If sPath Then
     Try hImage = Image.Load(sPath)
-    If hImage And If hImage.Width <> IconSize Or hImage.Height <> IconSize Then hImage = hImage.Stretch(IconSize, IconSize)
+    If hImage And If hImage.Width <> $iIconSize Or hImage.Height <> $iIconSize Then hImage = hImage.Stretch($iIconSize, $iIconSize)
   Endif
   If hImage Then
     $cIcons[sIcon] = hImage.Picture

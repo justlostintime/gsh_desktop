@@ -739,22 +739,37 @@ Public Sub Launcher_Click()
 End
 
 '' The applications menu is deskmenu, a program of its own: told where the logo is (a request file), then woken by
-'' SIGUSR1; started with the same place when it does not run
+'' SIGUSR1; started with the same request when it does not run
 Public Sub Apps_Click()
+
+  AskMenu(CStr($hLauncher.ScreenX) & "," & CStr($hLauncher.ScreenY) & "," & CStr($hLauncher.Width) & "," & CStr($hLauncher.Height) & "," & $sSide)
+
+End
+
+'' A right click on the logo: deskmenu's Menu Settings window
+Public Sub Apps_Menu()
+
+  AskMenu("settings")
+  Stop Event
+
+End
+
+Private Sub AskMenu(sRequest As String)
 
   Dim sMenu As String = Application.Path &/ "deskmenu"
   Dim sRun As String = If(Env["XDG_RUNTIME_DIR"], Env["XDG_RUNTIME_DIR"], File.Dir(Temp$()))
-  Dim sAt, sPid As String
+  Dim sPid As String
 
   If Not Exist(sMenu) Then sMenu = System.Find("deskmenu")
   If Not sMenu Then Return
-  sAt = CStr($hLauncher.ScreenX) & "," & CStr($hLauncher.ScreenY) & "," & CStr($hLauncher.Width) & "," & CStr($hLauncher.Height) & "," & $sSide
   Try sPid = Trim(File.Load(sRun &/ "deskmenu-" & $sSegment & ".pid"))
   If sPid And If Exist("/proc" &/ sPid &/ "cmdline") And If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "deskmenu") Then
-    File.Save(sRun &/ "deskmenu-" & $sSegment & ".request", sAt)
+    File.Save(sRun &/ "deskmenu-" & $sSegment & ".request", sRequest)
     Exec ["kill", "-USR1", sPid]
+  Else If sRequest = "settings" Then
+    Start([sMenu, "--settings", $sSegment])
   Else
-    Start([sMenu, "--at", sAt, $sSegment])
+    Start([sMenu, "--at", sRequest, $sSegment])
   Endif
 
 Catch
