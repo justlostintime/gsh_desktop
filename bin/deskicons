@@ -152,7 +152,7 @@ Public Sub Main()
   $hReload.Delay = 400
   $hBackReload = New Timer As "BackReload"
   $hBackReload.Delay = 300
-  $hBackWatch = Exec ["gsettings", "monitor", "org.mate.background"] For Read As "BackWatch"
+  $hBackWatch = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", "org.mate.background"] For Read As "BackWatch"   ' ends with us, a crash too
   $hScan = New Timer As "Scan"
   $hScan.Delay = 3000
   $hScan.Start()
@@ -1960,6 +1960,12 @@ Private Sub SignalRunning(sSignal As String) As Boolean
   If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "deskicons") = 0 Then Return False
   If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
   Return True
+
+End
+
+Public Sub Win_Close()
+
+  Stop Event                                            ' Alt+F4 on the desktop: it stays; deskicons -q ends it
 
 End
 

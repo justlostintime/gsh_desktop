@@ -16,7 +16,12 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 - `bin/deskd` - the desktop daemon. It watches the X11 desktop (windows, the active window, workspaces and the
   light/dark theme), publishes the state as variables in the desktop's segment and runs handler scripts in
   `~/.gshdesktop/handlers/` when something happens. `deskd [-v] [segment]` runs it, `deskd -q [segment]` stops it,
-  `deskd -p [segment]` prints what it publishes. It refuses a Wayland session.
+  `deskd -p [segment]` prints what it publishes. It refuses a Wayland session. It also keeps the desktop running:
+  when deskicons, deskpanel, deskmenu or desklaunch ends without being stopped (its pid file is still there, its
+  process gone: a crash or a kill), deskd starts it again with the session's environment, at most three times in a
+  minute, then gives up with a notification until the program is started again (`Keep/Programs` in
+  `config/desktop.conf` lists them). Each restart is in `deskd.log`, with what the program printed as it died. The
+  panel does the same for deskd.
 - `bin/deskwin` - window actions, straight through X11 (deskd does not have to run):
   `list`, `activate`, `close`, `minimize|maximize|fullscreen|sticky|shade <window> [on|off|toggle]`,
   `move <window> x y [w h]`, `resize <window> w h`, `send <window> <workspace>`, `workspace [n]`,

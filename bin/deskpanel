@@ -140,6 +140,9 @@ Private $sMenuId As String
 
 Private $hRefresh As Timer
 Private $hAttach As Timer
+Private $sDeskdSeen As String                           ' deskd's pid last seen running, or "start:<Timer>:<dead pid>" being started
+Private $aDeskdTimes As New Float[]                     ' when it was started again
+Private $sDeskdGaveUp As String                         ' the pid it died with when the panel gave up on it
 Private $hTick As Timer
 Private $sDrawn As String                               ' what the buttons show now: redraw only when it changes
 Private $bFilling As Boolean                            ' setting a toggle button's Value raises Click: not a user's click
@@ -1275,6 +1278,7 @@ End
 
 Public Sub Attach_Timer()
 
+  KeepDeskd()
   If Not Attach() Then Return
   If Mode() <> Env["DESKPANEL_MODE"] Then Themed(Mode())
   If Shm.Exist("deskpid") And If $sPid <> CStr(Shm["deskpid"]) Then
@@ -1285,6 +1289,58 @@ Public Sub Attach_Timer()
     Try Shm.Notify("desklaunchpinned", $hWatch, "Changed")   ' the launcher may have started after us
     Fill()
   Endif
+
+End
+
+'' deskd keeps the other programs running; the panel keeps deskd: when its pid file is there and its process gone
+'' (crashed, killed; -q removes the file), it is started again, three times in a minute at most
+Private Sub KeepDeskd()
+
+  Dim sDir As String = If(Env["XDG_RUNTIME_DIR"], Env["XDG_RUNTIME_DIR"], "/tmp")
+  Dim sPid, sCommand, sPath As String
+  Dim aKept As New Float[]
+  Dim fTime As Float
+  Dim aCommand As String[]
+
+  Try sPid = Trim(File.Load(sDir &/ "deskd-" & User.Name & "-" & $sSegment & ".pid"))
+  If Not sPid Then                                      ' stopped on purpose, or not started
+    $sDeskdSeen = ""
+    Return
+  Endif
+  Try sCommand = File.Load("/proc" &/ sPid &/ "cmdline")
+  If InStr(sCommand, "deskd") Then
+    $sDeskdSeen = sPid
+    If $sDeskdGaveUp And If $sDeskdGaveUp <> sPid Then   ' started by hand: kept again, counted afresh
+      $sDeskdGaveUp = ""
+      $aDeskdTimes.Clear()
+    Endif
+    Return
+  Endif
+  If $sDeskdSeen Begins "start:" Then                   ' started again: its pid file comes in a few seconds
+    If sPid = Split($sDeskdSeen, ":")[2] And If Timer - CFloat(Split($sDeskdSeen, ":")[1]) < 30 Then Return   ' not yet
+  Else If $sDeskdSeen <> sPid Then                      ' one this panel never saw running: an old file
+    Return
+  Endif
+  If $sDeskdGaveUp Then Return
+  For Each fTime In $aDeskdTimes
+    If Timer - fTime < 60 Then aKept.Add(fTime)
+  Next
+  If aKept.Count >= 3 Then
+    $sDeskdGaveUp = sPid
+    Error "deskpanel: deskd keeps ending, not started again"
+    Try Exec ["notify-send", "-u", "critical", "-i", "dialog-error", "deskd keeps crashing", "It was started again 3 times in a minute and ended each time; the panel gives up. Its log: ~/.gshdesktop/deskd.log"]
+    Return
+  Endif
+  aKept.Add(Timer)
+  $aDeskdTimes = aKept
+  sPath = Application.Path &/ "deskd"
+  If Not Exist(sPath) Then sPath = System.Find("deskd")
+  If Not sPath Then Return
+  aCommand = ["setsid", "-f", sPath]
+  If $sSegment <> User.Name & "desk" Then aCommand.Add($sSegment)
+  Error "deskpanel: deskd (pid "; sPid; ") ended without being stopped: started again"
+  $sDeskdSeen = "start:" & CStr(Timer) & ":" & sPid
+  Start(aCommand)
 
 End
 
@@ -1724,7 +1780,7 @@ End
 
 Private Sub VolumeSubscribe()
 
-  Try $hVolEvents = Exec ["pactl", "subscribe"] For Read As "VolEvents"
+  Try $hVolEvents = Exec ["setpriv", "--pdeathsig", "TERM", "pactl", "subscribe"] For Read As "VolEvents"   ' ends with us, a crash too
   If Error Then $hVolRestart.Start()
 
 End

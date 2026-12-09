@@ -44,6 +44,13 @@
 ' DESK_TITLE, DESK_WORKSPACE and DESK_THEME. A handler can be any program; one written as a Gambas script
 ' (#!/usr/bin/env -S gsh -u --) reads the variables above as shown.
 '
+' The keeper: deskd starts the desktop's programs again when one ends without being stopped: deskicons, deskpanel,
+' deskmenu and desklaunch (Keep/Programs in config/desktop.conf). Each keeps a pid file in $XDG_RUNTIME_DIR; -q, or
+' a signal, removes it. A program seen running whose pid file is still there with its process gone has crashed or
+' was killed: started again (env -C $HOME, setsid), with deskd's environment, the session's. Three times in a
+' minute and deskd gives up on it, with a notification, until it runs again. Every restart is in the log; what the
+' program printed as it died is there too (its output goes to the log). The panel does the same for deskd.
+'
 ' X11 only: on Wayland other programs' windows can not be watched. Needs gb.desktop and gb.desktop.x11.
 '
 ' Copyright (C) 2026 Brian G
@@ -85,6 +92,10 @@ Private Const DeskModes As String = "dark,light,system"
 Private $hLog As File                                   ' the log, when deskd runs on a terminal; else stdout is the log
 Private $bLogOut As Boolean                             ' stdout and stderr are the log
 Private Const LogMax As Long = 1000000                  ' bytes: a bigger log is moved to .log.1 at the start
+Private Const KeepDefault As String = "deskicons,deskpanel,deskmenu,desklaunch"
+Private Const KeepDelay As Integer = 2000                ' ms between looks at the kept programs
+Private Const KeepTries As Integer = 3                   ' restarts of one program in KeepWindow seconds, then deskd gives up
+Private Const KeepWindow As Integer = 60
 
 Private $hWatcher As DesktopWatcher
 Private $hScan As Timer
@@ -102,6 +113,12 @@ Private $iCurrent As Integer                            ' the workspace given to
 Private $sTheme As String                               ' dark or light
 Private $sThemeName As String                           ' the GTK theme of MATE
 Private $aMonitors As New Process[]                     ' gsettings monitor: tell us when the theme changes
+
+' The keeper
+Private $hKeep As Timer
+Private $cKeepSeen As New Collection                    ' program -> its pid last seen running, or "start:<Timer>:<dead pid>" being started
+Private $cKeepTimes As New Collection                   ' program -> Float[] the times it was started again
+Private $cKeepGaveUp As New Collection                  ' program -> the pid it died with when deskd gave up
 
 Public Sub Main()
 
@@ -181,6 +198,9 @@ Public Sub Main()
   $hTheme.Delay = 100
   Monitor("org.mate.interface")                         ' the GTK theme MATE gives applications
   Monitor("org.gnome.desktop.interface")                ' color-scheme, which the desktop portal reports
+  $hKeep = New Timer As "Keep"
+  $hKeep.Delay = KeepDelay
+  $hKeep.Start()
   ' Main returns: the watcher and the caught signals keep the event loop running
 
 End
@@ -372,7 +392,7 @@ Private Sub Monitor(sSchema As String)
 
   Dim hProcess As Process
 
-  Try hProcess = Exec ["gsettings", "monitor", sSchema] For Read As "Monitor"
+  Try hProcess = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", sSchema] For Read As "Monitor"   ' setpriv: it ends with us, a crash too
   If Not Error Then $aMonitors.Add(hProcess)
 
 End
@@ -621,6 +641,115 @@ Public Sub Application_Signal(iSignal As Integer)
 
 End
 
+' ---------------------------------------------------------------- the keeper
+
+'' The programs kept running, by name
+Private Sub KeepPrograms() As String[]
+
+  Dim sList As String = KeepDefault
+
+  If $hConf Then sList = $hConf["Keep/Programs", KeepDefault]
+  Return Split(sList, ",", "", True)
+
+End
+
+'' The pid in a program's pid file, "" when there is no file: stopped on purpose, or never started
+Private Sub KeepPid(sProgram As String) As String
+
+  Dim sDir As String = Env["XDG_RUNTIME_DIR"]
+  Dim sPid As String
+
+  If Not sDir Or If Not IsDir(sDir) Then sDir = "/tmp"
+  Try sPid = Trim(File.Load(sDir &/ sProgram & "-" & $sSegment & ".pid"))
+  Return sPid
+
+End
+
+'' Alive and that program: a pid can be given to another process after a while
+Private Sub KeepAlive(sProgram As String, sPid As String) As Boolean
+
+  Dim sCommand As String
+
+  If Not sPid Then Return False
+  Try sCommand = File.Load("/proc" &/ sPid &/ "cmdline")
+  Return InStr(sCommand, sProgram) > 0
+
+End
+
+Public Sub Keep_Timer()
+
+  Dim sProgram, sPid As String
+  Dim aStart As String[]
+
+  For Each sProgram In KeepPrograms()
+    sPid = KeepPid(sProgram)
+    If Not sPid Then                                    ' stopped with -q, or not started at all: left alone
+      If $cKeepSeen.Exist(sProgram) Then $cKeepSeen.Remove(sProgram)
+      Continue
+    Endif
+    If KeepAlive(sProgram, sPid) Then
+      $cKeepSeen[sProgram] = sPid
+      If $cKeepGaveUp.Exist(sProgram) And If $cKeepGaveUp[sProgram] <> sPid Then   ' started by hand: kept again, counted afresh
+        $cKeepGaveUp.Remove(sProgram)
+        If $cKeepTimes.Exist(sProgram) Then $cKeepTimes.Remove(sProgram)
+      Endif
+      Continue
+    Endif
+    ' its pid file is there, its process gone: crashed or killed. Only one this deskd saw running (no old files)
+    If CStr($cKeepSeen[sProgram]) Begins "start:" Then  ' started again: its new pid file comes in a few seconds
+      aStart = Split($cKeepSeen[sProgram], ":")
+      If sPid = aStart[2] Then                          ' the old pid still: not started yet
+        If Timer - CFloat(aStart[1]) < 30 Then Continue
+        Note(sProgram & " did not start: no new pid after 30 seconds")
+      Endif                                             ' a new pid, dead already: it started and ended at once
+    Else If $cKeepSeen[sProgram] <> sPid Then
+      Continue
+    Endif
+    If $cKeepGaveUp.Exist(sProgram) Then Continue
+    KeepRestart(sProgram, sPid)
+  Next
+
+End
+
+Private Sub KeepRestart(sProgram As String, sPid As String)
+
+  Dim aTimes As Float[]
+  Dim aKept As New Float[]
+  Dim fTime As Float
+  Dim sPath As String
+  Dim aCommand As String[]
+
+  aTimes = $cKeepTimes[sProgram]
+  If aTimes Then
+    For Each fTime In aTimes
+      If Timer - fTime < KeepWindow Then aKept.Add(fTime)
+    Next
+  Endif
+  If aKept.Count >= KeepTries Then
+    $cKeepGaveUp[sProgram] = sPid
+    Note(sProgram & " (pid " & sPid & ") ended again: it ended " & CStr(KeepTries + 1) & " times in a minute, not started again until it runs")
+    Try Exec ["notify-send", "-u", "critical", "-i", "dialog-error", sProgram & " keeps crashing", "It was started again " & CStr(KeepTries) & " times in a minute and ended each time; deskd gives up. Its messages are in " & LogPath()]
+    Return
+  Endif
+  aKept.Add(Timer)
+  $cKeepTimes[sProgram] = aKept
+
+  sPath = Application.Path &/ sProgram                  ' next to deskd, as install.sh puts them
+  If Not Exist(sPath) Then sPath = System.Find(sProgram)
+  If Not sPath Then
+    Note(sProgram & " (pid " & sPid & ") ended, but it cannot be found to start again")
+    Return
+  Endif
+  aCommand = ["setsid", "-f", "env", "-C", User.Home, sPath]
+  If sProgram = "deskmenu" Or sProgram = "desklaunch" Then aCommand.Add("--hidden")   ' they wait unseen
+  If $sSegment <> User.Name & "desk" Then aCommand.Add($sSegment)
+  Note(sProgram & " (pid " & sPid & ") ended without being stopped: started again (" & CStr(aKept.Count) & " in the last minute)")
+  $cKeepSeen[sProgram] = "start:" & CStr(Timer) & ":" & sPid
+  Try Exec aCommand Wait
+  If Error Then Note("cannot start " & sProgram & ": " & Error.Text)
+
+End
+
 '' Free the variables, which describe a desktop no longer watched, and leave the segment, once
 Private Sub Finish()
 
@@ -633,6 +762,7 @@ Private Sub Finish()
   If $hSettle Then $hSettle.Stop()
   If $hTitle Then $hTitle.Stop()
   If $hTheme Then $hTheme.Stop()
+  If $hKeep Then $hKeep.Stop()
   For Each hProcess In $aMonitors
     Try hProcess.Kill()
   Next
