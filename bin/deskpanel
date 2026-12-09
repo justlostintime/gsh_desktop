@@ -1968,7 +1968,7 @@ Private Sub VolumePopup()
   Dim hButton As Button
   Dim aSinks As String[][]
   Dim aSink As String[]
-  Dim iX, iY, iH As Integer
+  Dim iX, iY, iH, iW, iGaps As Integer
 
   If $hVolWin And If $hVolWin.Visible Then
     $hVolWin.Hide()
@@ -2004,6 +2004,7 @@ Private Sub VolumePopup()
   $hVolLabel.Width = 48
   $hVolLabel.Alignment = Align.Right
   iH = 34
+  iW = 340
 
   aSinks = Sinks()
   If aSinks.Count > 1 Then
@@ -2013,17 +2014,19 @@ Private Sub VolumePopup()
     hLabel.Height = 22
     $hVolOutputs = New Panel($hVolWin)                  ' the radio buttons of one panel are one group
     $hVolOutputs.Arrangement = Arrange.Vertical
-    $hVolOutputs.AutoResize = True
+    $hVolOutputs.Height = 28 * aSinks.Count             ' sized: AutoResize shrank it to the radio buttons' own small width
     $bFilling = True
     For Each aSink In aSinks
+      iW = Max(iW, $hVolWin.Font.TextWidth(aSink[1]) + 60)   ' the longest name, the circle and the margins
       hRadio = New RadioButton($hVolOutputs) As "VolOutput"
       hRadio.Text = aSink[1]
       hRadio.Tag = aSink[0]
-      hRadio.Height = 26
+      hRadio.Height = 28
       hRadio.Value = aSink[0] = $sSink
     Next
     $bFilling = False
-    iH += 22 + 26 * aSinks.Count + 2 * 5 * Desktop.Scale
+    iH += 22 + 28 * aSinks.Count
+    iGaps += 2
   Endif
 
   hRow = New Panel($hVolWin)
@@ -2037,11 +2040,12 @@ Private Sub VolumePopup()
     hButton.Width = hButton.Font.TextWidth(hButton.Text) + 32
     hButton.Foreground = Color.ButtonForeground        ' set: gb.gtk3 draws a button's own text dark under the pointer
   Endif
-  iH += 32 + 5 * Desktop.Scale + 2 * 6 * Desktop.Scale
+  iH += 32
+  iGaps += 1
 
   $fVolTouched = 0
   VolumeShow()
-  $hVolWin.Resize(340, iH)
+  $hVolWin.Resize(Min(iW, 560), iH + (iGaps + 2) * Desktop.Scale)   ' the spacing between the rows, the margin above and below
 
   ' beside the button: above it on a bottom panel, under it on a top one, beside it at a side; inside the screen
   Select Case $sSide
