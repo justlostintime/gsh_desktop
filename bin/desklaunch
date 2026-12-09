@@ -476,10 +476,10 @@ Private Sub Start(iRow As Integer)
 
 End
 
-'' env with the environment desklaunch was started with: not its colours, not its own variables
+'' env with the environment desklaunch was started with, in your home folder: not its colours, not its own variables
 Private Sub CleanEnv() As String[]
 
-  Dim aCmd As String[] = ["env", "-u", "DESKLAUNCH_MODE", "-u", "DESKLAUNCH_SHOW", "-u", "DESKLAUNCH_SYSTEM_THEME", "-u", "GTK_THEME"]
+  Dim aCmd As String[] = ["env", "-C", User.Home, "-u", "DESKLAUNCH_MODE", "-u", "DESKLAUNCH_SHOW", "-u", "DESKLAUNCH_SYSTEM_THEME", "-u", "GTK_THEME"]
 
   If Env["DESKLAUNCH_SYSTEM_THEME"] Then aCmd.Add("GTK_THEME=" & Env["DESKLAUNCH_SYSTEM_THEME"])
   Return aCmd

@@ -1429,9 +1429,10 @@ Public Sub ShowDesktop_Click()
 End
 
 '' Start a program with the environment the panel was started with: not its colours, not its own variables
+'' Starts a program in your home folder (a .desktop Path= still wins), without the panel's own colours
 Private Sub Start(aProgram As String[])
 
-  Dim aCmd As String[] = ["env", "-u", "DESKPANEL_MODE", "-u", "DESKPANEL_SYSTEM_THEME", "-u", "GTK_THEME"]
+  Dim aCmd As String[] = ["env", "-C", User.Home, "-u", "DESKPANEL_MODE", "-u", "DESKPANEL_SYSTEM_THEME", "-u", "GTK_THEME"]
 
   If Env["DESKPANEL_SYSTEM_THEME"] Then aCmd.Add("GTK_THEME=" & Env["DESKPANEL_SYSTEM_THEME"])
   aCmd.Insert(aProgram)
