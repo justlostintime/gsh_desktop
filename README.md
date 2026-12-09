@@ -72,8 +72,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   a button for each window on the current workspace (click: to the front, or minimize when in front; right click:
   minimize/restore, maximize, move to another workspace, close), the workspaces, a network button (NetworkManager through `nmcli`: the icon shows wired, Wi-Fi signal, limited or
   offline; a click opens every device by kind, wired, Wi-Fi with its switch and networks, mobile broadband, Bluetooth,
-  VPN, other programs' devices shown only, with Connect/Disconnect, a password box for a new Wi-Fi network, the
-  Networking switch and Reset Network, Network Settings), a sound button (the default output's volume: a click opens a slider with mute
+  VPN, other programs' devices shown only, with Connect/Disconnect, a password box for a new Wi-Fi network (and for a
+  saved one whose password changed), the Networking switch and Reset Network, Network Settings; a notification when
+  a connection comes up or goes down: it replaces nm-applet, which you can turn off in Startup Applications), a sound button (the default output's volume: a click opens a slider with mute
   and the outputs to choose from, the wheel louder or softer, a middle click mutes; `pactl`, PipeWire or PulseAudio), the system tray (the XApp status icons from D-Bus, and the
   old X11 tray, taken over from any other tray) and a clock. At login it puts the pointer in the middle of its screen, the primary one. A dock window: on every workspace, above the
   others, and maximized windows stay clear of it. `deskpanel -q` stops it. A right click on an empty part: its

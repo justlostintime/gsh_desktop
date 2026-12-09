@@ -18,7 +18,9 @@
 ' limited, offline. A click opens every device by kind with Connect or Disconnect, Wi-Fi with its switch and networks
 ' (a new secured one asks its password), mobile broadband, Bluetooth, VPNs, the devices of other programs (shown only),
 ' the Networking switch and Reset Network (off, then on again by itself), Network Settings. A right click: Wi-Fi on or
-' off, networking on or off, reset, settings. It follows every change (nmcli monitor).
+' off, networking on or off, reset, settings. It follows every change (nmcli monitor), with a notification when a
+' connection comes up or goes down (not the members of a bridge, nor the bridges of Docker or libvirt). A saved network
+' that wants a password again (it changed) asks for it: the panel does what nm-applet did, which can be turned off.
 '
 ' The sound button (before the tray, when pactl is there: PipeWire or PulseAudio) shows the volume of the default
 ' output: a click opens the slider, mute and the outputs to choose from; the wheel makes it louder or softer by 5 %,
@@ -144,6 +146,7 @@ Private $aNetWifi As String[][]                         ' [ssid, signal, securit
 Private $sNetWifiDev As String                          ' the Wi-Fi device
 Private $hNetEvents As Process                          ' nmcli monitor: a line for each change
 Private $hNetRead As Timer
+Private $cNetUp As Collection                           ' the connections up at the last look: uuid -> "name (device)"
 Private $hNetRestart As Timer
 Private $hNetRescan As Timer                            ' the Wi-Fi list again, a moment after a scan was asked for
 Private $fNetHidden As Float
@@ -2405,6 +2408,7 @@ Private Sub NetRead()
   Dim aDev, aNet As String[]
   Dim iSignal As Integer = -1
   Dim aTips As New String[]
+  Dim cExternal As New Collection
 
   If Not $hNet Then Return
   aGeneral = Nm(["-f", "STATE,CONNECTIVITY", "general"])
@@ -2414,6 +2418,7 @@ Private Sub NetRead()
   Endif
   For Each aDev In Nm(["-f", "DEVICE,TYPE,STATE,CONNECTION", "device"])
     If aDev.Count < 4 Then Continue
+    If InStr(aDev[2], "externally") Then cExternal[aDev[0]] = True
     If aDev[0] = aRoute[0] Then sType = aDev[1]
     If aDev[2] = "connected" And If aDev[1] <> "loopback" Then
       If aDev[1] = "ethernet" Or If aDev[1] = "wifi" Or If aDev[1] = "bridge" Or If aDev[1] = "bond" Or If aDev[1] = "vlan" Or If aDev[1] = "vpn" Or If aDev[1] = "wireguard" Then aTips.Add(aDev[3] & " (" & aDev[0] & ")")
@@ -2466,6 +2471,52 @@ Private Sub NetRead()
     $hNet.Foreground = TextColor()
   Endif
   $hNet.Tooltip = sTip
+  If sState Then NetChanges(cExternal)
+
+End
+
+'' A notification for each connection that came up or went down since the last look, as nm-applet gave. Only what
+'' you would call a connection: wired, Wi-Fi, mobile, Bluetooth, VPN, WireGuard, a bridge or bond of your own; not
+'' a bridge's members, nor the bridges and tunnels other programs make (Docker, libvirt, Tailscale)
+Private Sub NetChanges(cExternal As Collection)
+
+  Dim cUp As New Collection
+  Dim aCon As String[]
+  Dim sUuid As String
+
+  For Each aCon In Nm(["-f", "UUID,TYPE,NAME,DEVICE,STATE,SLAVE", "connection", "show", "--active"])
+    If aCon.Count < 6 Or If aCon[4] <> "activated" Or If aCon[5] Then Continue
+    If Not ["802-3-ethernet", "802-11-wireless", "gsm", "cdma", "bluetooth", "vpn", "wireguard", "bridge", "bond", "team", "vlan", "pppoe"].Exist(aCon[1]) Then Continue
+    If aCon[3] And If cExternal.Exist(aCon[3]) Then Continue
+    cUp[aCon[0]] = aCon[2] & If(aCon[3], " (" & aCon[3] & ")", "") & "\t" & aCon[1]
+  Next
+  If $cNetUp Then                                       ' not at the first look: what was up at login is no news
+    For Each cUp
+      If Not $cNetUp.Exist(cUp.Key) Then NetTell("Connected", cUp[cUp.Key])
+    Next
+    For Each $cNetUp
+      sUuid = $cNetUp.Key
+      If Not cUp.Exist(sUuid) Then NetTell("Disconnected", $cNetUp[sUuid])
+    Next
+  Endif
+  $cNetUp = cUp
+
+End
+
+Private Sub NetTell(sWhat As String, sCon As String)
+
+  Dim aCon As String[] = Split(sCon, "\t")
+  Dim sIcon As String
+
+  Select Case aCon[1]
+    Case "802-11-wireless"
+      sIcon = If(sWhat = "Connected", "network-wireless", "network-wireless-offline")
+    Case "vpn", "wireguard"
+      sIcon = If(sWhat = "Connected", "network-vpn", "network-vpn-disconnected")
+    Case Else
+      sIcon = If(sWhat = "Connected", "network-wired", "network-wired-disconnected")
+  End Select
+  Try Exec ["notify-send", "-a", "Network", "-i", sIcon, "-h", "string:x-canonical-private-synchronous:deskpanel-net-" & aCon[0], sWhat, aCon[0]]
 
 End
 
@@ -2583,7 +2634,7 @@ Private Sub NetSettings()
 End
 
 '' An nmcli action in the background; when it fails, a notification says why
-Private Sub NetJob(aCmd As String[], sWhat As String, Optional sPassFile As String, Optional sDropUuid As String)
+Private Sub NetJob(aCmd As String[], sWhat As String, Optional sPassFile As String, Optional sDropUuid As String, Optional sAskSsid As String, Optional sAskUuid As String)
 
   Dim hProcess As Process
 
@@ -2592,7 +2643,7 @@ Private Sub NetJob(aCmd As String[], sWhat As String, Optional sPassFile As Stri
     NetNotify(sWhat, Error.Text)
     Return
   Endif
-  hProcess.Tag = [sWhat, "", sPassFile, sDropUuid]
+  hProcess.Tag = [sWhat, "", sPassFile, sDropUuid, sAskSsid, sAskUuid]
 
 End
 
@@ -2610,6 +2661,12 @@ Public Sub NetJob_Kill()
 
   If aTag[2] Then Try Kill aTag[2]                      ' the password, never left on disk
   If Last.Value <> 0 Then
+    If aTag[5] And If InStr(LCase(aTag[1]), "secret") Then   ' a saved network whose password changed: ask, and again
+      NetWithPassword(aTag[4], aTag[5], aTag[0], "")
+      $hNetRead.Restart()
+      Return
+    Endif
+    If InStr(LCase(aTag[1]), "secret") Then aTag[1] &= "\nNo program asks for its password: save it in Network Settings."
     If aTag[3] Then Try Exec ["nmcli", "connection", "delete", "uuid", aTag[3]]   ' a new network that did not connect: not kept with a wrong password
     NetNotify(aTag[0], Trim(aTag[1]))
   Endif
@@ -3024,7 +3081,7 @@ End
 Public Sub NetWifi_Click()
 
   Dim aNet As String[]
-  Dim sSec, sKey, sPass, sFile, sUuid, sOut As String
+  Dim sSec, sKey, sPass, sUuid, sOut As String
 
   If Not $aNetWifi Or If $hNetWifi.Row < 0 Or If $hNetWifi.Row > $aNetWifi.Max Then Return
   aNet = $aNetWifi[$hNetWifi.Row]
@@ -3034,7 +3091,7 @@ Public Sub NetWifi_Click()
     Return
   Endif
   If aNet[4] Then
-    NetJob(["nmcli", "connection", "up", "uuid", aNet[4]], "Connect to " & aNet[0])
+    NetJob(["nmcli", "connection", "up", "uuid", aNet[4]], "Connect to " & aNet[0], "", "", aNet[0], aNet[4])   ' asks if it wants a password
     Return
   Endif
   sSec = aNet[2]
@@ -3055,10 +3112,22 @@ Public Sub NetWifi_Click()
     NetNotify("Connect to " & aNet[0], sOut)
     Return
   Endif
+  NetWithPassword(aNet[0], sUuid, "Connect to " & aNet[0], sPass, True)
+
+End
+
+'' Connect a Wi-Fi connection with a password (asked when not given). It goes to nmcli in a file only you can read,
+'' removed when nmcli ends. A new connection (bDrop) that does not connect is deleted, not kept with a wrong password
+Private Sub NetWithPassword(sSsid As String, sUuid As String, sWhat As String, sPass As String, Optional bDrop As Boolean)
+
+  Dim sFile As String
+
+  If Not sPass Then sPass = NetPassword(sSsid)
+  If Not sPass Then Return
   sFile = If(Env["XDG_RUNTIME_DIR"], Env["XDG_RUNTIME_DIR"], Temp$()) &/ "deskpanel-wifi-" & CStr(Application.Id)
   Exec ["sh", "-c", "umask 077; : > \"$1\"", "sh", sFile] Wait
   File.Save(sFile, "802-11-wireless-security.psk:" & sPass & "\n")
-  NetJob(["nmcli", "connection", "up", "uuid", sUuid, "passwd-file", sFile], "Connect to " & aNet[0], sFile, sUuid)
+  NetJob(["nmcli", "connection", "up", "uuid", sUuid, "passwd-file", sFile], sWhat, sFile, If(bDrop, sUuid, ""))
 
 End
 
