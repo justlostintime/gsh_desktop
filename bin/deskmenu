@@ -576,6 +576,20 @@ Private Sub AppMenu(sId As String)
   hItem = New Menu($hAppMenu) As "AppMenu"
   hItem.Text = "Add to Desktop"
   hItem.Tag = "desktop"
+  hItem = New Menu($hAppMenu) As "AppMenu"
+  If IsPinned(sId) Then
+    hItem.Text = "Unpin from Panel"
+    hItem.Tag = "unpin"
+  Else
+    hItem.Text = "Pin to Panel"
+    hItem.Tag = "pin"
+  Endif
+  If System.Find("mate-desktop-item-edit") Then
+    hItem = New Menu($hAppMenu)                         ' a line
+    hItem = New Menu($hAppMenu) As "AppMenu"
+    hItem.Text = "Edit Menu Entry…"
+    hItem.Tag = "edit"
+  Endif
   $bBusy = True
   $hAppMenu.Popup()
   $bBusy = False
@@ -591,7 +605,57 @@ Public Sub AppMenu_Click()
       Launch($sAppMenuId)
     Case "desktop"
       AddToDesktop(DesktopFile($sAppMenuId))
+    Case "pin", "unpin"
+      Pin(Last.Tag, $sAppMenuId)
+    Case "edit"
+      EditEntry($sAppMenuId)
   End Select
+
+End
+
+'' The pins are the launcher's (desklaunch): it shares them in the desktop's segment
+Private Sub IsPinned(sId As String) As Boolean
+
+  Dim vId As Variant
+
+  If Not Attach() Or If Not Shm.Exist("desklaunchpinned") Then Return False
+  For Each vId In Shm["desklaunchpinned"]               ' a ShmArray: read through
+    If CStr(vId) = sId Then Return True
+  Next
+  Return False
+
+End
+
+'' Asks the launcher to pin or unpin: it keeps the pins, the panel shows them
+Private Sub Pin(sOp As String, sId As String)
+
+  Dim sLaunch As String = Application.Path &/ "desklaunch"
+
+  If Not Exist(sLaunch) Then sLaunch = System.Find("desklaunch")
+  If Not sLaunch Then Return
+  Try Exec [sLaunch, "--" & sOp, sId, $sSegment]
+
+End
+
+'' MATE's launcher editor on the program's entry, in the menu's colours. A system entry is copied to your own
+'' applications folder first: your copy is the one the menu then shows
+Private Sub EditEntry(sId As String)
+
+  Dim sPath As String = DesktopFile(sId)
+  Dim sMine As String = AppDirs()[0] &/ sId
+
+  If Not sPath Then Return
+  Close()
+  If sPath <> sMine Then
+    If Not IsDir(AppDirs()[0]) Then Try Exec ["mkdir", "-p", AppDirs()[0]] Wait
+    Try Copy sPath To sMine
+    If Error Then
+      Try Exec ["notify-send", "-i", "dialog-error", "Cannot edit the menu entry", sId & ": " & Error.Text]
+      Return
+    Endif
+  Endif
+  $sAppsStamp = ""                                      ' read again at the next open
+  Try Exec ["env", "-C", User.Home, "-u", "DESKMENU_MODE", "-u", "DESKMENU_SYSTEM_THEME", "-u", "DESKMENU_SHOW", "mate-desktop-item-edit", sMine]
 
 End
 

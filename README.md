@@ -37,14 +37,16 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   the pinned programs, then the most used, then all. It searches the applications MATE's menu shows, with icons from
   your icon theme, and starts them with `gio launch`, in the environment it was started with, not its colours.
   It stays in the background: `desklaunch --hidden` starts it at login, `desklaunch` shows it (the shortcut),
-  `desklaunch -q` stops it. Drag the bar at its top to move it; it opens there next time (back in the middle of
+  `desklaunch -q` stops it. `desklaunch --pin <id>` / `--unpin <id>` pins or unpins a program (the running launcher
+  is asked, through a request file and SIGUSR2). Drag the bar at its top to move it; it opens there next time (back in the middle of
   the active screen when that place is off every screen). Its own settings, the place, the pinned programs and
   the use counts, are in `~/.gshdesktop/config/desklaunch.conf` (gb.settings), so they last without deskd.
 - `bin/deskmenu` - the applications menu, opened by the panel's gsh logo: a dark window with a search box (a
   regular expression over names, descriptions, keywords and commands), MATE's categories (All Programs first) and
   the session buttons (lock, switch user, log out, suspend, restart, shut down, asked first where they end the
   session); the category under the pointer opens its programs in a window beside it. A click starts a program, a
-  right click offers Start and Add to Desktop. Its own windows, not a Gambas Menu, which cannot tell a right click
+  right click offers Start, Add to Desktop, Pin to Panel (or Unpin; the launcher keeps the pins) and Edit Menu
+  Entry (MATE's launcher editor; a system entry is copied to `~/.local/share/applications` first). Its own windows, not a Gambas Menu, which cannot tell a right click
   from a left one. It waits in the background (`deskmenu --hidden`, at login); the panel writes the logo's place to
   `$XDG_RUNTIME_DIR/deskmenu-<segment>.request` and sends SIGUSR1. `deskmenu` opens it at the pointer,
   `deskmenu -q` stops it. A right click on the session buttons: which show (`Session/Hidden`) and the lock on

@@ -5,6 +5,8 @@
 ' Usage:  desklaunch [segment]            show the launcher (start it when it does not run yet)
 '         desklaunch --hidden [segment]   start it without showing it, as at login: the next desklaunch shows it at once
 '         desklaunch -q                   stop the running launcher
+'         desklaunch --pin|--unpin <id>   pin a program (its desktop id, firefox.desktop) or unpin it: the running
+'                                         launcher is asked (a request file and SIGUSR2), else the settings are changed
 '
 ' Keys: type to search, Up and Down choose, Enter starts, Escape closes. Drag the bar at the top to move it: it
 ' opens there again next time, in the middle of the active window's screen when that is off screen.
@@ -75,31 +77,44 @@ Public Sub Main()
 
   Dim bHidden, bQuit As Boolean
   Dim i As Integer
+  Dim sPinOp, sPinId As String
 
   $sSegment = User.Name & "desk"
   If Env["DESKLAUNCH_MODE"] = "" Then Env["DESKLAUNCH_SYSTEM_THEME"] = Env["GTK_THEME"]   ' the first start
-  For i = 1 To Args.Count - 1
+  i = 1
+  While i < Args.Count
     Select Case Args[i]
       Case "--hidden"
         bHidden = True
       Case "-q"
         bQuit = True
+      Case "--pin", "--unpin"
+        sPinOp = Mid(Args[i], 3)
+        Inc i
+        If i >= Args.Count Then Fail(Args[i - 1] & " needs a desktop id")
+        sPinId = Args[i]
       Case "-h", "--help"
         Print "desklaunch [segment]            show the launcher"
         Print "desklaunch --hidden [segment]   start it without showing it"
         Print "desklaunch -q                   stop the running launcher"
+        Print "desklaunch --pin|--unpin <id>   pin a program to the top and the panel, or unpin it"
         Quit 0
       Case Else
         If Args[i] Begins "-" Then Fail("unknown option " & Args[i])
         $sSegment = Args[i]
     End Select
-  Next
+    Inc i
+  Wend
   If Env["DESKLAUNCH_SHOW"] Then bHidden = Env["DESKLAUNCH_SHOW"] = "0"   ' started again with other colours
 
   $sPidFile = Env["XDG_RUNTIME_DIR"] &/ "desklaunch-" & $sSegment & ".pid"
   If Not Env["XDG_RUNTIME_DIR"] Then $sPidFile = File.Dir(Temp$()) &/ "desklaunch-" & $sSegment & ".pid"
   If bQuit Then
     If Not SignalRunning("TERM") Then Fail("not running")
+    Quit 0
+  Endif
+  If sPinOp Then
+    PinRequest(sPinOp, sPinId)
     Quit 0
   Endif
   If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
@@ -113,6 +128,7 @@ Public Sub Main()
   Signal[Signal.SIGTERM].Catch
   Signal[Signal.SIGHUP].Catch
   Signal[Signal.SIGUSR1].Catch                          ' another desklaunch: show the launcher
+  Signal[Signal.SIGUSR2].Catch                          ' another desklaunch: pin or unpin (the request file)
 
   If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
   $hConf = New Settings(User.Home &/ ".gshdesktop/config/desklaunch.conf", "gsh desktop launcher")
@@ -466,6 +482,46 @@ Public Sub MenuDesktop_Click()
     Return
   Endif
   Try Exec ["chmod", "755", sTarget] Wait
+
+End
+
+'' desklaunch --pin or --unpin: the running launcher is asked, so its settings stay its own; without one, done here
+Private Sub PinRequest(sOp As String, sId As String)
+
+  Dim sRequest As String = File.Dir($sPidFile) &/ "desklaunch-" & $sSegment & ".request"
+  Dim hFile As File
+
+  hFile = Open sRequest For Append
+  Print #hFile, sOp; " "; sId
+  Close #hFile
+  If SignalRunning("USR2") Then Return
+  If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
+  $hConf = New Settings(User.Home &/ ".gshdesktop/config/desklaunch.conf", "gsh desktop launcher")
+  Attach()
+  PinRequests()
+  If $bAttached Then Try Shm.End(False)
+
+End
+
+'' The pin and unpin lines of the request file, in order
+Private Sub PinRequests()
+
+  Dim sRequest As String = File.Dir($sPidFile) &/ "desklaunch-" & $sSegment & ".request"
+  Dim sText, sLine As String
+  Dim aPinned As String[] = Pinned()
+  Dim aWord As String[]
+
+  If Not Exist(sRequest) Then Return
+  Try sText = File.Load(sRequest)
+  Try Kill sRequest
+  For Each sLine In Split(sText, "\n", "", True)
+    aWord = Split(Trim(sLine), " ")
+    If aWord.Count < 2 Then Continue
+    If aWord[0] = "pin" And If Not aPinned.Exist(aWord[1]) Then aPinned.Add(aWord[1])
+    If aWord[0] = "unpin" And If aPinned.Exist(aWord[1]) Then aPinned.Remove(aPinned.Find(aWord[1]))
+  Next
+  SavePinned(aPinned)
+  If $hWin Then Fill()
 
 End
 
@@ -950,6 +1006,10 @@ Public Sub Application_Signal(iSignal As Integer)
 
   If iSignal = Signal.SIGUSR1 Then
     ShowLauncher()
+    Return
+  Endif
+  If iSignal = Signal.SIGUSR2 Then
+    PinRequests()
     Return
   Endif
   Finish()
