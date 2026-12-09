@@ -43,6 +43,7 @@ Private Const IconSize As Integer = 22
 Private Const RowH As Integer = 30
 Private Const MainW As Integer = 290
 Private Const SubW As Integer = 330
+Private Const MinMainH As Integer = 560                 ' the menu at least this tall: room for a long list of programs beside it
 
 Private $sSegment As String
 Private $sPidFile As String
@@ -177,6 +178,7 @@ Private Sub MakeWindows()
   $hCats.Columns[2].Width = 18
   $hCats.Rows.Height = RowH
   $hCats.ScrollBar = Scroll.None
+  $hCats.Expand = True                                  ' the categories at the top, the space under them empty
 
   hLine = New Panel($hMain)
   hLine.Height = 1
@@ -229,8 +231,7 @@ Private Sub Open()
   $hBox.Text = ""
   FillCats()
   SessionButtons()
-  $hMain.Resize(MainW, $hBox.Height + $hCats.Rows.Count * RowH + 4 + 1 + $hFoot.Height + 5 * Desktop.Scale + 4)
-  $hCats.Height = $hCats.Rows.Count * RowH + 4
+  $hMain.Resize(MainW, Max(MinMainH, $hBox.Height + $hCats.Rows.Count * RowH + 4 + 1 + $hFoot.Height + 5 * Desktop.Scale + 4))
   Place(sAt)
   $iCategory = -1
   $bInProgs = False
@@ -337,7 +338,7 @@ Private Sub OpenCategory(iRow As Integer)
     aIds.Add($aCats[iRow][i])
   Next
   FillProgs(aIds)
-  PlaceSub($hCats.ScreenY + iRow * RowH)
+  PlaceSub()
 
 End
 
@@ -355,20 +356,20 @@ Private Sub FillProgs(aIds As String[])
 
 End
 
-'' The second window beside the first (on the other side when there is no room), its top at iY, inside the screen
-Private Sub PlaceSub(iY As Integer)
+'' The second window beside the first (on the other side when there is no room), level with its top and as tall:
+'' a longer list scrolls
+Private Sub PlaceSub()
 
   Dim hScreen As Screen = ScreenAt($hMain.X + 10, $hMain.Y + 10)
-  Dim iH, iX As Integer
+  Dim iX As Integer
 
-  iH = Min(Max(1, $hProgs.Rows.Count) * RowH + 12, hScreen.Height - 20)
-  $hSub.Resize(SubW, iH)
+  $hSub.Resize(SubW, $hMain.Height)
   iX = $hMain.X + $hMain.Width
   If iX + SubW > hScreen.X + hScreen.Width Then iX = $hMain.X - SubW
-  iY = Max(hScreen.Y, Min(iY, hScreen.Y + hScreen.Height - iH))
-  $hSub.Move(iX, iY)
+  $hSub.Move(iX, $hMain.Y)
   If Not $hSub.Visible Then $hSub.Show()
   $hSub.Raise()
+  $hProgs.ScrollY = 0
 
 End
 
@@ -404,13 +405,13 @@ Private Sub Search()
   Next
   FillProgs(aIds)
   If aIds.Count Then $hProgs.Row = 0
-  PlaceSub($hMain.Y)
+  PlaceSub()
   Return
 
 Catch
   aIds.Clear()                                          ' a pattern still being typed: (abc, [a-
   FillProgs(aIds)
-  PlaceSub($hMain.Y)
+  PlaceSub()
 
 End
 
