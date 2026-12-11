@@ -1,0 +1,773 @@
+' clipboard - a desksettings plugin: the clipboard manager, in place of mate-settings-daemon's clipboard plugin
+'
+' In X11 copying puts nothing anywhere: the program you copied from keeps the data and hands it over when you paste.
+' Close the program and what you copied is gone. A clipboard manager keeps it (the freedesktop clipboard manager
+' specification, as MATE's plugin does):
+'   - it owns the selection CLIPBOARD_MANAGER, so programs know one runs;
+'   - a GTK or Qt program that closes while it holds the clipboard first asks it to save the clipboard
+'     (SAVE_TARGETS): it fetches every format offered (text, HTML, images..., large ones in pieces, INCR), takes the
+'     clipboard itself and hands those formats out to whoever pastes, until something else is copied.
+' More than MATE's: it watches who holds the clipboard (XFixes) and keeps a copy of the text each time something is
+' copied, so the text survives a program that closes without asking (an old X program, one that crashed). Not
+' when the program marks the text as a password manager's secret (x-kde-passwordManagerHint).
+'
+' While another clipboard manager runs (mate-settings-daemon's clipboard plugin), it waits, and takes over when that
+' one lets go: org.mate.SettingsDaemon.plugins.clipboard active false.
+'
+' For tests: desksettings --run clipboard Status    who holds the clipboard and its manager, the formats offered
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XCloseDisplay(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
+Extern XInternAtom(hDisplay As Pointer, sName As String, bOnlyIfExists As Integer) As Long In "libX11:6"
+Extern XGetAtomName(hDisplay As Pointer, iAtom As Long) As Pointer In "libX11:6"
+Extern XCreateSimpleWindow(hDisplay As Pointer, iParent As Long, iX As Integer, iY As Integer, iW As Integer, iH As Integer, iBorder As Integer, iBorderPixel As Long, iBackPixel As Long) As Long In "libX11:6"
+Extern XDestroyWindow(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
+Extern XSelectInput(hDisplay As Pointer, iWindow As Long, iMask As Long) As Integer In "libX11:6"
+Extern XChangeProperty(hDisplay As Pointer, iWindow As Long, iProperty As Long, iType As Long, iFormat As Integer, iMode As Integer, pData As Pointer, iCount As Integer) As Integer In "libX11:6"
+Extern XGetWindowProperty(hDisplay As Pointer, iWindow As Long, iProperty As Long, iOffset As Long, iLength As Long, bDelete As Integer, iReqType As Long, pType As Pointer, pFormat As Pointer, pCount As Pointer, pAfter As Pointer, pData As Pointer) As Integer In "libX11:6"
+Extern XDeleteProperty(hDisplay As Pointer, iWindow As Long, iProperty As Long) As Integer In "libX11:6"
+Extern XFree(pData As Pointer) As Integer In "libX11:6"
+Extern XSetSelectionOwner(hDisplay As Pointer, iSelection As Long, iOwner As Long, iTime As Long) As Integer In "libX11:6"
+Extern XGetSelectionOwner(hDisplay As Pointer, iSelection As Long) As Long In "libX11:6"
+Extern XConvertSelection(hDisplay As Pointer, iSelection As Long, iTarget As Long, iProperty As Long, iRequestor As Long, iTime As Long) As Integer In "libX11:6"
+Extern XSendEvent(hDisplay As Pointer, iWindow As Long, bPropagate As Integer, iMask As Long, pEvent As Pointer) As Integer In "libX11:6"
+Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
+Extern XCheckTypedWindowEvent(hDisplay As Pointer, iWindow As Long, iType As Integer, pEvent As Pointer) As Integer In "libX11:6"
+Extern XSync(hDisplay As Pointer, bDiscard As Integer) As Integer In "libX11:6"
+Extern XFlush(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XMaxRequestSize(hDisplay As Pointer) As Long In "libX11:6"
+Extern XFixesQueryExtension(hDisplay As Pointer, pEventBase As Pointer, pErrorBase As Pointer) As Integer In "libXfixes:3"
+Extern XFixesSelectSelectionInput(hDisplay As Pointer, iWindow As Long, iSelection As Long, iMask As Long) In "libXfixes:3"
+Extern memcpy(pDest As Pointer, pSource As Pointer, iBytes As Long) As Pointer In "libc:6"
+
+Private Const NotSaved As String = ",TARGETS,MULTIPLE,DELETE,INSERT_PROPERTY,INSERT_SELECTION,PIXMAP,SAVE_TARGETS,TIMESTAMP,"
+Private Const MaxBytes As Long = 268435456              ' a format larger than 256 MB is not kept
+Private Const AtomType As Long = 4                      ' XA_ATOM
+Private Const IntegerType As Long = 19                  ' XA_INTEGER
+Private Const StringType As Long = 31                   ' XA_STRING
+
+Private $hHost As Object
+Private $pDisplay As Pointer
+Private $iRoot As Long
+Private $iWindow As Long
+Private $pEvent As Pointer                              ' the event being handled
+Private $pWait As Pointer                               ' the event waited for, inside a transfer
+Private $iFixesEvent As Integer = -1                    ' XFixesSelectionNotify's event number
+Private $iChunk As Long                                 ' bytes in one property write
+Private $hTick As Timer                                 ' every 25 ms: the X events
+Private $hOwner As Timer                                ' every 2 seconds: CLIPBOARD_MANAGER ours, free or another's
+Private $bManager As Boolean
+Private $bWaitNoted As Boolean
+Private $iManagerTime As Long
+Private $iClipTime As Long                              ' when the clipboard became ours
+Private $cServe As New Collection                       ' what we hand out while the clipboard is ours: target -> entry
+Private $cSnap As New Collection                        ' the text of the program holding the clipboard now
+Private $aJobs As New Variant[]                         ' INCR transfers to send after the SelectionNotify
+Private $cNames As New Collection                       ' atom -> name
+
+Private $aClipboard As Long
+Private $aManagerSel As Long
+Private $aManagerMsg As Long
+Private $aTargets As Long
+Private $aSave As Long
+Private $aTimestamp As Long
+Private $aMultiple As Long
+Private $aIncr As Long
+Private $aAtomPair As Long
+Private $aNull As Long
+Private $aUtf8 As Long
+Private $aTextPlain As Long
+Private $aHint As Long
+Private $aProp As Long
+Private $aTime As Long
+
+' An entry: [data pointer, items, type, format], the data as Xlib keeps it (format 32: 8 bytes an item)
+
+Public Sub Start(Host As Object)
+
+  $hHost = Host
+  OpenDisplay()
+  $hTick = New Timer As "Tick"
+  $hTick.Delay = 25
+  $hTick.Start()
+  $hOwner = New Timer As "Owner"
+  $hOwner.Delay = 2000
+  $hOwner.Start()
+  Owner_Timer()
+
+End
+
+Public Sub Stop()
+
+  If $hTick Then $hTick.Stop()
+  If $hOwner Then $hOwner.Stop()
+  If Not $pDisplay Then Return
+  If XGetSelectionOwner($pDisplay, $aManagerSel) = $iWindow Then XSetSelectionOwner($pDisplay, $aManagerSel, 0, 0)
+  If XGetSelectionOwner($pDisplay, $aClipboard) = $iWindow Then XSetSelectionOwner($pDisplay, $aClipboard, 0, 0)
+  FreeAll($cServe)
+  FreeAll($cSnap)
+  $bManager = False
+  XDestroyWindow($pDisplay, $iWindow)
+  XSync($pDisplay, 0)
+  XCloseDisplay($pDisplay)
+  $pDisplay = Null
+  Free($pEvent)
+  Free($pWait)
+
+End
+
+'' Who holds the clipboard and its manager, and the formats the clipboard offers
+Public Function Status() As String
+
+  Dim iOwner As Long
+  Dim sText, sName As String
+  Dim aTargets As Long[]
+  Dim iTarget As Long
+
+  OpenDisplay()
+  iOwner = XGetSelectionOwner($pDisplay, $aManagerSel)
+  sText = "clipboard manager: " & If(iOwner, "window 0x" & Hex$(iOwner), "none") & "\n"
+  iOwner = XGetSelectionOwner($pDisplay, $aClipboard)
+  sText &= "clipboard: " & If(iOwner, "window 0x" & Hex$(iOwner), "nobody") & "\n"
+  If iOwner Then
+    aTargets = FetchAtoms(0)
+    If aTargets Then
+      For Each iTarget In aTargets
+        sName &= " " & AtomName(iTarget)
+      Next
+    Endif
+    sText &= "formats:" & sName & "\n"
+  Endif
+  Return sText
+
+End
+
+' ---------------------------------------------------------------- X
+
+Private Sub OpenDisplay()
+
+  Dim pBase, pError As Pointer
+
+  If $pDisplay Then Return
+  $pDisplay = XOpenDisplay(Null)
+  If Not $pDisplay Then Error.Raise("cannot open the display")
+  $iRoot = XDefaultRootWindow($pDisplay)
+  $aClipboard = Atom("CLIPBOARD")
+  $aManagerSel = Atom("CLIPBOARD_MANAGER")
+  $aManagerMsg = Atom("MANAGER")
+  $aTargets = Atom("TARGETS")
+  $aSave = Atom("SAVE_TARGETS")
+  $aTimestamp = Atom("TIMESTAMP")
+  $aMultiple = Atom("MULTIPLE")
+  $aIncr = Atom("INCR")
+  $aAtomPair = Atom("ATOM_PAIR")
+  $aNull = Atom("NULL")
+  $aUtf8 = Atom("UTF8_STRING")
+  $aTextPlain = Atom("text/plain;charset=utf-8")
+  $aHint = Atom("x-kde-passwordManagerHint")
+  $aProp = Atom("_GSH_CLIPBOARD")
+  $aTime = Atom("_GSH_CLIPBOARD_TIME")
+  $iWindow = XCreateSimpleWindow($pDisplay, $iRoot, -100, -100, 1, 1, 0, 0, 0)
+  XSelectInput($pDisplay, $iWindow, &H400000)           ' PropertyChangeMask: transfers and the server's time
+  $pEvent = Alloc(256)
+  $pWait = Alloc(256)
+  $iChunk = Min(262144, XMaxRequestSize($pDisplay) * 4 - 1024)
+  pBase = Alloc(8)
+  pError = Alloc(8)
+  If XFixesQueryExtension($pDisplay, pBase, pError) Then
+    $iFixesEvent = Int@(pBase)
+    XFixesSelectSelectionInput($pDisplay, $iWindow, $aClipboard, 7)   ' owner set, owner window destroyed, owner closed
+  Endif
+  Free(pBase)
+  Free(pError)
+
+End
+
+Private Sub Atom(sName As String) As Long
+
+  Return XInternAtom($pDisplay, sName, 0)
+
+End
+
+Private Sub AtomName(iAtom As Long) As String
+
+  Dim pName As Pointer
+  Dim sName As String
+
+  If $cNames.Exist(CStr(iAtom)) Then Return $cNames[CStr(iAtom)]
+  pName = XGetAtomName($pDisplay, iAtom)
+  If pName Then
+    sName = "" & String@(pName)                         ' a copy: String@ only points at the memory freed next
+    XFree(pName)
+  Endif
+  $cNames[CStr(iAtom)] = sName
+  Return sName
+
+End
+
+'' The server's time now: a property change on our window, and its event's time (other events stay queued)
+Private Sub ServerTime() As Long
+
+  XChangeProperty($pDisplay, $iWindow, $aTime, StringType, 8, 2, Null, 0)   ' append nothing
+  XSync($pDisplay, 0)
+  While XCheckTypedWindowEvent($pDisplay, $iWindow, 28, $pWait)
+    If Long@($pWait + 40) = $aTime Then Return Long@($pWait + 48)   ' PropertyNotify: atom, time
+  Wend
+  Return 0
+
+End
+
+'' Wait for an event of a type on a window, at most fSeconds; it is in $pWait
+Private Sub AwaitEvent(iType As Integer, iWindow As Long, fSeconds As Float) As Boolean
+
+  Dim fEnd As Float = Timer + fSeconds
+
+  Repeat
+    If XCheckTypedWindowEvent($pDisplay, iWindow, iType, $pWait) Then Return True
+    Sleep 0.002
+  Until Timer > fEnd
+  Return False
+
+End
+
+'' Wait for a property of a window to be deleted (iState 1) or given a new value (iState 0)
+Private Sub AwaitProperty(iWindow As Long, iProperty As Long, iState As Integer) As Boolean
+
+  Dim fEnd As Float = Timer + 5
+
+  While Timer < fEnd
+    If Not AwaitEvent(28, iWindow, fEnd - Timer) Then Return False
+    If Long@($pWait + 40) = iProperty And If Int@($pWait + 56) = iState Then Return True
+  Wend
+  Return False
+
+End
+
+' ---------------------------------------------------------------- the manager
+
+'' Every 2 seconds: CLIPBOARD_MANAGER ours, or free (then taken), or another's (then waited for)
+Public Sub Owner_Timer()
+
+  Dim iOwner, iTime As Long
+
+  iOwner = XGetSelectionOwner($pDisplay, $aManagerSel)
+  If iOwner = $iWindow Then Return
+  If $bManager Then
+    $bManager = False
+    $hHost.Log("another program took CLIPBOARD_MANAGER; waiting for it to let go")
+  Endif
+  If iOwner <> 0 Then
+    If Not $bWaitNoted Then $hHost.Log("another clipboard manager runs (mate-settings-daemon's?); waiting for it to let go")
+    $bWaitNoted = True
+    Return
+  Endif
+  iTime = ServerTime()
+  XSetSelectionOwner($pDisplay, $aManagerSel, $iWindow, iTime)
+  If XGetSelectionOwner($pDisplay, $aManagerSel) <> $iWindow Then
+    $hHost.Log("could not take CLIPBOARD_MANAGER")
+    Return
+  Endif
+  $bManager = True
+  $bWaitNoted = False
+  $iManagerTime = iTime
+  Announce(iTime)
+  $hHost.Log("the clipboard manager now")
+  iOwner = XGetSelectionOwner($pDisplay, $aClipboard)
+  If iOwner And If iOwner <> $iWindow Then Snapshot(0)
+
+End
+
+'' The MANAGER client message to the root window: a clipboard manager runs now
+Private Sub Announce(iTime As Long)
+
+  Dim sEvent As String
+  Dim pEvent As Pointer
+
+  sEvent = Card32(33) & Card32(0) & Card64(0) & Card32(1) & Card32(0) & Card64(0) & Card64($iRoot) & Card64($aManagerMsg) & Card32(32) & Card32(0)
+  sEvent &= Card64(iTime) & Card64($aManagerSel) & Card64($iWindow) & Card64(0) & Card64(0)
+  sEvent &= String$(192 - Len(sEvent), Chr$(0))
+  pEvent = Alloc(sEvent)
+  XSendEvent($pDisplay, $iRoot, 0, &H20000, pEvent)     ' StructureNotifyMask
+  XFlush($pDisplay)
+  Free(pEvent)
+
+End
+
+' ---------------------------------------------------------------- events
+
+Public Sub Tick_Timer()
+
+  Dim iType As Integer
+
+  While XPending($pDisplay) > 0
+    XNextEvent($pDisplay, $pEvent)
+    iType = Int@($pEvent)
+    If iType = 30 Then                                  ' SelectionRequest: requestor, selection, target, property, time
+      HandleRequest(Long@($pEvent + 40), Long@($pEvent + 48), Long@($pEvent + 56), Long@($pEvent + 64), Long@($pEvent + 72))
+    Else If iType = 29 Then                             ' SelectionClear: selection
+      If Long@($pEvent + 40) = $aClipboard Then FreeAll($cServe)   ' something else was copied
+    Else If iType = $iFixesEvent Then                   ' XFixesSelectionNotify: subtype, owner, selection
+      If $bManager And If Long@($pEvent + 56) = $aClipboard Then
+        If Int@($pEvent + 40) = 0 Then
+          If Long@($pEvent + 48) <> $iWindow And If Long@($pEvent + 48) <> 0 Then Snapshot(Long@($pEvent + 72))
+        Else
+          OwnerGone()
+        Endif
+      Endif
+    Endif
+  Wend
+
+End
+
+Private Sub HandleRequest(iRequestor As Long, iSelection As Long, iTarget As Long, iProperty As Long, iTime As Long)
+
+  If iSelection = $aManagerSel Then
+    If iTarget = $aSave Then
+      SaveTargets(iRequestor, iProperty, iTime)
+      Return
+    Endif
+    If iProperty = 0 Then iProperty = iTarget
+    If iTarget = $aTargets Then
+      PutLongs(iRequestor, iProperty, AtomType, [$aTargets, $aSave, $aTimestamp])
+    Else If iTarget = $aTimestamp Then
+      PutLongs(iRequestor, iProperty, IntegerType, [$iManagerTime])
+    Else
+      iProperty = 0
+    Endif
+    SendNotify(iRequestor, iSelection, iTarget, iProperty, iTime)
+  Else If iSelection = $aClipboard And If $cServe.Count > 0 Then
+    If iProperty = 0 Then iProperty = iTarget
+    If iTarget = $aMultiple Then
+      ServeMultiple(iRequestor, iProperty, iTime)
+      Return
+    Endif
+    If Not ServeTarget(iRequestor, iTarget, iProperty) Then iProperty = 0
+    SendNotify(iRequestor, iSelection, iTarget, iProperty, iTime)
+    RunJobs()
+  Else
+    SendNotify(iRequestor, iSelection, iTarget, 0, iTime)
+  Endif
+
+End
+
+'' A program that closes asks us to keep the clipboard: fetch each format, take the clipboard, answer
+Private Sub SaveTargets(iRequestor As Long, iProperty As Long, iTime As Long)
+
+  Dim aTargets As Long[]
+  Dim cSaved As New Collection
+  Dim iTarget, iOwner, iBytes As Long
+  Dim aEntry As Variant[]
+  Dim fEnd As Float = Timer + 10
+
+  iOwner = XGetSelectionOwner($pDisplay, $aClipboard)
+  If $cServe.Count > 0 Or If iOwner = 0 Or If iOwner = $iWindow Then
+    SendNotify(iRequestor, $aManagerSel, $aSave, 0, iTime)   ' nothing to keep, or ours already
+    Return
+  Endif
+  If iProperty Then aTargets = ReadLongs(iRequestor, iProperty)
+  If Not aTargets Or If aTargets.Count = 0 Then aTargets = FetchAtoms(iTime)
+  If aTargets Then
+    For Each iTarget In aTargets
+      If Timer > fEnd Then Break
+      If InStr(NotSaved, "," & AtomName(iTarget) & ",") Or If cSaved.Exist(CStr(iTarget)) Then Continue
+      aEntry = Fetch(iTarget, iTime, 2)
+      If Not aEntry Then Continue
+      cSaved[CStr(iTarget)] = aEntry
+      iBytes += Bytes(aEntry)
+    Next
+  Endif
+  If cSaved.Count = 0 Or If Not TakeClipboard() Then
+    FreeAll(cSaved)
+    SendNotify(iRequestor, $aManagerSel, $aSave, 0, iTime)
+    Return
+  Endif
+  FreeAll($cServe)
+  FreeAll($cSnap)
+  $cServe = cSaved
+  If iProperty Then PutLongs(iRequestor, iProperty, AtomType, [$aNull])
+  SendNotify(iRequestor, $aManagerSel, $aSave, iProperty, iTime)
+  $hHost.Log("kept the clipboard of a program that closed: " & CStr(cSaved.Count) & " formats, " & Size(iBytes))
+
+End
+
+'' Something was copied: keep its text, in case the program closes without asking us
+Private Sub Snapshot(iTime As Long)
+
+  Dim aTargets As Long[]
+  Dim iTarget As Long
+  Dim aEntry As Variant[]
+
+  FreeAll($cSnap)
+  aTargets = FetchAtoms(iTime)
+  If Not aTargets Then aTargets = New Long[]
+  If aTargets.Exist($aHint) Then Return                 ' a password manager's secret: not kept
+  If aTargets.Exist($aUtf8) Or If aTargets.Count = 0 Then
+    iTarget = $aUtf8
+  Else If aTargets.Exist($aTextPlain) Then
+    iTarget = $aTextPlain
+  Else If aTargets.Exist(StringType) Then
+    iTarget = StringType
+  Else
+    Return                                              ' no text
+  Endif
+  aEntry = Fetch(iTarget, iTime, 1)
+  If Not aEntry Then Return
+  $cSnap[CStr(iTarget)] = aEntry
+  If iTarget = $aUtf8 Then $cSnap[CStr($aTextPlain)] = CopyEntry(aEntry, $aTextPlain)
+  If iTarget = $aTextPlain Then $cSnap[CStr($aUtf8)] = CopyEntry(aEntry, $aUtf8)
+
+End
+
+'' The program holding the clipboard went away without asking us: hand out the text kept
+Private Sub OwnerGone()
+
+  If XGetSelectionOwner($pDisplay, $aClipboard) <> 0 Then Return
+  If $cSnap.Count = 0 Then Return
+  If Not TakeClipboard() Then Return
+  FreeAll($cServe)
+  $cServe = $cSnap
+  $cSnap = New Collection
+  $hHost.Log("kept the text copied in a program that closed without handing it over")
+
+End
+
+Private Sub TakeClipboard() As Boolean
+
+  Dim iTime As Long = ServerTime()
+
+  XSetSelectionOwner($pDisplay, $aClipboard, $iWindow, iTime)
+  If XGetSelectionOwner($pDisplay, $aClipboard) <> $iWindow Then Return False
+  $iClipTime = iTime
+  Return True
+
+End
+
+' ---------------------------------------------------------------- handing out
+
+'' Put one target in the requestor's property; a large one is announced as INCR and sent after the notify
+Private Sub ServeTarget(iRequestor As Long, iTarget As Long, iProperty As Long) As Boolean
+
+  Dim aAtoms As Long[]
+  Dim sKey As String
+  Dim aEntry As Variant[]
+
+  If iTarget = $aTargets Then
+    aAtoms = [$aTargets, $aTimestamp, $aMultiple]
+    For Each aEntry In $cServe
+      aAtoms.Add(CLong($cServe.Key))
+    Next
+    PutLongs(iRequestor, iProperty, AtomType, aAtoms)
+    Return True
+  Endif
+  If iTarget = $aTimestamp Then
+    PutLongs(iRequestor, iProperty, IntegerType, [$iClipTime])
+    Return True
+  Endif
+  sKey = CStr(iTarget)
+  If Not $cServe.Exist(sKey) Then Return False
+  aEntry = $cServe[sKey]
+  If Bytes(aEntry) <= $iChunk Then
+    XChangeProperty($pDisplay, iRequestor, iProperty, aEntry[2], aEntry[3], 0, aEntry[0], aEntry[1])
+    Return True
+  Endif
+  XSelectInput($pDisplay, iRequestor, &H400000)         ' PropertyChangeMask: its deletes pace the pieces
+  PutLongs(iRequestor, iProperty, $aIncr, [CLong(aEntry[1]) * CLong(aEntry[3] \ 8)])
+  $aJobs.Add([CVariant(iRequestor), iProperty, aEntry])
+  Return True
+
+End
+
+'' MULTIPLE: pairs of target and property in the requestor's property, each served; a refused one gets None
+Private Sub ServeMultiple(iRequestor As Long, iProperty As Long, iTime As Long)
+
+  Dim aPairs As Long[]
+  Dim i As Integer
+
+  aPairs = ReadLongs(iRequestor, iProperty)
+  If Not aPairs Then
+    SendNotify(iRequestor, $aClipboard, $aMultiple, 0, iTime)
+    Return
+  Endif
+  For i = 0 To aPairs.Count - 2 Step 2
+    If Not ServeTarget(iRequestor, aPairs[i], aPairs[i + 1]) Then aPairs[i + 1] = 0
+  Next
+  PutLongs(iRequestor, iProperty, $aAtomPair, aPairs)
+  SendNotify(iRequestor, $aClipboard, $aMultiple, iProperty, iTime)
+  RunJobs()
+
+End
+
+'' The INCR transfers: a piece each time the requestor deletes the property, then an empty one
+Private Sub RunJobs()
+
+  Dim aJob, aEntry As Variant[]
+  Dim iRequestor, iProperty, iDone, iCount, iUnit, iPer As Long
+
+  For Each aJob In $aJobs
+    iRequestor = aJob[0]
+    iProperty = aJob[1]
+    aEntry = aJob[2]
+    iUnit = Unit(aEntry[3])
+    iPer = $iChunk \ iUnit
+    iDone = 0
+    XFlush($pDisplay)
+    Repeat
+      If Not AwaitProperty(iRequestor, iProperty, 1) Then Break
+      iCount = Min(iPer, CLong(aEntry[1]) - iDone)
+      XChangeProperty($pDisplay, iRequestor, iProperty, aEntry[2], aEntry[3], 0, CPointer(aEntry[0]) + iDone * iUnit, iCount)
+      XFlush($pDisplay)
+      iDone += iCount
+    Until iCount = 0
+    XSelectInput($pDisplay, iRequestor, 0)
+  Next
+  $aJobs.Clear()
+
+End
+
+Private Sub SendNotify(iRequestor As Long, iSelection As Long, iTarget As Long, iProperty As Long, iTime As Long)
+
+  Dim sEvent As String
+  Dim pEvent As Pointer
+
+  ' XSelectionEvent: type, serial, send_event, display, requestor, selection, target, property, time
+  sEvent = Card32(31) & Card32(0) & Card64(0) & Card32(1) & Card32(0) & Card64(0) & Card64(iRequestor) & Card64(iSelection) & Card64(iTarget) & Card64(iProperty) & Card64(iTime)
+  sEvent &= String$(192 - Len(sEvent), Chr$(0))
+  pEvent = Alloc(sEvent)
+  XSendEvent($pDisplay, iRequestor, 0, 0, pEvent)
+  XFlush($pDisplay)
+  Free(pEvent)
+
+End
+
+' ---------------------------------------------------------------- fetching
+
+'' The clipboard's TARGETS
+Private Sub FetchAtoms(iTime As Long) As Long[]
+
+  Dim aEntry As Variant[]
+  Dim aAtoms As New Long[]
+  Dim i As Integer
+
+  aEntry = Fetch($aTargets, iTime, 1)
+  If Not aEntry Then Return
+  If aEntry[3] = 32 Then
+    For i = 0 To aEntry[1] - 1
+      aAtoms.Add(Long@(CPointer(aEntry[0]) + i * 8))
+    Next
+  Endif
+  Free(aEntry[0])
+  Return aAtoms
+
+End
+
+'' One target of the clipboard, as an entry, or Null; INCR pieces gathered
+Private Sub Fetch(iTarget As Long, iTime As Long, fSeconds As Float) As Variant[]
+
+  Dim aEntry, aPiece As Variant[]
+  Dim fEnd As Float = Timer + fSeconds
+  Dim iBytes, iMore As Long
+  Dim pData As Pointer
+
+  XDeleteProperty($pDisplay, $iWindow, $aProp)
+  XConvertSelection($pDisplay, $aClipboard, iTarget, $aProp, $iWindow, iTime)
+  XFlush($pDisplay)
+  Repeat
+    If Not AwaitEvent(31, $iWindow, fEnd - Timer) Then Return
+  Until Long@($pWait + 48) = iTarget                    ' SelectionNotify: target (an older answer is skipped)
+  If Long@($pWait + 56) = 0 Then Return                 ' refused
+  aEntry = ReadProperty($iWindow, $aProp, True)
+  If Not aEntry Then Return
+  If aEntry[2] <> $aIncr Then Return aEntry
+  Free(aEntry[0])
+  pData = Alloc(1)                                      ' INCR: the pieces, until an empty one
+  iBytes = 0
+  aEntry = Null
+  Do
+    If Not AwaitProperty($iWindow, $aProp, 0) Then
+      Free(pData)
+      Return
+    Endif
+    aPiece = ReadProperty($iWindow, $aProp, True)
+    If Not aPiece Then Continue
+    iMore = Bytes(aPiece)
+    If iMore = 0 Then
+      Free(aPiece[0])
+      Break
+    Endif
+    If iBytes + iMore > MaxBytes Then
+      Free(aPiece[0])
+      Free(pData)
+      Return
+    Endif
+    pData = Realloc(pData, iBytes + iMore)
+    memcpy(pData + iBytes, aPiece[0], iMore)
+    iBytes += iMore
+    If aEntry Then
+      aEntry[1] = CLong(aEntry[1]) + CLong(aPiece[1])
+    Else
+      aEntry = Entry(Null, aPiece[1], aPiece[2], aPiece[3])
+    Endif
+    Free(aPiece[0])
+  Loop
+  If Not aEntry Then
+    Free(pData)
+    Return
+  Endif
+  aEntry[0] = pData
+  Return aEntry
+
+End
+
+'' A window's property as an entry (our own copy of the data), or Null
+Private Sub ReadProperty(iWindow As Long, iProperty As Long, bDelete As Boolean) As Variant[]
+
+  Dim pType, pFormat, pCount, pAfter, pData, pCopy As Pointer
+  Dim iType, iCount, iBytes As Long
+  Dim iFormat As Integer
+  Dim aEntry As Variant[]
+
+  pType = Alloc(8)
+  pFormat = Alloc(8)
+  pCount = Alloc(8)
+  pAfter = Alloc(8)
+  pData = Alloc(8)
+  If XGetWindowProperty($pDisplay, iWindow, iProperty, 0, &H1FFFFFFF, If(bDelete, 1, 0), 0, pType, pFormat, pCount, pAfter, pData) = 0 Then
+    iType = Long@(pType)
+    iFormat = Int@(pFormat)
+    iCount = Long@(pCount)
+    If iType <> 0 Then
+      iBytes = iCount * Unit(iFormat)
+      If iBytes <= MaxBytes Then
+        pCopy = Alloc(CInt(Max(iBytes, 1)))
+        If iBytes > 0 Then memcpy(pCopy, Pointer@(pData), iBytes)
+        aEntry = Entry(pCopy, iCount, iType, iFormat)
+      Endif
+    Endif
+    If Pointer@(pData) Then XFree(Pointer@(pData))
+  Endif
+  Free(pType)
+  Free(pFormat)
+  Free(pCount)
+  Free(pAfter)
+  Free(pData)
+  Return aEntry
+
+End
+
+'' A format-32 property's items (atoms, atom pairs)
+Private Sub ReadLongs(iWindow As Long, iProperty As Long) As Long[]
+
+  Dim aEntry As Variant[]
+  Dim aLongs As New Long[]
+  Dim i As Integer
+
+  aEntry = ReadProperty(iWindow, iProperty, False)
+  If Not aEntry Then Return
+  If aEntry[3] = 32 Then
+    For i = 0 To aEntry[1] - 1
+      aLongs.Add(Long@(CPointer(aEntry[0]) + i * 8))
+    Next
+  Endif
+  Free(aEntry[0])
+  Return aLongs
+
+End
+
+Private Sub PutLongs(iWindow As Long, iProperty As Long, iType As Long, aLongs As Long[])
+
+  Dim sData As String
+  Dim iValue As Long
+  Dim pData As Pointer
+
+  For Each iValue In aLongs
+    sData &= Card64(iValue)
+  Next
+  pData = Alloc(sData & Card64(0))                      ' (never empty)
+  XChangeProperty($pDisplay, iWindow, iProperty, iType, 32, 0, pData, aLongs.Count)
+  Free(pData)
+
+End
+
+' ---------------------------------------------------------------- entries
+
+Private Sub Entry(pData As Pointer, iCount As Long, iType As Long, iFormat As Integer) As Variant[]
+
+  Dim aEntry As New Variant[]
+
+  aEntry.Add(pData)
+  aEntry.Add(iCount)
+  aEntry.Add(iType)
+  aEntry.Add(iFormat)
+  Return aEntry
+
+End
+
+Private Sub CopyEntry(aEntry As Variant[], iType As Long) As Variant[]
+
+  Dim iBytes As Long = Bytes(aEntry)
+  Dim pCopy As Pointer = Alloc(CInt(Max(iBytes, 1)))
+
+  If iBytes > 0 Then memcpy(pCopy, aEntry[0], iBytes)
+  Return Entry(pCopy, aEntry[1], iType, aEntry[3])
+
+End
+
+Private Sub FreeAll(cEntries As Collection)
+
+  Dim aEntry As Variant[]
+
+  For Each aEntry In cEntries
+    Free(aEntry[0])
+  Next
+  cEntries.Clear()
+
+End
+
+'' Bytes of an item as Xlib keeps it: format 8, 16, 32 -> 1, 2, 8 (a C long)
+Private Sub Unit(iFormat As Integer) As Integer
+
+  If iFormat = 32 Then Return 8
+  If iFormat = 16 Then Return 2
+  Return 1
+
+End
+
+Private Sub Bytes(aEntry As Variant[]) As Long
+
+  Return CLong(aEntry[1]) * Unit(aEntry[3])
+
+End
+
+Private Sub Size(iBytes As Long) As String
+
+  If iBytes < 10240 Then Return CStr(iBytes) & " bytes"
+  If iBytes < 10485760 Then Return CStr(iBytes \ 1024) & " KB"
+  Return CStr(iBytes \ 1048576) & " MB"
+
+End
+
+Private Sub Card32(iValue As Integer) As String
+
+  Return Chr$(iValue And 255) & Chr$(Shr(iValue, 8) And 255) & Chr$(Shr(iValue, 16) And 255) & Chr$(Shr(iValue, 24) And 255)
+
+End
+
+Private Sub Card64(iValue As Long) As String
+
+  Dim sOut As String
+  Dim i As Integer
+
+  For i = 0 To 7
+    sOut &= Chr$(CInt(Shr(iValue, 8 * i) And 255))
+  Next
+  Return sOut
+
+End
