@@ -51,6 +51,13 @@
 ' minute and deskd gives up on it, with a notification, until it runs again. Every restart is in the log; what the
 ' program printed as it died is there too (its output goes to the log). The panel does the same for deskd.
 '
+' The power keys, in place of mate-power-manager (turned off at the start, as Startup Applications would, with a
+' disabled copy of its login entry that ./install.sh --uninstall takes away): deskd holds logind's lock on the power,
+' suspend and hibernate keys (systemd-inhibit, so logind does not act on them itself) and watches them on X. The power
+' button asks what to do (deskmenu's Power box); the suspend and hibernate keys do Power/SuspendKey and
+' Power/HibernateKey in desktop.conf: suspend, hibernate, ask or nothing (at first what MATE's power manager did).
+' The lid is left to logind. The screen is locked before any sleep by deskscreen.
+'
 ' X11 only: on Wayland other programs' windows can not be watched. Needs gb.desktop and gb.desktop.x11.
 '
 ' Copyright (C) 2026 Brian G
@@ -69,6 +76,13 @@ Use "gb.desktop", "gb.desktop.x11", "gb.settings", "westwood.shmmem:2.4", "gb.si
 ' Gambas cannot make a C callback: libc's getpid has the right form, ignores its arguments, and does nothing
 Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
 Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
+Extern XKeysymToKeycode(hDisplay As Pointer, iKeysym As Long) As Byte In "libX11:6"
+Extern XGrabKey(hDisplay As Pointer, iKeycode As Integer, iModifiers As Integer, iWindow As Long, bOwnerEvents As Integer, iPointerMode As Integer, iKeyboardMode As Integer) As Integer In "libX11:6"
+Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
+Extern XFlush(hDisplay As Pointer) As Integer In "libX11:6"
 
 Extern isatty(iFd As Integer) As Integer In "libc:6"
 Extern dup2(iOld As Integer, iNew As Integer) As Integer In "libc:6"
@@ -119,6 +133,14 @@ Private $hKeep As Timer
 Private $cKeepSeen As New Collection                    ' program -> its pid last seen running, or "start:<Timer>:<dead pid>" being started
 Private $cKeepTimes As New Collection                   ' program -> Float[] the times it was started again
 Private $cKeepGaveUp As New Collection                  ' program -> the pid it died with when deskd gave up
+
+' The power keys
+Private $pKeys As Pointer                               ' a display connection of our own, for the key grabs
+Private $pEvent As Pointer                              ' an XEvent
+Private $cKeys As New Collection                        ' keycode -> "power", "suspend" or "hibernate"
+Private $hKeys As Timer                                 ' reads the key presses
+Private $hKeyHold As Process                            ' systemd-inhibit: logind leaves the keys to us
+Private $fKeyLast As Float                              ' a held key repeats: one press in 2 seconds
 
 Public Sub Main()
 
@@ -201,6 +223,7 @@ Public Sub Main()
   $hKeep = New Timer As "Keep"
   $hKeep.Delay = KeepDelay
   $hKeep.Start()
+  PowerKeys()
   ' Main returns: the watcher and the caught signals keep the event loop running
 
 End
@@ -641,6 +664,139 @@ Public Sub Application_Signal(iSignal As Integer)
 
 End
 
+' ---------------------------------------------------------------- the power keys
+
+Private Sub PowerKeys()
+
+  Dim aKey As Variant[]
+  Dim iCode As Integer
+
+  MatePowerOff()
+  Try $hKeyHold = Exec ["setpriv", "--pdeathsig", "TERM", "systemd-inhibit", "--what=handle-power-key:handle-suspend-key:handle-hibernate-key", "--who=gsh desktop", "--why=The gsh desktop handles these keys", "--mode=block", "setpriv", "--pdeathsig", "TERM", "sleep", "infinity"]
+  If Error Then Note("cannot take the power keys from logind: " & Error.Text)
+  $pKeys = XOpenDisplay(Null)
+  If Not $pKeys Then
+    Note("cannot open the display for the power keys")
+    Return
+  Endif
+  $pEvent = Alloc(256)
+  ' XF86PowerOff, XF86Suspend, XF86Sleep, XF86Hibernate
+  For Each aKey In [[&H1008FF2A&, "power"], [&H1008FFA7&, "suspend"], [&H1008FF2F&, "suspend"], [&H1008FFA8&, "hibernate"]]
+    iCode = XKeysymToKeycode($pKeys, aKey[0])
+    If iCode = 0 Or If $cKeys.Exist(CStr(iCode)) Then Continue
+    $cKeys[CStr(iCode)] = aKey[1]
+    XGrabKey($pKeys, iCode, &H8000, XDefaultRootWindow($pKeys), 0, 1, 1)   ' AnyModifier, GrabModeAsync
+  Next
+  XFlush($pKeys)
+  $hKeys = New Timer As "Keys"
+  $hKeys.Delay = 100
+  $hKeys.Start()
+  Note("power keys: the power button asks, suspend key " & KeyAction("suspend") & ", hibernate key " & KeyAction("hibernate"))
+
+End
+
+'' What a key does: Power/<Kind>Key, at first what MATE's power manager did
+Private Sub KeyAction(sKind As String) As String
+
+  Dim sKey As String = "Power/" & UCase(Left(sKind)) & Mid(sKind, 2) & "Key"
+  Dim sMate As String
+
+  If $hConf And If $hConf.Exist(sKey) Then Return $hConf[sKey]
+  Try Exec ["gsettings", "get", "org.mate.power-manager", "button-" & sKind] To sMate
+  sMate = Replace(Trim(sMate), "'", "")
+  Select Case sMate
+    Case "suspend", "hibernate", "nothing"
+      Return sMate
+    Case "interactive", "shutdown"
+      Return "ask"
+    Case "blank"
+      Return "nothing"
+  End Select
+  Return sKind
+
+End
+
+Public Sub Keys_Timer()
+
+  Dim sKind As String
+
+  While XPending($pKeys) > 0
+    XNextEvent($pKeys, $pEvent)
+    If Int@($pEvent) <> 2 Then Continue                 ' KeyPress
+    sKind = $cKeys[CStr(Int@($pEvent + 84))]            ' XKeyEvent.keycode
+    If Not sKind Or If Timer - $fKeyLast < 2 Then Continue
+    $fKeyLast = Timer
+    If sKind = "power" Then
+      KeyDo("ask")
+    Else
+      KeyDo(KeyAction(sKind))
+    Endif
+  Wend
+
+End
+
+Private Sub KeyDo(sAction As String)
+
+  Note("power key: " & sAction)
+  Select Case sAction
+    Case "ask"
+      AskPower()
+    Case "suspend"
+      Exec ["systemctl", "suspend"]                     ' deskscreen locks first
+    Case "hibernate"
+      Exec ["systemctl", "hibernate"]
+  End Select
+
+End
+
+'' deskmenu's Power box: asked of the running one (request file, SIGUSR1), else it is started with it
+Private Sub AskPower()
+
+  Dim sRun As String = Env["XDG_RUNTIME_DIR"]
+  Dim sMenu As String = Application.Path &/ "deskmenu"
+  Dim sPid As String
+
+  If Not sRun Or If Not IsDir(sRun) Then sRun = "/tmp"
+  If Not Exist(sMenu) Then sMenu = System.Find("deskmenu")
+  If Not sMenu Then Return
+  sPid = KeepPid("deskmenu")
+  If KeepAlive("deskmenu", sPid) Then
+    File.Save(sRun &/ "deskmenu-" & $sSegment & ".request", "power")
+    Exec ["kill", "-USR1", sPid]
+  Else
+    Exec ["setsid", "-f", "env", "-C", User.Home, sMenu, "--power", $sSegment]
+  Endif
+
+Catch
+  Note("the power box failed: " & Error.Text)
+
+End
+
+'' mate-power-manager would act on the same keys: turned off at login (a disabled copy of its entry, marked as ours)
+'' and stopped now
+Private Sub MatePowerOff()
+
+  Dim sEntry As String = If(Env["XDG_CONFIG_HOME"], Env["XDG_CONFIG_HOME"], User.Home &/ ".config") &/ "autostart/mate-power-manager.desktop"
+  Dim sText, sPid, sPids As String
+
+  If Not Exist(sEntry) And If Exist("/etc/xdg/autostart/mate-power-manager.desktop") Then
+    Try sText = File.Load("/etc/xdg/autostart/mate-power-manager.desktop")
+    If sText Then
+      Try File.Save(sEntry, sText & If(sText Ends "\n", "", "\n") & "X-MATE-Autostart-enabled=false\nX-GshDesktop-Disabled=deskd\n")
+      If Not Error Then Note("mate-power-manager turned off at login (" & sEntry & ")")
+    Endif
+  Endif
+  Try Exec ["pgrep", "-u", User.Name, "-x", "mate-power-mana"] To sPids   ' the name is cut to 15 characters
+  For Each sPid In Split(sPids, "\n", "", True)
+    If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "mate-power-manager") Then
+      Try Exec ["kill", sPid] Wait
+      Note("stopped mate-power-manager (pid " & sPid & ")")
+    Endif
+  Next
+  If sPids Then Wait 1                                  ' its key grabs and logind lock are gone
+
+End
+
 ' ---------------------------------------------------------------- the keeper
 
 '' The programs kept running, by name
@@ -763,6 +919,8 @@ Private Sub Finish()
   If $hTitle Then $hTitle.Stop()
   If $hTheme Then $hTheme.Stop()
   If $hKeep Then $hKeep.Stop()
+  If $hKeys Then $hKeys.Stop()
+  If $hKeyHold Then Try $hKeyHold.Kill()
   For Each hProcess In $aMonitors
     Try hProcess.Kill()
   Next

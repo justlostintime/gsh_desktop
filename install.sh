@@ -30,6 +30,7 @@ DBUSFILES=$(cd share/dbus && ls *.service)
 APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 APPFILES=$(cd share/applications && ls *.desktop)
 MATESAVER="$AUTO/mate-screensaver.desktop"
+MATEPOWER="$AUTO/mate-power-manager.desktop"
 
 if [ "$1" = "--uninstall" ]; then
     [ -x "$BIN/deskd" ] && "$BIN/deskd" -q 2>/dev/null || true
@@ -41,6 +42,7 @@ if [ "$1" = "--uninstall" ]; then
     [ -x "$BIN/deskmenu" ] && "$BIN/deskmenu" -q 2>/dev/null || true
     [ -x "$BIN/deskscreen" ] && "$BIN/deskscreen" -q 2>/dev/null || true
     grep -q "^X-GshDesktop-Disabled=deskscreen" "$MATESAVER" 2>/dev/null && rm -f "$MATESAVER" && echo "mate-screensaver starts again at the next login"
+    grep -q "^X-GshDesktop-Disabled=deskd" "$MATEPOWER" 2>/dev/null && rm -f "$MATEPOWER" && echo "mate-power-manager starts again at the next login"
     gsettings set org.mate.background show-desktop-icons true 2>/dev/null || true   # caja draws the desktop again
     [ -n "$XDG_RUNTIME_DIR" ] && [ -f "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid" ] && kill "$(cat "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid")" 2>/dev/null || true
     for e in $ENTRIES; do rm -f "$AUTO/$e"; done

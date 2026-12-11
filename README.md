@@ -21,7 +21,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   process gone: a crash or a kill), deskd starts it again with the session's environment, at most three times in a
   minute, then gives up with a notification until the program is started again (`Keep/Programs` in
   `config/desktop.conf` lists them). Each restart is in `deskd.log`, with what the program printed as it died. The
-  panel does the same for deskd.
+  panel does the same for deskd. And it takes the power keys from mate-power-manager (which it turns off): the
+  power button opens a box asking what to do (Shut Down, Restart, Suspend, Log Out, Cancel; `deskmenu --power`),
+  the suspend and hibernate keys do `Power/SuspendKey` / `Power/HibernateKey` (suspend, hibernate, ask, nothing; at
+  first what MATE did); the lid stays logind's. deskscreen locks the screen before any sleep.
 - `bin/deskwin` - window actions, straight through X11 (deskd does not have to run):
   `list`, `activate`, `close`, `minimize|maximize|fullscreen|sticky|shade <window> [on|off|toggle]`,
   `move <window> x y [w h]`, `resize <window> w h`, `send <window> <workspace>`, `workspace [n]`,
@@ -56,11 +59,12 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `$XDG_RUNTIME_DIR/deskmenu-<segment>.request` and sends SIGUSR1. `deskmenu` opens it at the pointer,
   `deskmenu -q` stops it. A right click on the panel's logo (or on the session buttons, or `deskmenu --settings`)
   opens Menu Settings: the menu's height (at least) and width, the programs window's width, the icon size, how long
-  the pointer rests on a category before it opens, which session buttons show, the lock on suspend; saved at once in
+  the pointer rests on a category before it opens, which session buttons show; saved at once in
   `config/deskmenu.conf` (`Menu/...`, `Session/...`), shown at the next open; Defaults resets the look.
 - `bin/deskscreen` - the screensaver: after the idle time (MATE's session idle delay until set) it shows, on every
   screen above everything, nothing, a black screen, a dim clock that moves, or a slideshow of a folder of pictures; a
-  key or the mouse ends it. Locking (on idle if set, `deskscreen --lock`, the menu's Lock and lock before suspend) is
+  key or the mouse ends it. Locking (on idle if set, `deskscreen --lock`, the menu's Lock, and before every sleep,
+  whatever starts it: it holds the sleep with a logind delay lock until the lock is up) is
   xsecurelock's (`sudo apt install xsecurelock`): deskscreen starts it apart from itself, so the screen stays locked
   even if deskscreen ends. It serves `org.freedesktop.ScreenSaver` and `org.mate.ScreenSaver` on D-Bus (Lock, Inhibit,
   GetActive...) in place of mate-screensaver, which it turns off once xsecurelock is there (a disabled copy of its

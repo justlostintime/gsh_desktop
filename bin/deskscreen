@@ -25,6 +25,10 @@
 '   Saver/DisplayOffMinutes  the screensaver this long, the displays are turned off; 0 never (default 0)
 '   Lock/OnIdle         lock as well when the screensaver starts (default False)
 '   Lock/DelayMinutes   that many minutes after it started (default 0)
+'   Lock/OnSleep        lock before the computer sleeps, whatever starts the sleep (default True)
+'
+' Before a sleep (suspend, hibernate: the menu, a key, systemctl) the screen is locked first: deskscreen holds a
+' "delay" lock of logind's (systemd-inhibit) and lets it go once xsecurelock is up, so nothing shows on waking.
 '
 ' Needs X11, gb.gtk3, gb.desktop.x11, gb.dbus, gb.settings, libXss; xsecurelock to lock.
 '
@@ -102,6 +106,8 @@ Private $bFdoName As Boolean
 Private $bMateName As Boolean
 Private $bWasActive As Boolean
 Private $iMateIdle As Integer = -1
+Private $hSleepWatch As DBusObserver                    ' logind's PrepareForSleep
+Private $hSleepHold As Process                          ' systemd-inhibit --mode=delay: the sleep waits for the lock
 Private $bFilling As Boolean                            ' the settings window is being built: its events save nothing
 
 Private $hSettings As Window
@@ -182,6 +188,8 @@ Public Sub Main()
   Try DBus.Register($hFdo2, "/ScreenSaver", [FdoName])
   Try DBus.Register($hMate, "/org/mate/ScreenSaver", [MateName])
   MateScreensaverOff()
+  $hSleepWatch = New DBusObserver(DBus.System, DBus.Signal, "/org/freedesktop/login1", "PrepareForSleep", "org.freedesktop.login1.Manager", "*") As "SleepWatch"
+  SleepHold()
   $hNames = New Timer As "Names"
   $hNames.Delay = 10000
   Names_Timer()
@@ -610,6 +618,55 @@ Public Sub Lock()
 
 End
 
+'' Hold the next sleep until the screen is locked (only with xsecurelock, and only while the lock is wanted). The
+'' inner setpriv: the sleep command ends with systemd-inhibit, so the hold never outlives us
+Private Sub SleepHold()
+
+  If $hSleepHold Then Return
+  If Not CBool($hConf["Lock/OnSleep", True]) Or If Not System.Find("xsecurelock") Then Return
+  Try $hSleepHold = Exec ["setpriv", "--pdeathsig", "TERM", "systemd-inhibit", "--what=sleep", "--who=gsh desktop screensaver", "--why=Locks the screen first", "--mode=delay", "setpriv", "--pdeathsig", "TERM", "sleep", "infinity"] As "SleepHold"
+  If Error Then Error "deskscreen: cannot hold the sleep for the lock: "; Error.Text
+
+End
+
+Private Sub SleepRelease()
+
+  Dim hProcess As Process = $hSleepHold
+
+  $hSleepHold = Null
+  If hProcess Then Try hProcess.Kill()
+
+End
+
+Public Sub SleepHold_Kill()
+
+  If Last = $hSleepHold Then $hSleepHold = Null         ' ended by itself: taken again after the next wake
+
+End
+
+'' logind: True before a sleep, False after the wake
+Public Sub SleepWatch_Message()
+
+  Dim fStart As Float
+
+  If $hSleepWatch.Message.Arguments.Count < 1 Then Return
+  If $hSleepWatch.Message.Arguments[0] Then
+    HideSaver()
+    If CBool($hConf["Lock/OnSleep", True]) And If System.Find("xsecurelock") And If Not Locked() Then
+      Lock()
+      fStart = Timer
+      While Not Locked() And Timer - fStart < 2
+        Wait 0.1
+      Wend
+      Wait 0.7                                          ' its windows drawn before the screens go dark
+    Endif
+    SleepRelease()
+  Else
+    SleepHold()
+  Endif
+
+End
+
 '' xsecurelock runs: its pid from the file, alive and xsecurelock (or its auth helpers, which it becomes meanwhile)
 Public Sub Locked() As Boolean
 
@@ -760,6 +817,11 @@ Private Sub ShowSettings()
   hCheck.Value = CBool($hConf["Lock/OnIdle", False])
   hCheck.Height = 26
   Spin("…after it has run, minutes", "Lock/DelayMinutes", 0, 0, 600)
+  hCheck = New CheckBox($hSettings) As "SettingCheck"
+  hCheck.Text = "Lock the screen before the computer sleeps"
+  hCheck.Tag = "Lock/OnSleep"
+  hCheck.Value = CBool($hConf["Lock/OnSleep", True])
+  hCheck.Height = 26
   If Not System.Find("xsecurelock") Then
     hLabel = New Label($hSettings)
     hLabel.Text = "xsecurelock is not installed, so the screen cannot be locked:\n  sudo apt install xsecurelock"
@@ -786,7 +848,7 @@ Private Sub ShowSettings()
   hButton.Foreground = &HF0F0F0
   hButton.Cancel = True
 
-  $hSettings.Resize(520, 22 * 3 + 4 * 26 + 30 * 5 + 26 * 2 + 34 + If(System.Find("xsecurelock"), 0, 40) + 18 * Desktop.Scale)
+  $hSettings.Resize(520, 22 * 3 + 4 * 26 + 30 * 5 + 26 * 3 + 34 + If(System.Find("xsecurelock"), 0, 40) + 18 * Desktop.Scale)
   $hSettings.Center()
   $hSettings.Show()
   $hSettings.Activate()
@@ -848,6 +910,13 @@ Public Sub SettingCheck_Click()
   If $bFilling Then Return
   $hConf[Last.Tag] = Last.Value
   $hConf.Save()
+  If Last.Tag = "Lock/OnSleep" Then                    ' the hold follows at once
+    If Last.Value Then
+      SleepHold()
+    Else
+      SleepRelease()
+    Endif
+  Endif
 
 End
 
@@ -993,6 +1062,7 @@ End
 Private Sub Finish()
 
   If $hIdle Then $hIdle.Stop()
+  SleepRelease()
   HideSaver()                                           ' never left on the screen; a lock stays (xsecurelock is apart)
   Try DBus.Session._ReleaseName(FdoName)
   Try DBus.Session._ReleaseName(MateName)

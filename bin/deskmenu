@@ -20,13 +20,15 @@
 '
 ' Menu Settings, opened by a right click on the panel's logo or on the session buttons (deskmenu --settings): the
 ' menu's height and width, the programs window's width, the icon size, how long the pointer rests on a category
-' before it opens, which session buttons show, the lock on suspend.
+' before it opens, which session buttons show. (The lock before a suspend is the screensaver's: deskscreen.)
+'
+' The power button: deskd asks for the Power box (request "power", or deskmenu --power): Shut Down, Restart, Suspend,
+' Log Out, Cancel; nothing happens until one is chosen.
 '
 ' Settings, ~/.gshdesktop/config/deskmenu.conf:
 '   Menu/Height             the menu's height at least, pixels (560); Menu/Width (290); Menu/ProgramsWidth (330)
 '   Menu/IconSize           the icons in the lists, pixels (22); Menu/HoverDelay: milliseconds on a category (180)
 '   Session/Hidden          the session buttons not shown, by name, with commas (lock,switch,logout,suspend,...)
-'   Session/LockOnSuspend   lock the screen before a suspend (default True)
 '
 ' The colours follow the desktop's colour mode (deskmode in the desktop's segment), as the other programs do.
 '
@@ -83,6 +85,7 @@ Private $iButton As Integer                             ' the button the program
 Private $aSession As String[][]                         ' the session actions this computer allows
 
 Private $hTrack As Timer                                ' follows the pointer while the menu is open
+Private $hPower As Window                               ' the power button's box while it is open
 Private $iHoverRow As Integer = -1
 Private $iHoverTicks As Integer
 Private $fShown As Float
@@ -118,11 +121,14 @@ Public Sub Main()
         If i < Args.Count Then sAt = Args[i]
       Case "--settings"
         sAt = "settings"
+      Case "--power"
+        sAt = "power"
       Case "-h", "--help"
         Print "deskmenu --hidden [segment]   start it in the background"
         Print "deskmenu [segment]            open it at the pointer, or close it"
         Print "deskmenu --at x,y,w,h,side    open it beside a button on a panel at that side"
         Print "deskmenu --settings           the Menu Settings window"
+        Print "deskmenu --power              the power button's box: shut down, restart, suspend, log out"
         Print "deskmenu -q [segment]         stop it"
         Quit 0
       Case Else
@@ -247,6 +253,11 @@ Private Sub Open()
   If sAt Begins "settings" Then                         ' a right click on the logo
     Close()
     ShowSettings()
+    Return
+  Endif
+  If sAt = "power" Then                                 ' the power button (deskd)
+    Close()
+    PowerBox()
     Return
   Endif
   If $hMain.Visible Then
@@ -988,10 +999,6 @@ Private Sub ShowSettings()
     hCheck.Value = Not SessionHidden(aItem[0])
     hCheck.Height = 26
   Next
-  hCheck = New CheckBox(hWin) As "LockCheck"
-  hCheck.Text = "Lock the screen on suspend"
-  hCheck.Value = LockOnSuspend()
-  hCheck.Height = 26
 
   hRow = New Panel(hWin)
   hRow.Arrangement = Arrange.Horizontal
@@ -1011,7 +1018,7 @@ Private Sub ShowSettings()
   hButton.Default = True
   hButton.Cancel = True
 
-  hWin.Resize(420, 32 * 5 + 26 * ($aSession.Count + 1) + 34 + 2 * 24 + 15 * Desktop.Scale - 10)
+  hWin.Resize(420, 32 * 5 + 26 * $aSession.Count + 34 + 2 * 24 + 15 * Desktop.Scale - 10)
   $bFilling = False
   hWin.Center()
   hWin.Show()
@@ -1041,14 +1048,6 @@ Public Sub SessionCheck_Click()
     Endif
   Next
   $hConf["Session/Hidden"] = aHidden.Join(",")
-  $hConf.Save()
-
-End
-
-Public Sub LockCheck_Click()
-
-  If $bFilling Then Return
-  $hConf["Session/LockOnSuspend"] = Last.Value
   $hConf.Save()
 
 End
@@ -1154,12 +1153,6 @@ Private Sub SessionHidden(sAction As String) As Boolean
 
 End
 
-Private Sub LockOnSuspend() As Boolean
-
-  Return $hConf["Session/LockOnSuspend", True]
-
-End
-
 Public Sub SessionItem_Click()
 
   Dim sAction As String = Last.Tag
@@ -1170,7 +1163,7 @@ Public Sub SessionItem_Click()
     Case "logout"
       sQuestion = "Log out " & Who() & " now?\n\nPrograms are asked to close first."
     Case "suspend"
-      sQuestion = "Suspend " & System.Host & " now?\n\nA key or the power button wakes it" & If(LockOnSuspend(), "; your password unlocks it.", ".")
+      sQuestion = "Suspend " & System.Host & " now?\n\nA key or the power button wakes it."
     Case "reboot"
       sQuestion = "Restart " & System.Host & " now?\n\nEveryone logged in to it is logged out."
     Case "shutdown"
@@ -1179,6 +1172,12 @@ Public Sub SessionItem_Click()
   If sQuestion Then
     If Not Confirm(sQuestion, Replace(SessionText(sAction), "…", "")) Then Return
   Endif
+  SessionDo(sAction)
+
+End
+
+'' Do it, asked already. A suspend is locked by the screensaver (deskscreen locks before every sleep)
+Private Sub SessionDo(sAction As String)
 
   Select Case sAction
     Case "lock"
@@ -1186,7 +1185,6 @@ Public Sub SessionItem_Click()
     Case "switch"
       Exec ["dm-tool", "switch-to-greeter"]
     Case "suspend"
-      If LockOnSuspend() Then LockScreen()                ' as MATE's power manager does: locked when it wakes
       Exec ["systemctl", "suspend"]
     Case "logout"
       If Not Session("Logout", "uint32 1") Then Exec ["loginctl", "terminate-session", Env["XDG_SESSION_ID"]]   ' 1: no second question
@@ -1328,6 +1326,86 @@ Private Sub Confirm(sText As String, sYes As String) As Boolean
   hBox.Center()
   hYes.SetFocus()
   Return hBox.ShowModal() = 1
+
+End
+
+'' The power button's box: what to do, nothing until a choice. The session buttons hidden in the menu are left out
+'' here too, but Shut Down is always there: it is what the button is for
+Private Sub PowerBox()
+
+  Dim hBox As Window
+  Dim hText As Label
+  Dim hButtons, hSpring As Panel
+  Dim hButton As Button
+  Dim aItem As String[]
+  Dim iWidth As Integer
+
+  If $hPower Then
+    $hPower.Activate()                                  ' pressed again: the box that is open
+    Return
+  Endif
+  hBox = New Window As "PowerBox"
+  $hPower = hBox
+  hBox.Title = "Power - " & User.Name & " on " & System.Host
+  hBox.Arrangement = Arrange.Vertical
+  hBox.Spacing = True
+  hBox.Margin = True
+  hBox.Resizable = False
+  hBox.SkipTaskbar = True
+  hBox.Stacking = Window.Above
+
+  hText = New Label(hBox)
+  hText.Text = "The power button was pressed. What should " & System.Host & " do?"
+  hText.AutoResize = True
+  hText.Font = Font["+1"]
+
+  hButtons = New Panel(hBox)
+  hButtons.Arrangement = Arrange.Horizontal
+  hButtons.Spacing = True
+  hButtons.Height = 34
+  For Each aItem In [["shutdown", "Shut Down"], ["reboot", "Restart"], ["suspend", "Suspend"], ["logout", "Log Out"]]
+    If aItem[0] <> "shutdown" And If SessionHidden(aItem[0]) Then Continue
+    hButton = New Button(hButtons) As "PowerChoice"
+    hButton.Text = aItem[1]
+    hButton.Tag = aItem[0]
+    hButton.Width = Max(100, hButton.Font.TextWidth(aItem[1]) + 28)
+    hButton.Foreground = Color.ButtonForeground         ' set: gb.gtk3 draws a button's own text dark under the pointer
+    If aItem[0] = "shutdown" Then
+      hButton.Background = &H4A6152                     ' mild green-grey
+      hButton.Foreground = &HF0F0F0
+    Endif
+    iWidth += hButton.Width + 6
+  Next
+  hSpring = New Panel(hButtons)
+  hSpring.Expand = True
+  hButton = New Button(hButtons) As "PowerChoice"
+  hButton.Text = "Cancel"
+  hButton.Tag = ""
+  hButton.Width = Max(100, hButton.Font.TextWidth("Cancel") + 28)
+  hButton.Foreground = Color.ButtonForeground
+  hButton.Cancel = True
+  iWidth += hButton.Width + 24
+
+  hBox.Resize(Max(iWidth + 20, hText.Width + 40), hText.Height + 34 + 40)
+  hBox.Center()
+  hBox.Show()
+  hBox.Activate()
+  hButton.SetFocus()                                    ' Enter on its own does nothing harmful
+
+End
+
+Public Sub PowerChoice_Click()
+
+  Dim sAction As String = Last.Tag
+
+  If $hPower Then $hPower.Close()
+  If sAction Then SessionDo(sAction)
+
+End
+
+Public Sub PowerBox_Close()
+
+  $hPower = Null
 
 End
 
