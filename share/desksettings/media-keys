@@ -1,0 +1,626 @@
+' media-keys - a desksettings plugin: the keyboard's media and special keys, in place of mate-settings-daemon's
+' media-keys plugin
+'
+' The keys are MATE's own settings (org.mate.SettingsDaemon.plugins.media-keys), so they can be changed there. Each
+' is grabbed on the whole screen, on every keycode that carries it, also with Num Lock and Caps Lock on:
+'   volume-up, volume-down, volume-mute   the default output (pactl): by volume-step %, at most 100 %, mute; a
+'                                         notification shows the level (enable-osd) and a sound plays; the -quiet
+'                                         ones (with Alt) play no sound
+'   mic-mute                              the default input muted or not
+'   play, pause, stop, next, previous     the music or video player (MPRIS: Firefox, Chrome, VLC, Spotify...):
+'                                         the one playing, else the one used last, else the first
+'   calculator, email, www, home, search, media, control-center, help
+'                                         your default program for it
+'   screensaver                           lock the screen (deskscreen --lock)
+'   power                                 deskmenu's Power box (shut down, restart, suspend, log out)
+'   logout                                MATE's log out dialog
+'   eject                                 eject the disc
+'   touchpad                              the touchpad on or off (MATE's setting, which the mouse plugin follows)
+' Not done: the magnifier, screen reader and on-screen keyboard keys.
+'
+' While mate-settings-daemon's own media-keys plugin is on, it grabs nothing (MATE does; a key has one grabber).
+'
+' For tests:
+'   desksettings --run media-keys List           each key: its name, the keycodes and modifiers it is grabbed as
+'   desksettings --run media-keys Players        the MPRIS players and their state
+'   desksettings --run media-keys Press <name>   do what the key does (volume-up, play...), as if pressed
+'
+' Needs pactl (PipeWire or PulseAudio), busctl, notify-send.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XCloseDisplay(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
+Extern XStringToKeysym(sName As String) As Long In "libX11:6"
+Extern XDisplayKeycodes(hDisplay As Pointer, pMin As Pointer, pMax As Pointer) As Integer In "libX11:6"
+Extern XkbKeycodeToKeysym(hDisplay As Pointer, iKeycode As Integer, iGroup As Integer, iLevel As Integer) As Long In "libX11:6"
+Extern XGrabKey(hDisplay As Pointer, iKeycode As Integer, iModifiers As Integer, iWindow As Long, bOwnerEvents As Integer, iPointerMode As Integer, iKeyboardMode As Integer) As Integer In "libX11:6"
+Extern XUngrabKey(hDisplay As Pointer, iKeycode As Integer, iModifiers As Integer, iWindow As Long) As Integer In "libX11:6"
+Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
+Extern XSync(hDisplay As Pointer, bDiscard As Integer) As Integer In "libX11:6"
+Extern XRefreshKeyboardMapping(pEvent As Pointer) As Integer In "libX11:6"
+Extern XkbQueryExtension(hDisplay As Pointer, pOpcode As Pointer, pEvent As Pointer, pError As Pointer, pMajor As Pointer, pMinor As Pointer) As Integer In "libX11:6"
+Extern XkbKeysymToModifiers(hDisplay As Pointer, iKeysym As Long) As Integer In "libX11:6"
+Extern XkbSetDetectableAutoRepeat(hDisplay As Pointer, bDetectable As Integer, pSupported As Pointer) As Integer In "libX11:6"
+
+Private Const Schema As String = "org.mate.SettingsDaemon.plugins.media-keys"
+Private Const Mpris As String = "org.mpris.MediaPlayer2."
+' the keys done here; the others in the schema (magnifier, screenreader, on-screen-keyboard) are left alone
+Private Const Handled As String = "volume-up,volume-down,volume-mute,volume-up-quiet,volume-down-quiet,volume-mute-quiet,mic-mute,play,pause,stop,next,previous,calculator,email,www,home,search,media,control-center,help,screensaver,power,logout,eject,touchpad"
+Private Const Repeating As String = "volume-up,volume-down,volume-up-quiet,volume-down-quiet"
+' keysyms in decimal: a hex literal such as &HFF7F is a negative Short in Gambas
+Private Const KsNumLock As Long = 65407
+Private Const KsAltL As Long = 65513
+Private Const KsSuperL As Long = 65515
+Private Const KsHyperL As Long = 65517
+Private Const KsMetaL As Long = 65511
+
+Private $hHost As Object
+Private $pDisplay As Pointer
+Private $iRoot As Long
+Private $pEvent As Pointer
+Private $hEvents As Timer
+Private $hRegrab As Timer
+Private $hWatch As Process                              ' gsettings monitor
+Private $aGrabbed As New String[]                       ' "keycode mods name" for each key grabbed
+Private $cDown As New Collection                        ' keys held
+Private $iNumLock As Integer
+Private $bMateNoted As Boolean
+Private $sLastPlayer As String                          ' the MPRIS player used last
+
+Public Sub Start(Host As Object)
+
+  $hHost = Host
+  OpenDisplay()
+  XkbSetDetectableAutoRepeat($pDisplay, 1, Null)        ' a held key: presses only
+  $hRegrab = New Timer As "Regrab"
+  $hRegrab.Delay = 500
+  $hWatch = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", Schema] For Read As "Watch"
+  Grab()
+  $hEvents = New Timer As "Events"
+  $hEvents.Delay = 100
+  $hEvents.Start()
+
+End
+
+Public Sub Stop()
+
+  If $hEvents Then $hEvents.Stop()
+  If $hRegrab Then $hRegrab.Stop()
+  If $hWatch Then Try $hWatch.Kill()
+  If $pDisplay Then
+    Ungrab()
+    XSync($pDisplay, 0)
+    XCloseDisplay($pDisplay)
+    $pDisplay = Null
+    Free($pEvent)
+  Endif
+
+End
+
+'' Each key: its name, its binding, the keycodes and modifiers it is grabbed as
+Public Function List() As String
+
+  Dim aKey, aText As String[]
+  Dim aCodes As Integer[]
+  Dim sOut As String
+  Dim iMods, iCode As Integer
+
+  OpenDisplay()
+  For Each aKey In Keys()
+    aCodes = KeyOf(aKey[1], ByRef iMods)
+    aText = New String[]
+    If aCodes Then
+      For Each iCode In aCodes
+        aText.Add(CStr(iCode))
+      Next
+    Endif
+    sOut &= aKey[0] & ": " & aKey[1] & " -> " & If(aCodes, "keycodes " & aText.Join(", ") & ", modifiers " & CStr(iMods), "not a key this keyboard has") & "\n"
+  Next
+  Return If(sOut, sOut, "no keys\n")
+
+End
+
+'' The MPRIS players and their state
+Public Function Players() As String
+
+  Dim sName, sOut As String
+
+  For Each sName In PlayerNames()
+    sOut &= Mid(sName, Len(Mpris) + 1) & ": " & PlayerStatus(sName) & "\n"
+  Next
+  Return If(sOut, sOut, "no MPRIS player runs\n")
+
+End
+
+'' Do what a key does, as if it were pressed (for tests)
+Public Function Press(sName As String) As String
+
+  If Not Split(Handled).Exist(sName) Then Return "not a key this plugin does: " & sName
+  DoKey(sName)
+  Return "done: " & sName
+
+End
+
+' ---------------------------------------------------------------- X
+
+Private Sub OpenDisplay()
+
+  Dim pArgs As Pointer
+
+  If $pDisplay Then Return
+  $pDisplay = XOpenDisplay(Null)
+  If Not $pDisplay Then Error.Raise("cannot open the display")
+  $iRoot = XDefaultRootWindow($pDisplay)
+  pArgs = Alloc(20)
+  XkbQueryExtension($pDisplay, pArgs, pArgs + 4, pArgs + 8, pArgs + 12, pArgs + 16)
+  Free(pArgs)
+  $pEvent = Alloc(256)
+
+End
+
+'' A key as GTK writes it, "<Alt>XF86AudioMute": every keycode carrying its keysym; its modifiers in iMods
+Private Sub KeyOf(sBinding As String, ByRef iMods As Integer) As Integer[]
+
+  Dim aCodes As New Integer[]
+  Dim iEnd, iCode, iLevel As Integer
+  Dim sName As String
+  Dim iKeysym As Long
+  Dim pRange As Pointer
+
+  iMods = 0
+  While sBinding Begins "<"
+    iEnd = InStr(sBinding, ">")
+    If iEnd = 0 Then Return
+    sName = LCase(Mid(sBinding, 2, iEnd - 2))
+    sBinding = Mid(sBinding, iEnd + 1)
+    Select Case sName
+      Case "shift"
+        iMods = iMods Or 1
+      Case "control", "ctrl", "primary", "ctl"
+        iMods = iMods Or 4
+      Case "alt", "mod1"
+        iMods = iMods Or XkbKeysymToModifiers($pDisplay, KsAltL)
+      Case "super", "mod4"
+        iMods = iMods Or XkbKeysymToModifiers($pDisplay, KsSuperL)
+      Case "hyper"
+        iMods = iMods Or XkbKeysymToModifiers($pDisplay, KsHyperL)
+      Case "meta"
+        iMods = iMods Or XkbKeysymToModifiers($pDisplay, KsMetaL)
+      Case "mod2"
+        iMods = iMods Or 16
+      Case "mod3"
+        iMods = iMods Or 32
+      Case "mod5"
+        iMods = iMods Or 128
+      Case Else
+        Return
+    End Select
+  Wend
+  If Not sBinding Then Return
+  iKeysym = XStringToKeysym(sBinding)
+  If iKeysym = 0 Then Return
+  pRange = Alloc(8)
+  XDisplayKeycodes($pDisplay, pRange, pRange + 4)
+  For iLevel = 0 To 1                                   ' the key itself; else the shifted key, with Shift
+    For iCode = Int@(pRange) To Int@(pRange + 4)
+      If XkbKeycodeToKeysym($pDisplay, iCode, 0, iLevel) = iKeysym Then aCodes.Add(iCode)
+    Next
+    If aCodes.Count Then
+      If iLevel = 1 Then iMods = iMods Or 1
+      Break
+    Endif
+  Next
+  Free(pRange)
+  If aCodes.Count = 0 Then Return
+  Return aCodes
+
+End
+
+Private Sub Grab()
+
+  Dim aKey As String[]
+  Dim aCodes As Integer[]
+  Dim iCode, iExtra, iMods As Integer
+  Dim iKeys As Integer
+
+  Ungrab()
+  If MateSets() Then
+    If Not $bMateNoted Then Note("mate-settings-daemon's media-keys plugin is on: it has the keys, not this plugin")
+    $bMateNoted = True
+    Return
+  Endif
+  $bMateNoted = False
+  $iNumLock = XkbKeysymToModifiers($pDisplay, KsNumLock)
+  For Each aKey In Keys()
+    aCodes = KeyOf(aKey[1], ByRef iMods)
+    If Not aCodes Then Continue                         ' a key this keyboard does not have
+    For Each iCode In aCodes
+      For Each iExtra In [0, 2, $iNumLock, 2 Or $iNumLock]   ' Caps Lock is 2
+        XGrabKey($pDisplay, iCode, iMods Or iExtra, $iRoot, 0, 1, 1)
+      Next
+      $aGrabbed.Add(CStr(iCode) & " " & CStr(iMods) & " " & aKey[0])
+    Next
+    Inc iKeys
+  Next
+  XSync($pDisplay, 0)
+  Note(CStr(iKeys) & " keys grabbed")
+
+End
+
+Private Sub Ungrab()
+
+  Dim sGrab As String
+  Dim aGrab As String[]
+  Dim iExtra As Integer
+
+  For Each sGrab In $aGrabbed
+    aGrab = Split(sGrab, " ")
+    For Each iExtra In [0, 2, $iNumLock, 2 Or $iNumLock]
+      XUngrabKey($pDisplay, CInt(aGrab[0]), CInt(aGrab[1]) Or iExtra, $iRoot)
+    Next
+  Next
+  $aGrabbed.Clear()
+  $cDown.Clear()
+
+End
+
+Public Sub Events_Timer()
+
+  Dim iType, iCode, iState As Integer
+  Dim sGrab As String
+  Dim aGrab As String[]
+
+  While XPending($pDisplay) > 0
+    XNextEvent($pDisplay, $pEvent)
+    iType = Int@($pEvent)
+    If iType = 34 Then                                  ' MappingNotify: another layout
+      XRefreshKeyboardMapping($pEvent)
+      $hRegrab.Restart()
+      Continue
+    Endif
+    If iType <> 2 And If iType <> 3 Then Continue
+    iState = Int@($pEvent + 80) And &HFF And Not (2 Or $iNumLock)
+    iCode = Int@($pEvent + 84)
+    If iType = 3 Then
+      If $cDown.Exist(CStr(iCode)) Then $cDown.Remove(CStr(iCode))
+      Continue
+    Endif
+    For Each sGrab In $aGrabbed
+      aGrab = Split(sGrab, " ")
+      If CInt(aGrab[0]) <> iCode Or If CInt(aGrab[1]) <> iState Then Continue
+      If $cDown.Exist(CStr(iCode)) And If Not Split(Repeating).Exist(aGrab[2]) Then Break   ' held: once, but the volume repeats
+      $cDown[CStr(iCode)] = True
+      DoKey(aGrab[2])
+      Break
+    Next
+  Wend
+
+End
+
+' ---------------------------------------------------------------- the keys
+
+'' The keys set: [name, binding] each, only those this plugin does and not empty or disabled
+Private Sub Keys() As String[][]
+
+  Dim aList As New String[][]
+  Dim sOut, sLine, sName, sValue As String
+  Dim aWords As String[]
+
+  Try Exec ["gsettings", "list-recursively", Schema] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    aWords = Split(sLine, " ")
+    If aWords.Count < 3 Then Continue
+    sName = aWords[1]
+    If Not Split(Handled).Exist(sName) Then Continue
+    sValue = Trim(Mid(sLine, Len(aWords[0]) + Len(sName) + 3))
+    If Len(sValue) >= 2 And If Left(sValue) = "'" Then sValue = Mid(sValue, 2, Len(sValue) - 2)
+    If Not sValue Or If LCase(sValue) = "disabled" Then Continue
+    aList.Add([sName, sValue])
+  Next
+  Return aList
+
+End
+
+Public Sub Watch_Read()
+
+  Dim sLine As String
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+  Wend
+  $hRegrab.Restart()
+
+End
+
+Public Sub Regrab_Timer()
+
+  $hRegrab.Stop()
+  Grab()
+
+End
+
+Private Sub DoKey(sName As String)
+
+  Select Case sName
+    Case "volume-up", "volume-up-quiet"
+      Volume(VolumeStep(), sName Ends "-quiet")
+    Case "volume-down", "volume-down-quiet"
+      Volume(-VolumeStep(), sName Ends "-quiet")
+    Case "volume-mute", "volume-mute-quiet"
+      Run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"])
+      VolumeShown(Not (sName Ends "-quiet"))
+    Case "mic-mute"
+      Run(["pactl", "set-source-mute", "@DEFAULT_SOURCE@", "toggle"])
+      MicShown()
+    Case "play"
+      Player("PlayPause")
+    Case "pause"
+      Player("Pause")
+    Case "stop"
+      Player("Stop")
+    Case "next"
+      Player("Next")
+    Case "previous"
+      Player("Previous")
+    Case "calculator"
+      Start1(["gnome-calculator", "mate-calc", "galculator", "kcalc", "xcalc"])
+    Case "email"
+      DefaultProgram("x-scheme-handler/mailto")
+    Case "www"
+      DefaultProgram("x-scheme-handler/http")
+    Case "home"
+      Launch(["xdg-open", User.Home])
+    Case "search"
+      Start1(["mate-search-tool", "catfish", "gnome-search-tool"])
+    Case "media"
+      DefaultProgram("audio/mpeg")
+    Case "control-center"
+      Start1(["mate-control-center"])
+    Case "help"
+      Start1(["yelp"])
+    Case "screensaver"
+      Launch([DeskProgram("deskscreen"), "--lock"])
+    Case "power"
+      Launch([DeskProgram("deskmenu"), "--power"])
+    Case "logout"
+      Launch(["mate-session-save", "--logout-dialog"])
+    Case "eject"
+      Launch(["eject"])
+    Case "touchpad"
+      Run(["gsettings", "set", "org.mate.peripherals-touchpad", "touchpad-enabled", If(Gs("org.mate.peripherals-touchpad", "touchpad-enabled") = "true", "false", "true")])
+  End Select
+
+End
+
+' ---------------------------------------------------------------- volume
+
+Private Sub VolumeStep() As Integer
+
+  Dim iStep As Integer = CInt(Val(Gs(Schema, "volume-step")))
+
+  If iStep <= 0 Then iStep = 5
+  Return iStep
+
+End
+
+'' The default output's volume, in %, the first channel's
+Private Sub VolumeNow() As Integer
+
+  Dim sOut As String
+  Dim aWords As String[]
+  Dim sWord As String
+
+  Try Exec ["pactl", "get-sink-volume", "@DEFAULT_SINK@"] To sOut
+  aWords = Split(Split(sOut, "\n")[0], " ", "", True)
+  For Each sWord In aWords
+    If sWord Ends "%" Then Return CInt(Val(Left(sWord, -1)))
+  Next
+  Return -1
+
+End
+
+Private Sub Muted(sCmd As String, sDevice As String) As Boolean
+
+  Dim sOut As String
+
+  Try Exec ["pactl", sCmd, sDevice] To sOut
+  Return InStr(sOut, "yes") > 0
+
+End
+
+'' Louder or softer by iChange %, between 0 and 100; louder unmutes
+Private Sub Volume(iChange As Integer, bQuiet As Boolean)
+
+  Dim iNow As Integer = VolumeNow()
+
+  If iNow < 0 Then Return
+  iNow = Max(0, Min(100, iNow + iChange))
+  Run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", CStr(iNow) & "%"])
+  If iChange > 0 Then Run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"])
+  VolumeShown(Not bQuiet)
+
+End
+
+'' The level as a notification (replacing the last), and the feedback sound
+Private Sub VolumeShown(bSound As Boolean)
+
+  Dim iNow As Integer = VolumeNow()
+  Dim bMuted As Boolean = Muted("get-sink-mute", "@DEFAULT_SINK@")
+  Dim sIcon As String
+
+  If bMuted Or If iNow = 0 Then
+    sIcon = "audio-volume-muted"
+  Else If iNow < 34 Then
+    sIcon = "audio-volume-low"
+  Else If iNow < 67 Then
+    sIcon = "audio-volume-medium"
+  Else
+    sIcon = "audio-volume-high"
+  Endif
+  Osd(sIcon, If(bMuted, "Volume: muted", "Volume " & CStr(iNow) & " %"), If(bMuted, 0, iNow))
+  If bSound And If Not bMuted And If System.Find("canberra-gtk-play") Then Launch(["canberra-gtk-play", "-i", "audio-volume-change", "-d", "Volume"])
+
+End
+
+Private Sub MicShown()
+
+  Dim bMuted As Boolean = Muted("get-source-mute", "@DEFAULT_SOURCE@")
+
+  Osd(If(bMuted, "microphone-sensitivity-muted", "microphone-sensitivity-high"), If(bMuted, "Microphone: muted", "Microphone: on"), -1)
+
+End
+
+Private Sub Osd(sIcon As String, sText As String, iValue As Integer)
+
+  Dim aCmd As String[]
+
+  If Gs(Schema, "enable-osd") <> "true" Then Return
+  aCmd = ["notify-send", "-a", "Volume", "-i", sIcon, "-t", "1500", "-h", "string:x-canonical-private-synchronous:desksettings-volume"]
+  If iValue >= 0 Then aCmd.Insert(["-h", "int:value:" & CStr(iValue)])
+  aCmd.Add(sText)
+  Launch(aCmd)
+
+End
+
+' ---------------------------------------------------------------- the player (MPRIS)
+
+Private Sub PlayerNames() As String[]
+
+  Dim aNames As New String[]
+  Dim sOut, sLine, sName As String
+
+  Try Exec ["busctl", "--user", "list", "--no-legend", "--acquired"] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    sName = Split(Trim(sLine), " ")[0]
+    If sName Begins Mpris Then aNames.Add(sName)
+  Next
+  Return aNames
+
+End
+
+Private Sub PlayerStatus(sName As String) As String
+
+  Dim sOut As String
+
+  Try Exec ["busctl", "--user", "get-property", sName, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"] To sOut
+  sOut = Trim(sOut)                                     ' s "Playing"
+  If sOut Begins "s " Then sOut = Replace(Mid(sOut, 3), "\"", "")
+  Return sOut
+
+End
+
+'' The player playing, else the one used last, else the first: it gets the method
+Private Sub Player(sMethod As String)
+
+  Dim aNames As String[] = PlayerNames()
+  Dim sName, sTo As String
+
+  If aNames.Count = 0 Then Return
+  For Each sName In aNames
+    If PlayerStatus(sName) = "Playing" Then
+      sTo = sName
+      Break
+    Endif
+  Next
+  If Not sTo And If aNames.Exist($sLastPlayer) Then sTo = $sLastPlayer
+  If Not sTo Then sTo = aNames[0]
+  $sLastPlayer = sTo
+  Run(["busctl", "--user", "call", sTo, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", sMethod])
+
+End
+
+' ---------------------------------------------------------------- programs
+
+'' The default program for a type (as xdg-mime knows it), started by its desktop entry
+Private Sub DefaultProgram(sType As String)
+
+  Dim sOut As String
+
+  Try Exec ["xdg-mime", "query", "default", sType] To sOut
+  sOut = Trim(sOut)
+  If sOut Ends ".desktop" Then sOut = Left(sOut, -8)
+  If sOut And If System.Find("gtk-launch") Then
+    Launch(["gtk-launch", sOut])
+  Else
+    Note("no default program for " & sType)
+  Endif
+
+End
+
+'' The first of these programs that is installed
+Private Sub Start1(aPrograms As String[])
+
+  Dim sProgram As String
+
+  For Each sProgram In aPrograms
+    If System.Find(sProgram) Then
+      Launch([sProgram])
+      Return
+    Endif
+  Next
+  Note("none of these is installed: " & aPrograms.Join(", "))
+
+End
+
+'' A gsh desktop program: beside desksettings, else on the PATH
+Private Sub DeskProgram(sName As String) As String
+
+  If Exist(Application.Path &/ sName) Then Return Application.Path &/ sName
+  If System.Find(sName) Then Return System.Find(sName)
+  Return sName
+
+End
+
+'' Start a program apart from desksettings, in the home folder
+Private Sub Launch(aCmd As String[])
+
+  Dim aRun As String[] = ["setsid", "-f", "env", "-C", User.Home]
+
+  aRun.Insert(aCmd)
+  Try Exec aRun
+  If Error Then Note("cannot run " & aCmd.Join(" ") & ": " & Error.Text)
+
+End
+
+'' Run a short command and wait for it
+Private Sub Run(aCmd As String[])
+
+  Try Exec aCmd Wait
+
+End
+
+Private Sub Gs(sSchema As String, sKey As String) As String
+
+  Dim sOut As String
+
+  Try Exec ["gsettings", "get", sSchema, sKey] To sOut
+  sOut = Trim(sOut)
+  If sOut Begins "uint32 " Then sOut = Mid(sOut, 8)
+  If Len(sOut) >= 2 And If Left(sOut) = "'" And If Right(sOut) = "'" Then sOut = Mid(sOut, 2, Len(sOut) - 2)
+  Return sOut
+
+End
+
+'' mate-settings-daemon runs with its media-keys plugin on
+Private Sub MateSets() As Boolean
+
+  Dim sOut As String
+
+  Try Exec ["pgrep", "-x", "mate-settings-d"] To sOut
+  If Not Trim(sOut) Then Return False
+  Return Gs(Schema, "active") = "true"
+
+End
+
+Private Sub Note(sText As String)
+
+  If $hHost Then $hHost.Log(sText)
+
+End
