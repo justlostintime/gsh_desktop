@@ -1,0 +1,73 @@
+#!/usr/bin/env -S gsh -u --
+' deskcolors: the colours of a GTK theme, as GTK itself draws them, one "NAME #rrggbb" line each. The theme is the
+' one GTK would use now: GTK_THEME when set (Adwaita:dark, vimix:dark...), else your desktop's theme.
+'
+' Usage:  deskcolors                       the colours
+'         GTK_THEME=Adwaita:dark deskcolors
+'
+' The names are those of mate-settings-daemon's X resources templates (/etc/xrdb/*.ad): BACKGROUND, FOREGROUND,
+' SELECT_BACKGROUND, SELECT_FOREGROUND, WINDOW_BACKGROUND, WINDOW_FOREGROUND, INACTIVE_BACKGROUND,
+' INACTIVE_FOREGROUND, ACTIVE_BACKGROUND, ACTIVE_FOREGROUND, HIGHLIGHT, LOWLIGHT. desksettings' xrdb plugin uses them.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3"
+
+Public Sub Main()
+
+  Dim iBack, iFore As Integer
+
+  If Args.Count > 1 And If (Args[1] = "-h" Or Args[1] = "--help") Then
+    Print "deskcolors      the colours of the GTK theme in use (GTK_THEME, else the desktop's), NAME #rrggbb"
+    Quit 0
+  Endif
+  iBack = Color.Background
+  iFore = Color.Foreground
+  Line("BACKGROUND", iBack)
+  Line("FOREGROUND", iFore)
+  Line("SELECT_BACKGROUND", Color.SelectedBackground)
+  Line("SELECT_FOREGROUND", Color.SelectedForeground)
+  Line("WINDOW_BACKGROUND", Color.TextBackground)
+  Line("WINDOW_FOREGROUND", Color.TextForeground)
+  Line("INACTIVE_BACKGROUND", iBack)
+  Line("INACTIVE_FOREGROUND", Half(iFore, iBack))       ' greyed text: halfway to the background
+  Line("ACTIVE_BACKGROUND", Color.ButtonBackground)
+  Line("ACTIVE_FOREGROUND", Color.ButtonForeground)
+  Line("HIGHLIGHT", Shade(iBack, 1.2))                  ' the lit and the shaded edge of a 3D widget, as GTK shades
+  Line("LOWLIGHT", Shade(iBack, 0.7))
+  Quit 0
+
+End
+
+'' Each of red, green and blue times fFactor, at most 255
+Private Sub Shade(iColor As Integer, fFactor As Float) As Integer
+
+  Dim iRed As Integer = Min(255, CInt(((iColor Shr 16) And 255) * fFactor))
+  Dim iGreen As Integer = Min(255, CInt(((iColor Shr 8) And 255) * fFactor))
+  Dim iBlue As Integer = Min(255, CInt((iColor And 255) * fFactor))
+
+  Return (iRed Shl 16) Or (iGreen Shl 8) Or iBlue
+
+End
+
+'' Halfway between two colours, red, green and blue each
+Private Sub Half(iA As Integer, iB As Integer) As Integer
+
+  Dim iColor, iShift As Integer
+
+  For Each iShift In [0, 8, 16]
+    iColor = iColor Or (((((iA Shr iShift) And 255) + ((iB Shr iShift) And 255)) \ 2) Shl iShift)
+  Next
+  Return iColor
+
+End
+
+Private Sub Line(sName As String, iColor As Integer)
+
+  Print sName; " #"; LCase(Hex$(iColor And &HFFFFFF&, 6))
+
+End

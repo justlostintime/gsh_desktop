@@ -1,0 +1,276 @@
+' xrdb - a desksettings plugin: the X resources, in place of mate-settings-daemon's xrdb plugin
+'
+' Old X programs (xterm, xcalc, xfontsel, Motif and Athena programs, Tk, Emacs built with the X toolkit) take their
+' colours from the X resources, not from GTK. This plugin puts a theme's colours there, as MATE's plugin did, through
+' the same templates, and your own resource files after them (so yours win), all merged with xrdb (which runs cpp):
+'   /etc/xrdb/General.ad, then the other /etc/xrdb/*.ad     the templates: BACKGROUND, FOREGROUND... in each
+'   ~/.config/mate/xrdb/*.ad                                your own templates
+'   ~/.Xresources, ~/.Xdefaults                             your own resources
+' The colours are the GTK theme's own (bin/deskcolors asks GTK), from the setting xrdb/Theme in desksettings.conf:
+'   mode (the default)   the desktop's colour mode, as every gsh program follows it: dark (Adwaita dark), light
+'                        (Adwaita), system (your GTK theme)
+'   a theme name         that theme's colours whatever the mode: Arc-Dark, vimix:dark ("theme:dark" its dark variant)
+' It merges again when the colour mode, the GTK theme or one of those files changes (it looks every 2 seconds).
+' A change of xrdb/Theme itself takes effect at desksettings -r.
+'
+' While mate-settings-daemon's own xrdb plugin is on, it merges nothing (MATE does).
+'
+' For tests, without merging anything:
+'   desksettings --run xrdb Colours    the theme used and its colours
+'   desksettings --run xrdb Preview    the resources it would merge, as xrdb reads them (xrdb -n)
+'
+' Needs xrdb and cpp; bin/deskcolors.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Private Const SystemDir As String = "/etc/xrdb"
+
+Private $hHost As Object
+Private $hLook As Timer                                 ' every 2 seconds: anything changed?
+Private $hTheme As Process                              ' gsettings monitor org.mate.interface (the GTK theme)
+Private $sLooked As String                              ' what was looked at last: the mode, the theme, the files' times
+Private $sMerged As String                              ' what was merged last
+Private $bMateNoted As Boolean
+
+Public Sub Start(Host As Object)
+
+  $hHost = Host
+  $hTheme = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", "org.mate.interface", "gtk-theme"] For Read As "Theme"
+  $hLook = New Timer As "Look"
+  $hLook.Delay = 2000
+  $hLook.Start()
+  Look_Timer()
+
+End
+
+Public Sub Stop()
+
+  If $hLook Then $hLook.Stop()
+  If $hTheme Then Try $hTheme.Kill()
+
+End
+
+'' The theme used and its colours
+Public Function Colours() As String
+
+  Return "theme: " & ThemeShown(GtkTheme()) & "\n" & ColoursOf(GtkTheme())
+
+End
+
+'' The resources it would merge, as xrdb reads them
+Public Function Preview() As String
+
+  Dim sFile As String = Temp$("xrdb")
+  Dim sOut As String
+
+  File.Save(sFile, Resources(ColoursOf(GtkTheme())))
+  Try Exec ["sh", "-c", "exec xrdb -n \"$1\" 2>/dev/null", "sh", sFile] To sOut   ' (the templates' overlap warnings dropped)
+  Try Kill sFile
+  Return sOut
+
+End
+
+' ---------------------------------------------------------------- looking
+
+Public Sub Theme_Read()
+
+  Dim sLine As String
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+  Wend
+  $sLooked = ""                                         ' look again at the next round, whatever the files say
+
+End
+
+'' What decides the resources: the theme to use, the GTK theme, and each file's time
+Public Sub Look_Timer()
+
+  Dim sLooked, sFile As String
+
+  sLooked = GtkTheme()                                  ' the GTK theme's changes come by gsettings monitor
+  For Each sFile In Files()
+    sLooked &= "|" & sFile & "@" & CStr(Stat(sFile).LastModified)
+  Next
+  If sLooked = $sLooked Then Return
+  $sLooked = sLooked
+  Merge()
+
+End
+
+Private Sub Merge()
+
+  Dim sColours, sText, sFile, sOut As String
+
+  If MateSets() Then
+    If Not $bMateNoted Then Note("mate-settings-daemon's xrdb plugin is on: it has the X resources, not this plugin")
+    $bMateNoted = True
+    Return
+  Endif
+  $bMateNoted = False
+  sColours = ColoursOf(GtkTheme())
+  If Not sColours Then
+    Note("deskcolors gave no colours: nothing merged")
+    Return
+  Endif
+  sText = Resources(sColours)
+  If sText = $sMerged Then Return
+  sFile = Temp$("xrdb")
+  File.Save(sFile, sText)
+  Try Exec ["sh", "-c", "exec xrdb -merge -quiet \"$1\" 2>&1", "sh", sFile] To sOut
+  Try Kill sFile
+  $sMerged = sText
+  Note("merged the X resources, colours of " & ThemeShown(GtkTheme()) & " (background " & Colour(sColours, "BACKGROUND") & ")" & If(Trim(sOut), ": " & Trim(sOut), ""))
+
+End
+
+' ---------------------------------------------------------------- the resources
+
+'' The files merged, in order: the templates (General first), yours, ~/.Xresources, ~/.Xdefaults
+Private Sub Files() As String[]
+
+  Dim aFiles As New String[]
+  Dim sFile As String
+  Dim sDir As String = User.Home &/ ".config/mate/xrdb"
+
+  If Exist(SystemDir &/ "General.ad") Then aFiles.Add(SystemDir &/ "General.ad")
+  If IsDir(SystemDir) Then
+    For Each sFile In Dir(SystemDir, "*.ad").Sort()
+      If sFile <> "General.ad" Then aFiles.Add(SystemDir &/ sFile)
+    Next
+  Endif
+  If IsDir(sDir) Then
+    For Each sFile In Dir(sDir, "*.ad").Sort()
+      aFiles.Add(sDir &/ sFile)
+    Next
+  Endif
+  For Each sFile In [User.Home &/ ".Xresources", User.Home &/ ".Xdefaults"]
+    If Exist(sFile) Then aFiles.Add(sFile)
+  Next
+  Return aFiles
+
+End
+
+'' The text given to xrdb: the colours as #define lines, then every file
+Private Sub Resources(sColours As String) As String
+
+  Dim sText, sLine, sFile, sContent As String
+
+  For Each sLine In Split(sColours, "\n", "", True)
+    sText &= "#define " & sLine & "\n"
+  Next
+  sText &= "*customization: -color\n"                  ' programs such as xterm load their colour app-defaults
+  For Each sFile In Files()
+    Try sContent = File.Load(sFile)
+    If Error Then Continue
+    sText &= "\n! " & sFile & "\n" & sContent & If(sContent Ends "\n", "", "\n")
+  Next
+  Return sText
+
+End
+
+'' The GTK theme whose colours are used: "Adwaita:dark", "Adwaita", or "" for the desktop's own
+Private Sub GtkTheme() As String
+
+  Dim sTheme As String = "mode"
+
+  If $hHost Then sTheme = $hHost.Setting("Theme", "mode")
+  If sTheme <> "mode" Then Return sTheme
+  Select Case DeskMode()
+    Case "light"
+      Return "Adwaita"
+    Case "system"
+      Return ""
+    Case Else
+      Return "Adwaita:dark"
+  End Select
+
+End
+
+Private Sub ThemeShown(sTheme As String) As String
+
+  If Not sTheme Then Return "your GTK theme (" & Gs("org.mate.interface", "gtk-theme") & ")"
+  Return sTheme
+
+End
+
+'' The desktop's colour mode, as deskd saves it: dark, light or system
+Private Sub DeskMode() As String
+
+  Dim sText, sLine As String
+
+  Try sText = File.Load(User.Home &/ ".gshdesktop/config/desktop.conf")
+  For Each sLine In Split(sText, "\n", "", True)
+    If sLine Begins "Mode=" Then Return Replace(Mid(sLine, 6), "\"", "")
+  Next
+  Return "dark"
+
+End
+
+'' The theme's colours from deskcolors: "NAME #rrggbb" lines
+Private Sub ColoursOf(sTheme As String) As String
+
+  Dim aCmd As String[]
+  Dim sOut As String
+
+  If sTheme Then
+    aCmd = ["env", "GTK_THEME=" & sTheme, DeskProgram("deskcolors")]
+  Else
+    aCmd = ["env", "-u", "GTK_THEME", DeskProgram("deskcolors")]
+  Endif
+  Try Exec aCmd To sOut
+  If InStr(sOut, "BACKGROUND #") = 0 Then Return
+  Return sOut
+
+End
+
+Private Sub Colour(sColours As String, sName As String) As String
+
+  Dim sLine As String
+
+  For Each sLine In Split(sColours, "\n", "", True)
+    If sLine Begins sName & " " Then Return Mid(sLine, Len(sName) + 2)
+  Next
+
+End
+
+'' A gsh desktop program: beside desksettings, else on the PATH
+Private Sub DeskProgram(sName As String) As String
+
+  If Exist(Application.Path &/ sName) Then Return Application.Path &/ sName
+  If System.Find(sName) Then Return System.Find(sName)
+  Return sName
+
+End
+
+Private Sub Gs(sSchema As String, sKey As String) As String
+
+  Dim sOut As String
+
+  Try Exec ["gsettings", "get", sSchema, sKey] To sOut
+  sOut = Trim(sOut)
+  If Len(sOut) >= 2 And If Left(sOut) = "'" And If Right(sOut) = "'" Then sOut = Mid(sOut, 2, Len(sOut) - 2)
+  Return sOut
+
+End
+
+'' mate-settings-daemon runs with its xrdb plugin on
+Private Sub MateSets() As Boolean
+
+  Dim sOut As String
+
+  Try Exec ["pgrep", "-x", "mate-settings-d"] To sOut
+  If Not Trim(sOut) Then Return False
+  Return Gs("org.mate.SettingsDaemon.plugins.xrdb", "active") = "true"
+
+End
+
+Private Sub Note(sText As String)
+
+  If $hHost Then $hHost.Log(sText)
+
+End
