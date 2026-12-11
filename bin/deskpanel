@@ -21,6 +21,8 @@
 ' off, networking on or off, reset, settings. It follows every change (nmcli monitor), with a notification when a
 ' connection comes up or goes down (not the members of a bridge, nor the bridges of Docker or libvirt). A saved network
 ' that wants a password again (it changed) asks for it: the panel does what nm-applet did, which can be turned off.
+' While the internet is not there (limited, a login page, none), NetworkManager is asked to look again every 30 s and
+' when the pop-up opens: by itself it looks only every few minutes, so the internet came back long before it showed.
 '
 ' The sound button (before the tray, when pactl is there: PipeWire or PulseAudio) shows the volume of the default
 ' output: a click opens the slider, mute and the outputs to choose from; the wheel makes it louder or softer by 5 %,
@@ -149,6 +151,8 @@ Private $hNetRead As Timer
 Private $cNetUp As Collection                           ' the connections up at the last look: uuid -> "name (device)"
 Private $hNetRestart As Timer
 Private $hNetRescan As Timer                            ' the Wi-Fi list again, a moment after a scan was asked for
+Private $hNetCheck As Timer                             ' while the internet is not there: NetworkManager looks again
+Private $hNetChecking As Process                        ' nmcli networking connectivity check, while it runs
 Private $fNetHidden As Float
 Private $iNetButton As Integer
 Private $bNetAsking As Boolean                          ' a question of ours is open: the pop-up does not close for it
@@ -2242,6 +2246,8 @@ Private Sub NetStart()
   $hNetRestart.Delay = 5000
   $hNetRescan = New Timer As "NetRescan"
   $hNetRescan.Delay = 4000
+  $hNetCheck = New Timer As "NetCheck"
+  $hNetCheck.Delay = 30000
   NetRead()
   NetSubscribe()
 
@@ -2295,6 +2301,27 @@ Public Sub NetRead_Timer()
   $hNetRead.Stop()
   NetRead()
   If $hNetWin And If $hNetWin.Visible Then NetFill()
+
+End
+
+'' Ask NetworkManager to look at the internet now (it answers in a few seconds; its change comes by nmcli monitor)
+Private Sub NetCheckNow()
+
+  If $hNetChecking Then Return
+  Try $hNetChecking = Exec ["setpriv", "--pdeathsig", "TERM", "nmcli", "networking", "connectivity", "check"] As "NetChecking"
+
+End
+
+Public Sub NetCheck_Timer()
+
+  NetCheckNow()
+
+End
+
+Public Sub NetChecking_Kill()
+
+  $hNetChecking = Null
+  $hNetRead.Restart()
 
 End
 
@@ -2471,6 +2498,11 @@ Private Sub NetRead()
     $hNet.Foreground = TextColor()
   Endif
   $hNet.Tooltip = sTip
+  If sState And If aRoute[0] And If ["limited", "portal", "none"].Exist(sConnectivity) Then
+    If Not $hNetCheck.Enabled Then $hNetCheck.Start()   ' look again until it is back
+  Else
+    $hNetCheck.Stop()
+  Endif
   If sState Then NetChanges(cExternal)
 
 End
@@ -2530,6 +2562,7 @@ Public Sub Net_Click()
 
   If $iNetButton <> 1 Then Return
   If Timer - $fNetHidden < 0.3 Then Return             ' this click closed it
+  NetCheckNow()
   NetPopup()
 
 End
