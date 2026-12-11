@@ -1,0 +1,451 @@
+' keyboard - a desksettings plugin: the keyboard, in place of mate-settings-daemon's keyboard plugin
+'
+' It sets what MATE's Keyboard preferences hold, from the same settings (so that window keeps working):
+'   org.mate.peripherals-keyboard      key repeat (on, delay, rate), key click and its volume, the bell (on or off,
+'                                      pitch, duration), Num Lock remembered across logins
+'   org.mate.peripherals-keyboard-xkb.kbd   the layouts (with variants), the model and the options (XKB)
+' It follows their changes (gsettings monitor), sets it all again when a keyboard is plugged in (a new keyboard
+' starts with the system's defaults), and saves Num Lock's state when it changes, to set it again at the next start.
+' An empty layout list or model means the system's own, from /etc/default/keyboard; empty options too.
+'
+' While mate-settings-daemon's own keyboard plugin is on, it sets nothing (MATE does).
+'
+' For tests, without setting anything:
+'   desksettings --run keyboard Current    what the X server has now
+'   desksettings --run keyboard Preview    what this plugin would set (the same lines, to compare)
+'
+' Needs xset and setxkbmap (x11-xserver-utils, x11-xkb-utils).
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XCloseDisplay(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XFlush(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XkbQueryExtension(hDisplay As Pointer, pOpcode As Pointer, pEvent As Pointer, pError As Pointer, pMajor As Pointer, pMinor As Pointer) As Integer In "libX11:6"
+Extern XkbKeysymToModifiers(hDisplay As Pointer, iKeysym As Long) As Integer In "libX11:6"
+Extern XkbGetState(hDisplay As Pointer, iDevice As Integer, pState As Pointer) As Integer In "libX11:6"
+Extern XkbLockModifiers(hDisplay As Pointer, iDevice As Integer, iAffect As Integer, iValues As Integer) As Integer In "libX11:6"
+Extern XListInputDevices(hDisplay As Pointer, pCount As Pointer) As Pointer In "libXi:6"
+Extern XFreeDeviceList(pList As Pointer) In "libXi:6"
+
+Private Const Keys As String = "org.mate.peripherals-keyboard"
+Private Const Xkb As String = "org.mate.peripherals-keyboard-xkb.kbd"
+Private Const CoreKeyboard As Integer = &H100           ' XkbUseCoreKbd
+
+Private $hHost As Object
+Private $pDisplay As Pointer
+Private $pState As Pointer                              ' XkbStateRec: locked_mods at offset 9
+Private $pCount As Pointer
+Private $iNumMask As Integer                            ' Num Lock's modifier
+Private $hRead As Timer                                 ' sets it a moment after gsettings reports changes
+Private $hWatch As Timer                                ' the keyboards plugged in, Num Lock
+Private $aMonitors As New Process[]
+Private $iDevices As Integer = -1
+Private $sNumLock As String                             ' on or off, as last seen
+Private $bForce As Boolean                              ' a keyboard came: set the layout even when it reads the same
+Private $bMateNoted As Boolean
+
+Public Sub Start(Host As Object)
+
+  Dim sSchema As String
+  Dim hProcess As Process
+
+  $hHost = Host
+  OpenDisplay()
+  $hRead = New Timer As "ReadLater"
+  $hRead.Delay = 1000
+  For Each sSchema In [Keys, Xkb]
+    hProcess = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", sSchema] For Read As "Monitor"
+    $aMonitors.Add(hProcess)
+  Next
+  $iDevices = Devices()
+  If Not MateSets() And If Bool(Gs(Keys, "remember-numlock-state")) Then SetNumLock(Gs(Keys, "numlock-state") = "on")
+  $sNumLock = NumLock()
+  Apply(False)
+  $hWatch = New Timer As "Watch"
+  $hWatch.Delay = 2000
+  $hWatch.Start()
+
+End
+
+Public Sub Stop()
+
+  Dim hProcess As Process
+
+  If $hWatch Then $hWatch.Stop()
+  If $hRead Then $hRead.Stop()
+  For Each hProcess In $aMonitors
+    Try hProcess.Kill()
+  Next
+  $aMonitors.Clear()
+  If $pDisplay Then
+    XCloseDisplay($pDisplay)
+    $pDisplay = Null
+    Free($pState)
+    Free($pCount)
+  Endif
+
+End
+
+'' What the X server has now, a line per setting
+Public Function Current() As String
+
+  OpenDisplay()
+  Return Lines(ReadNow())
+
+End
+
+'' What this plugin would set, the same lines
+Public Function Preview() As String
+
+  OpenDisplay()
+  Return Lines(Wanted())
+
+End
+
+' ---------------------------------------------------------------- X
+
+Private Sub OpenDisplay()
+
+  Dim pArgs As Pointer
+
+  If $pDisplay Then Return
+  $pDisplay = XOpenDisplay(Null)
+  If Not $pDisplay Then Error.Raise("cannot open the display")
+  pArgs = Alloc(20)
+  If XkbQueryExtension($pDisplay, pArgs, pArgs + 4, pArgs + 8, pArgs + 12, pArgs + 16) = 0 Then
+    Free(pArgs)
+    Error.Raise("the X server has no XKB")
+  Endif
+  Free(pArgs)
+  $iNumMask = XkbKeysymToModifiers($pDisplay, 65407)   ' XK_Num_Lock (&HFF7F would be a negative Short)
+  $pState = Alloc(32)
+  $pCount = Alloc(4)
+
+End
+
+Private Sub NumLock() As String
+
+  If $iNumMask = 0 Then Return "off"
+  XkbGetState($pDisplay, CoreKeyboard, $pState)
+  Return If(Byte@($pState + 9) And $iNumMask, "on", "off")
+
+End
+
+Private Sub SetNumLock(bOn As Boolean)
+
+  If $iNumMask = 0 Then Return
+  XkbLockModifiers($pDisplay, CoreKeyboard, $iNumMask, If(bOn, $iNumMask, 0))
+  XFlush($pDisplay)
+
+End
+
+'' The input devices the server knows: one more is a keyboard (or a mouse) plugged in
+Private Sub Devices() As Integer
+
+  Dim pList As Pointer
+
+  pList = XListInputDevices($pDisplay, $pCount)
+  If pList Then XFreeDeviceList(pList)
+  Return Int@($pCount)
+
+End
+
+'' Every 2 seconds: a device plugged in or out (set it all again), Num Lock changed by its key (saved)
+Public Sub Watch_Timer()
+
+  Dim iDevices As Integer = Devices()
+  Dim sNumLock As String = NumLock()
+
+  If iDevices <> $iDevices Then
+    $iDevices = iDevices
+    $bForce = True
+    $hRead.Restart()                                    ' a moment for it to settle
+  Endif
+  If $bForce Then Return                                ' a new keyboard's Num Lock is no key press: not saved
+  If sNumLock <> $sNumLock Then
+    $sNumLock = sNumLock
+    If Not MateSets() And If Bool(Gs(Keys, "remember-numlock-state")) Then Try Exec ["gsettings", "set", Keys, "numlock-state", sNumLock] Wait
+  Endif
+
+End
+
+' ---------------------------------------------------------------- the settings
+
+'' gsettings reported a change: set them a moment later (changes come in bursts)
+Public Sub Monitor_Read()
+
+  Dim sLine As String
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+  Wend
+  $hRead.Restart()
+
+End
+
+Public Sub ReadLater_Timer()
+
+  $hRead.Stop()
+  Apply($bForce)
+  If $bForce And If Not MateSets() And If Bool(Gs(Keys, "remember-numlock-state")) Then
+    SetNumLock(Gs(Keys, "numlock-state") = "on")      ' the keyboard plugged in gets the saved state
+    $sNumLock = NumLock()
+  Endif
+  $bForce = False
+
+End
+
+'' Set what differs from what the server has; bForce: the layout and repeat even when they read the same
+Private Sub Apply(bForce As Boolean)
+
+  Dim cWant As Collection = Wanted()
+  Dim cNow As Collection = ReadNow()
+  Dim aCmd As String[]
+  Dim sOut As String
+  Dim sOption As String
+  Dim aDone As New String[]
+
+  If MateSets() Then
+    If Not $bMateNoted Then Note("mate-settings-daemon's keyboard plugin is on: it sets the keyboard, not this plugin")
+    $bMateNoted = True
+    Return
+  Endif
+  $bMateNoted = False
+
+  If bForce Or If cWant["repeat"] <> cNow["repeat"] Or If cWant["delay"] <> cNow["delay"] Or If cWant["rate"] <> cNow["rate"] Then
+    If cWant["repeat"] = "on" Then
+      Run(["xset", "r", "on"])
+      Run(["xset", "r", "rate", cWant["delay"], cWant["rate"]])
+    Else
+      Run(["xset", "r", "off"])
+    Endif
+    aDone.Add("repeat " & cWant["repeat"] & " " & cWant["delay"] & " " & cWant["rate"])
+  Endif
+  If cWant["click"] <> cNow["click"] Then
+    Run(["xset", "c", cWant["click"]])
+    aDone.Add("click " & cWant["click"])
+  Endif
+  If cWant["bell"] <> cNow["bell"] Then
+    aCmd = ["xset", "b"]
+    aCmd.Insert(Split(cWant["bell"], " "))
+    Run(aCmd)
+    aDone.Add("bell " & cWant["bell"])
+  Endif
+  If bForce Or If cWant["model"] <> cNow["model"] Or If cWant["layout"] <> cNow["layout"] Or If cWant["variant"] <> cNow["variant"] Or If cWant["options"] <> cNow["options"] Then
+    aCmd = ["setxkbmap", "-model", cWant["model"], "-layout", cWant["layout"], "-variant", cWant["variant"], "-option", ""]
+    For Each sOption In Split(cWant["options"], ",", "", True)
+      aCmd.Insert(["-option", sOption])
+    Next
+    sOut = Run(aCmd)
+    aDone.Add("layout " & cWant["layout"] & If(cWant["variant"], " (" & cWant["variant"] & ")", "") & ", model " & cWant["model"] & ", options " & If(cWant["options"], cWant["options"], "none") & If(sOut, ": " & sOut, ""))
+  Endif
+  If aDone.Count Then Note(If(bForce, "a keyboard was plugged in or out: ", "set: ") & aDone.Join("; "))
+
+End
+
+'' Run a command; what it said when it failed, else ""
+Private Sub Run(aCmd As String[]) As String
+
+  Dim aShell As String[] = ["sh", "-c", "exec \"$@\" 2>&1", "sh"]
+  Dim sOut As String
+
+  aShell.Insert(aCmd)
+  Try Exec aShell To sOut
+  If Error Then Return Error.Text
+  If Process.LastValue <> 0 Then Return Trim(Replace(sOut, "\n", " "))
+
+End
+
+'' The settings as the plugin would set them
+Private Sub Wanted() As Collection
+
+  Dim cWant As New Collection
+  Dim cSystem As Collection = SystemKeyboard()
+  Dim aLayouts, aVariants, aOptions As New String[]
+  Dim sItem As String
+  Dim aItem As String[]
+
+  cWant["repeat"] = If(Bool(Gs(Keys, "repeat")), "on", "off")
+  cWant["delay"] = Gs(Keys, "delay")
+  cWant["rate"] = Gs(Keys, "rate")
+  cWant["click"] = If(Bool(Gs(Keys, "click")), CStr(Max(0, Min(100, CInt(Val(Gs(Keys, "click-volume")))))), "0")
+  cWant["bell"] = If(Gs(Keys, "bell-mode") = "on", "50", "0") & " " & Gs(Keys, "bell-pitch") & " " & Gs(Keys, "bell-duration")
+
+  For Each sItem In GsList(Xkb, "layouts")            ' "layout<tab>variant"
+    aItem = Split(sItem, "\t")
+    aLayouts.Add(aItem[0])
+    aVariants.Add(If(aItem.Count > 1, aItem[1], ""))
+  Next
+  If aLayouts.Count Then
+    cWant["layout"] = aLayouts.Join(",")
+    cWant["variant"] = aVariants.Join(",")
+    If Replace(cWant["variant"], ",", "") = "" Then cWant["variant"] = ""
+  Else
+    cWant["layout"] = cSystem["layout"]
+    cWant["variant"] = cSystem["variant"]
+  Endif
+  cWant["model"] = Gs(Xkb, "model")
+  If Not cWant["model"] Then cWant["model"] = cSystem["model"]
+  For Each sItem In GsList(Xkb, "options")            ' "group<tab>option"
+    aItem = Split(sItem, "\t")
+    aOptions.Add(aItem[aItem.Max])
+  Next
+  cWant["options"] = If(aOptions.Count, aOptions.Join(","), cSystem["options"])
+  cWant["numlock"] = If(Bool(Gs(Keys, "remember-numlock-state")), Gs(Keys, "numlock-state"), NumLock())
+  Return cWant
+
+End
+
+'' The settings the server has now
+Private Sub ReadNow() As Collection
+
+  Dim cNow As New Collection
+  Dim sOut, sLine As String
+  Dim aWords As String[]
+  Dim i As Integer
+  Dim sPercent, sPitch, sDuration, sItem As String
+
+  For Each sItem In ["repeat", "delay", "rate", "click", "bell", "model", "layout", "variant", "options"]
+    cNow[sItem] = ""
+  Next
+  Try Exec ["setxkbmap", "-query"] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    i = InStr(sLine, ":")                               ' "options:    grp:win_space_toggle,...": the value has colons
+    If i = 0 Then Continue
+    sItem = Trim(Left(sLine, i - 1))
+    If ["model", "layout", "variant", "options"].Exist(sItem) Then cNow[sItem] = Trim(Mid(sLine, i + 1))
+  Next
+  Try Exec ["xset", "q"] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    aWords = Split(Trim(sLine), " ", "", True)
+    For i = 0 To aWords.Max - 1
+      If aWords[i] = "repeat:" And If i > 0 And If aWords[i - 1] = "auto" And If (i + 1) <= aWords.Max And If Not (aWords[i + 1] Begins "delay") Then cNow["repeat"] = aWords[i + 1]
+      If aWords[i] = "delay:" Then cNow["delay"] = aWords[i + 1]
+      If aWords[i] = "rate:" Then cNow["rate"] = aWords[i + 1]
+      If aWords[i] = "percent:" And If i > 0 And If aWords[i - 1] = "click" Then cNow["click"] = aWords[i + 1]
+      If aWords[i] = "percent:" And If i > 0 And If aWords[i - 1] = "bell" Then sPercent = aWords[i + 1]
+      If aWords[i] = "pitch:" Then sPitch = aWords[i + 1]
+      If aWords[i] = "duration:" Then sDuration = aWords[i + 1]
+    Next
+  Next
+  cNow["bell"] = sPercent & " " & sPitch & " " & sDuration
+  cNow["numlock"] = NumLock()
+  Return cNow
+
+End
+
+'' The system's keyboard, /etc/default/keyboard (what the console and the login screen use)
+Private Sub SystemKeyboard() As Collection
+
+  Dim cSystem As New Collection
+  Dim sText, sLine, sKey, sValue As String
+
+  cSystem["model"] = "pc105"
+  cSystem["layout"] = "us"
+  cSystem["variant"] = ""
+  cSystem["options"] = ""
+  Try sText = File.Load("/etc/default/keyboard")
+  For Each sLine In Split(sText, "\n", "", True)
+    If Not (sLine Begins "XKB") Or If InStr(sLine, "=") = 0 Then Continue
+    sKey = Left(sLine, InStr(sLine, "=") - 1)
+    sValue = Replace(Mid(sLine, InStr(sLine, "=") + 1), "\"", "")
+    Select Case sKey
+      Case "XKBMODEL"
+        If sValue Then cSystem["model"] = sValue
+      Case "XKBLAYOUT"
+        If sValue Then cSystem["layout"] = sValue
+      Case "XKBVARIANT"
+        cSystem["variant"] = sValue
+      Case "XKBOPTIONS"
+        cSystem["options"] = sValue
+    End Select
+  Next
+  Return cSystem
+
+End
+
+Private Sub Lines(cValues As Collection) As String
+
+  Dim sOut, sItem As String
+
+  For Each sItem In ["repeat", "delay", "rate", "click", "bell", "model", "layout", "variant", "options", "numlock"]
+    sOut &= sItem & ": " & cValues[sItem] & "\n"
+  Next
+  Return sOut
+
+End
+
+'' A gsettings value, its quotes taken off
+Private Sub Gs(sSchema As String, sKey As String) As String
+
+  Dim sOut As String
+
+  Try Exec ["gsettings", "get", sSchema, sKey] To sOut
+  sOut = Trim(sOut)
+  If sOut Begins "uint32 " Then sOut = Mid(sOut, 8)
+  If Len(sOut) >= 2 And If Left(sOut) = "'" And If Right(sOut) = "'" Then sOut = Mid(sOut, 2, Len(sOut) - 2)
+  Return sOut
+
+End
+
+'' A gsettings list of strings: ['a\tb', 'c'] -> ["a<tab>b", "c"]
+Private Sub GsList(sSchema As String, sKey As String) As String[]
+
+  Dim aList As New String[]
+  Dim sOut, sItem As String
+  Dim i As Integer
+  Dim sChar As String
+  Dim bIn As Boolean
+
+  Try Exec ["gsettings", "get", sSchema, sKey] To sOut
+  sOut = Trim(sOut)
+  If sOut Begins "@as " Then Return aList
+  For i = 1 To Len(sOut)
+    sChar = Mid(sOut, i, 1)
+    If bIn Then
+      If sChar = "\\" And If i < Len(sOut) Then
+        Inc i
+        sChar = Mid(sOut, i, 1)
+        sItem &= If(sChar = "t", "\t", sChar)
+      Else If sChar = "'" Then
+        aList.Add(sItem)
+        sItem = ""
+        bIn = False
+      Else
+        sItem &= sChar
+      Endif
+    Else If sChar = "'" Then
+      bIn = True
+    Endif
+  Next
+  Return aList
+
+End
+
+Private Sub Bool(sValue As String) As Boolean
+
+  Return sValue = "true"
+
+End
+
+'' mate-settings-daemon runs with its keyboard plugin on
+Private Sub MateSets() As Boolean
+
+  Dim sOut As String
+
+  Try Exec ["pgrep", "-x", "mate-settings-d"] To sOut
+  If Not Trim(sOut) Then Return False
+  Return Gs("org.mate.SettingsDaemon.plugins.keyboard", "active") = "true"
+
+End
+
+Private Sub Note(sText As String)
+
+  If $hHost Then $hHost.Log(sText)
+
+End
