@@ -45,8 +45,11 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   plugin sets what MATE's Keyboard preferences hold, from the same settings: key repeat, click, bell, the XKB layouts,
   model and options (none set: the system's, `/etc/default/keyboard`), following their changes and set again when a
   keyboard is plugged in or out; Num Lock is saved when its key changes it and set again at the next login.
-  `desksettings --run keyboard Current` and `Preview` compare the server's state with what it would set. Started
-  1 s after login.
+  `desksettings --run keyboard Current` and `Preview` compare the server's state with what it would set. The
+  `mouse` plugin sets MATE's mouse and touchpad settings on each device's libinput properties (`xinput`): left-handed,
+  speed, acceleration profile, middle button emulation; for touchpads also on or off, tapping, natural scrolling,
+  scroll method, disable while typing (untested: no touchpad here); following their changes and set again when a
+  device is plugged in; `--run mouse Current` and `Preview` compare. Started 1 s after login.
 - `bin/deskdisplay` - the Displays window: the connected screens to scale, any number of them, dragged into place
   (they snap to each other's edges); for the screen picked: on or off, resolution, refresh rate, rotation, mirror,
   primary, exact position. Apply sets the layout with xrandr and asks to keep it; with no answer in 15 s the layout
