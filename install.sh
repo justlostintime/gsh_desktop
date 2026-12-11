@@ -72,7 +72,7 @@ for p in $PLUGINFILES; do install -m 644 "share/desksettings/$p" "$PLUGINS/$p"; 
 mkdir -p "$ICONS" && install -m 644 share/icons/gsh-desktop.svg "$ICONS/gsh-desktop.svg"
 echo "installed: $(echo $PROGRAMS) in $BIN, $(echo $ENTRIES) in $AUTO, $(echo $DBUSFILES) in $SERVICES"
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "note: $BIN is not in PATH" ;; esac
-echo "deskd, deskicons, deskscreen, deskpanel, desklaunch and deskmenu start at the next login; to start them now: $BIN/deskd > /dev/null & $BIN/deskicons & $BIN/deskscreen & $BIN/deskpanel & $BIN/desklaunch --hidden & $BIN/deskmenu --hidden &"
+echo "desksettings, deskd, deskicons, deskscreen, deskpanel, desklaunch and deskmenu start at the next login; to start them now: $BIN/desksettings & $BIN/deskd > /dev/null & $BIN/deskicons & $BIN/deskscreen & $BIN/deskpanel & $BIN/desklaunch --hidden & $BIN/deskmenu --hidden &"
 command -v xsecurelock > /dev/null || echo "note: the screensaver locks with xsecurelock: sudo apt install xsecurelock (until then mate-screensaver stays)"
 echo "the window list starts when you run it: $BIN/desklist &"
 echo "desknotify starts with the first notification; if MATE's notification daemon runs now, it takes over at the next login"
