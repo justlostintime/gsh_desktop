@@ -11,8 +11,8 @@
 ' the front, or minimizes it when it is in front already; a workspace button switches to it. A right click on a
 ' window button: minimize or restore, maximize, close. A right click on an empty part of the panel: its position (top,
 ' bottom, left or right of its screen, only the sides at the edge of the whole desktop), its size, its background
-' colour (the text is then light or dark to match). Clicks and the wheel on a tray icon go to its program, which
-' shows its own menu.
+' colour (the text is then light or dark to match), the screensaver's settings, the Displays window (deskdisplay).
+' Clicks and the wheel on a tray icon go to its program, which shows its own menu.
 '
 ' The network button (when nmcli is there) shows the connection of the default route: wired, Wi-Fi and its signal,
 ' limited, offline. A click opens every device by kind with Connect or Disconnect, Wi-Fi with its switch and networks
@@ -522,6 +522,10 @@ Private Sub MakeWindow()
     .Text = "Screensaver Settings…"
     .Tag = "screensaver"
   End With
+  With New Menu($hPanelMenu) As "PanelDisplays"         ' deskdisplay: the screens' layout
+    .Text = "Displays…"
+    .Tag = "displays"
+  End With
   hMenu = New Menu($hPanelMenu)                         ' the whole desktop's, as desklist -m sets it
   hMenu.Text = "Desktop Colour Mode"
   For Each sItem In Split(Modes)
@@ -780,6 +784,15 @@ End
 
 '' The desktop's colour mode, deskmode: every gsh desktop program follows it, the panel too (unless its background is
 '' the system theme or a colour of its own)
+Public Sub PanelDisplays_Click()
+
+  Dim sDisplay As String = Application.Path &/ "deskdisplay"
+
+  If Not Exist(sDisplay) Then sDisplay = System.Find("deskdisplay")
+  If sDisplay Then Start([sDisplay, $sSegment])
+
+End
+
 Public Sub PanelScreensaver_Click()
 
   Dim sScreen As String = Application.Path &/ "deskscreen"

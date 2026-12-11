@@ -1,0 +1,421 @@
+' display - a desksettings plugin: the screen layout, in place of mate-settings-daemon's xrandr plugin
+'
+' It remembers the layout of the screens (which are on, their resolution, refresh rate, place, rotation, mirroring,
+' the primary one) for each set of connected screens, and puts it back at login and when a screen is plugged in or
+' out. Remembering is automatic: whatever changes the layout (deskdisplay, arandr, xrandr) while the same screens
+' stay connected, the new layout is saved for them. Plugging a screen in or out is not saved: it only looks up the
+' layout saved for the screens connected now, and sets it when it differs from what the screens show.
+'
+' A screen is known by its connector and its EDID (the description every monitor sends), so another monitor on the
+' same cable is another set of screens. Nothing saved for a set: the screens are left as they are, except at the
+' very first look, when the layout of the moment is saved as the starting point.
+'
+' The layouts are shell scripts, ~/.gshdesktop/config/display/<connectors>-<hash>.sh, a comment naming the screens
+' and one xrandr command: they can be run by hand, and arandr can open them. It needs only the xrandr command.
+'
+' While mate-settings-daemon's own xrandr plugin is on, it saves but sets nothing (MATE sets the layout).
+'
+' For tests, without setting anything:
+'   desksettings --run display Current    the screens connected now, their layout, and the file it is saved in
+'   desksettings --run display Saved      every saved layout, and which one is for the screens connected now
+'   desksettings --run display Remember   save the layout of the moment for the screens connected now
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XCloseDisplay(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
+Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
+Extern XSync(hDisplay As Pointer, bDiscard As Integer) As Integer In "libX11:6"
+Extern XRRQueryExtension(hDisplay As Pointer, pEventBase As Pointer, pErrorBase As Pointer) As Integer In "libXrandr:2"
+Extern XRRSelectInput(hDisplay As Pointer, iWindow As Long, iMask As Integer) In "libXrandr:2"
+
+Private Const Fields As Integer = 9                     ' a screen: see ReadScreens
+
+Private $hHost As Object
+Private $pDisplay As Pointer
+Private $pEvent As Pointer
+Private $iEventBase As Integer                          ' RandR's first event number
+Private $hEvents As Timer                               ' reads RandR's events
+Private $hSettle As Timer                               ' looks at the screens once the events stopped coming
+Private $sConnected As String                           ' the screens connected at the last look (a fingerprint)
+Private $fQuiet As Float                                ' until then, changes are our own layout being set
+
+Public Sub Start(Host As Object)
+
+  $hHost = Host
+  OpenDisplay()
+  $hSettle = New Timer As "Settle"
+  $hSettle.Delay = 2000
+  $hEvents = New Timer As "Events"
+  $hEvents.Delay = 250
+  $hEvents.Start()
+  Look(True)
+
+End
+
+Public Sub Stop()
+
+  If $hEvents Then $hEvents.Stop()
+  If $hSettle Then $hSettle.Stop()
+  If $pDisplay Then
+    XCloseDisplay($pDisplay)
+    $pDisplay = Null
+    Free($pEvent)
+  Endif
+
+End
+
+'' The screens connected now, their layout, and the file it is saved in
+Public Function Current() As String
+
+  Dim cScreens As Collection = ReadScreens()
+  Dim sConnected As String
+
+  If Not cScreens Then Return "xrandr does not answer"
+  sConnected = Fingerprint(cScreens)
+  Return "screens: " & sConnected & "\nlayout:  " & Layout(cScreens) & "\nfile:    " & LayoutFile(cScreens) & If(Exist(LayoutFile(cScreens)), "", " (not saved yet)")
+
+End
+
+'' Every saved layout, the one for the screens connected now marked with a *
+Public Function Saved() As String
+
+  Dim cScreens As Collection = ReadScreens()
+  Dim sFile, sOut, sNow As String
+
+  If Not Exist(Folder()) Then Return "nothing saved yet"
+  If cScreens Then sNow = LayoutFile(cScreens)
+  For Each sFile In Dir(Folder(), "*.sh").Sort()
+    sOut &= If(Folder() &/ sFile = sNow, "* ", "  ") & sFile & "\n    " & SavedLayout(Folder() &/ sFile) & "\n"
+  Next
+  Return If(sOut, sOut, "nothing saved yet")
+
+End
+
+'' Save the layout of the moment for the screens connected now
+Public Function Remember() As String
+
+  Dim cScreens As Collection = ReadScreens()
+
+  If Not cScreens Then Return "xrandr does not answer"
+  Save(cScreens)
+  Return "saved " & LayoutFile(cScreens)
+
+End
+
+' ---------------------------------------------------------------- X
+
+Private Sub OpenDisplay()
+
+  Dim pBase As Pointer = Alloc(8)
+
+  If $pDisplay Then Return
+  $pDisplay = XOpenDisplay(Null)
+  If Not $pDisplay Then Error.Raise("cannot open the display")
+  If XRRQueryExtension($pDisplay, pBase, pBase + 4) = 0 Then
+    Free(pBase)
+    Error.Raise("the X server has no RandR")
+  Endif
+  $iEventBase = Int@(pBase)
+  Free(pBase)
+  XRRSelectInput($pDisplay, XDefaultRootWindow($pDisplay), 1 + 2 + 4)   ' screen, CRTC and output changes
+  XSync($pDisplay, 0)
+  $pEvent = Alloc(256)
+
+End
+
+'' RandR tells of every change, in bursts: look once they have stopped for a moment
+Public Sub Events_Timer()
+
+  Dim iType As Integer
+  Dim bChange As Boolean
+
+  While XPending($pDisplay) > 0
+    XNextEvent($pDisplay, $pEvent)
+    iType = Int@($pEvent)
+    If iType = $iEventBase Or If iType = $iEventBase + 1 Then bChange = True   ' RRScreenChangeNotify, RRNotify
+  Wend
+  If bChange Then $hSettle.Restart()
+
+End
+
+Public Sub Settle_Timer()
+
+  $hSettle.Stop()
+  Look(False)
+
+End
+
+' ---------------------------------------------------------------- the layout
+
+'' Other screens connected: set their saved layout. The same screens: a new layout is saved for them
+Private Sub Look(bFirst As Boolean)
+
+  Dim cScreens As Collection = ReadScreens()
+  Dim sConnected, sNow, sSaved, sFile As String
+
+  If Not cScreens Then
+    Note("xrandr does not answer")
+    Return
+  Endif
+  sConnected = Fingerprint(cScreens)
+  sNow = Layout(cScreens)
+  sFile = LayoutFile(cScreens)
+  sSaved = SavedLayout(sFile)
+
+  If sConnected = $sConnected Then
+    If Timer < $fQuiet Then Return                      ' our own layout being set
+    If sNow = sSaved Then Return
+    Save(cScreens)
+    Note("layout changed, saved for " & Names(cScreens) & ": " & sNow)
+    Return
+  Endif
+
+  $sConnected = sConnected
+  If bFirst Then Note("screens connected: " & Names(cScreens))
+  If Not bFirst Then Note("screens connected now: " & Names(cScreens))
+  If Not sSaved Then
+    If bFirst And If Not Exist(Folder()) Then
+      Save(cScreens)
+      Note("nothing saved yet: the layout of now is the starting point: " & sNow)
+    Else
+      Note("no layout saved for these screens: they stay as they are")
+    Endif
+    Return
+  Endif
+  If sSaved = sNow Then Return
+  If MateSets() Then
+    Note("mate-settings-daemon's xrandr plugin is on: it sets the layout, not this plugin")
+    Return
+  Endif
+  SetLayout(sSaved)
+
+End
+
+Private Sub SetLayout(sLayout As String)
+
+  Dim aCmd As String[] = ["sh", "-c", "exec xrandr \"$@\" 2>&1", "xrandr"]
+  Dim sOut As String
+
+  aCmd.Insert(Split(sLayout, " ", "", True))
+  $fQuiet = Timer + 5
+  Try Exec aCmd To sOut
+  If Error Then
+    Note("xrandr cannot be run: " & Error.Text)
+  Else If Process.LastValue <> 0 Or If Trim(sOut) Then
+    Note("the saved layout was set, xrandr said: " & Trim(Replace(sOut, "\n", " ")))
+  Else
+    Note("the saved layout was set: " & sLayout)
+  Endif
+
+End
+
+'' mate-settings-daemon runs with its xrandr plugin on
+Private Sub MateSets() As Boolean
+
+  Dim sOut As String
+
+  Try Exec ["pgrep", "-x", "mate-settings-d"] To sOut
+  If Not Trim(sOut) Then Return False
+  Try Exec ["gsettings", "get", "org.mate.SettingsDaemon.plugins.xrandr", "active"] To sOut
+  Return Trim(sOut) = "true"
+
+End
+
+'' Every output in xrandr's order: name -> [connected, EDID hash, mode, rate, x, y, rotation, reflection, primary],
+'' mode empty when it is off, connected and primary "1" or ""
+Private Sub ReadScreens() As Collection
+
+  Dim cScreens As New Collection
+  Dim sOut, sLine, sWord, sName, sReflect As String
+  Dim aWords, aScreen, aPos As String[]
+  Dim sEdid As String
+  Dim bEdid, bCurrent, bAfter As Boolean
+  Dim i As Integer
+
+  Try Exec ["xrandr", "--verbose", "--current"] To sOut
+  If Error Or If Not sOut Then Return
+
+  For Each sLine In Split(sOut, "\n")
+    If bEdid Then
+      If sLine Begins "\t\t" And If Trim(sLine) Like "[0-9a-f]*" Then
+        sEdid &= Trim(sLine)
+        Continue
+      Endif
+      bEdid = False
+      If aScreen Then aScreen[1] = If(sEdid, Hash(sEdid), "none")
+    Endif
+    If Not sLine Then Continue
+
+    If sLine Begins "Screen " Then Continue
+    If Left(sLine) <> " " And If Left(sLine) <> "\t" Then   ' an output
+      aWords = Split(sLine, " ", "", True)
+      sName = aWords[0]
+      aScreen = New String[Fields]
+      aScreen[0] = If(aWords[1] = "connected", "1", "")
+      aScreen[1] = "none"
+      aScreen[6] = "normal"
+      aScreen[7] = "normal"
+      sReflect = ""
+      bAfter = False
+      For i = 2 To aWords.Max
+        sWord = aWords[i]
+        If sWord Begins "(" And If Not (sWord Begins "(0x") Then Break   ' the list of what it can do
+        If sWord = "primary" Then
+          aScreen[8] = "1"
+        Else If sWord Like "*x*+*+*" Then
+          aPos = Split(Mid(sWord, InStr(sWord, "+") + 1), "+")
+          aScreen[4] = aPos[0]
+          aScreen[5] = aPos[1]
+        Else If sWord Begins "(0x" Then
+          bAfter = True                                 ' the rotation and reflection come next
+        Else If bAfter And If ["normal", "left", "inverted", "right"].Exist(sWord) Then
+          aScreen[6] = sWord
+        Else If bAfter And If sWord = "X" Then
+          sReflect &= "x"
+        Else If bAfter And If sWord = "Y" Then
+          sReflect &= "y"
+        Endif
+      Next
+      If sReflect Then aScreen[7] = sReflect
+      cScreens[sName] = aScreen
+      bCurrent = False
+      Continue
+    Endif
+    If Not aScreen Then Continue
+
+    If Trim(sLine) = "EDID:" Then
+      bEdid = True
+      sEdid = ""
+    Else If sLine Begins "  " And If Not (sLine Begins "   ") And If InStr(sLine, "*current") Then
+      aScreen[2] = Split(Trim(sLine), " ")[0]           ' the mode on now
+      bCurrent = True
+    Else If bCurrent And If InStr(sLine, " v: ") Then
+      aWords = Split(Trim(sLine), " ", "", True)
+      aScreen[3] = Replace(aWords[aWords.Max], "Hz", "")
+      bCurrent = False
+    Endif
+  Next
+  If bEdid And If aScreen Then aScreen[1] = If(sEdid, Hash(sEdid), "none")
+
+  ' an output with no position is off, whatever mode it lists
+  For Each aScreen In cScreens
+    If Not aScreen[4] Then aScreen[2] = ""
+  Next
+  Return cScreens
+
+End
+
+'' The screens connected: "connector=EDID hash" each, sorted, joined by ","
+Private Sub Fingerprint(cScreens As Collection) As String
+
+  Dim aParts As New String[]
+  Dim aScreen As String[]
+
+  For Each aScreen In cScreens
+    If aScreen[0] Then aParts.Add(cScreens.Key & "=" & aScreen[1])
+  Next
+  Return aParts.Sort().Join(",")
+
+End
+
+'' The connected screens' names, sorted
+Private Sub Names(cScreens As Collection) As String
+
+  Dim aNames As New String[]
+  Dim aScreen As String[]
+
+  For Each aScreen In cScreens
+    If aScreen[0] Then aNames.Add(cScreens.Key)
+  Next
+  Return aNames.Sort().Join(", ")
+
+End
+
+'' The xrandr arguments for the layout: each connected screen with its mode, place..., or off, in xrandr's order
+Private Sub Layout(cScreens As Collection) As String
+
+  Dim aArgs As New String[]
+  Dim aScreen As String[]
+
+  For Each aScreen In cScreens
+    If Not aScreen[0] Then Continue
+    aArgs.Add("--output " & cScreens.Key)
+    If aScreen[2] Then
+      aArgs.Add("--mode " & aScreen[2])
+      If aScreen[3] Then aArgs.Add("--rate " & aScreen[3])
+      aArgs.Add("--pos " & aScreen[4] & "x" & aScreen[5])
+      aArgs.Add("--rotate " & aScreen[6])
+      aArgs.Add("--reflect " & aScreen[7])
+      If aScreen[8] Then aArgs.Add("--primary")
+    Else
+      aArgs.Add("--off")
+    Endif
+  Next
+  Return aArgs.Join(" ")
+
+End
+
+Private Sub Folder() As String
+
+  Return User.Home &/ ".gshdesktop/config/display"
+
+End
+
+'' The file of the layout for the screens connected: their connectors, and a hash of the whole fingerprint
+Private Sub LayoutFile(cScreens As Collection) As String
+
+  Return Folder() &/ Replace(Names(cScreens), ", ", "+") & "-" & Hash(Fingerprint(cScreens)) & ".sh"
+
+End
+
+'' The layout in a saved file: the arguments of its xrandr line
+Private Sub SavedLayout(sFile As String) As String
+
+  Dim sText, sLine As String
+
+  If Not Exist(sFile) Then Return
+  Try sText = File.Load(sFile)
+  For Each sLine In Split(sText, "\n")
+    If sLine Begins "xrandr " Then Return Trim(Mid(sLine, 8))
+  Next
+
+End
+
+Private Sub Save(cScreens As Collection)
+
+  Dim sFile As String = LayoutFile(cScreens)
+  Dim sTemp As String = sFile & ".new"
+
+  If Not Exist(Folder()) Then Mkdir Folder()
+  File.Save(sTemp, "#!/bin/sh\n# gsh desktop: the screen layout for " & Fingerprint(cScreens) & "\nxrandr " & Layout(cScreens) & "\n")
+  Chmod sTemp To "rwxr-xr-x"
+  Move sTemp Kill sFile
+
+End
+
+'' A short hash of a text (FNV-1a, 32 bits), as 8 hex digits
+Private Sub Hash(sText As String) As String
+
+  Dim iHash As Long = 2166136261
+  Dim i As Integer
+
+  For i = 1 To Len(sText)
+    iHash = iHash Xor Asc(sText, i)
+    iHash = (iHash * 16777619) And &HFFFFFFFF&
+  Next
+  Return LCase(Hex$(iHash, 8))
+
+End
+
+Private Sub Note(sText As String)
+
+  If $hHost Then $hHost.Log(sText)
+
+End

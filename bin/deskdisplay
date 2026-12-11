@@ -1,0 +1,1152 @@
+#!/usr/bin/env -S gsh -u --
+' deskdisplay: the Displays window of the gsh desktop. It shows the connected screens to scale, as boxes you drag
+' into place (they snap to each other's edges), and for the screen picked: on or off, its resolution and refresh
+' rate, rotation, mirroring, primary, its exact position. Apply sets the layout with xrandr and asks whether to keep
+' it: with no answer in 15 seconds the layout before comes back, so a layout that shows nothing cannot stay.
+' Identify shows each screen's name on it for a few seconds.
+'
+' It does not save anything itself: desksettings' display plugin saves every layout set for the screens connected,
+' and puts it back at login and when screens are plugged in or out.
+'
+' Usage:  deskdisplay [segment]     the window (a second start brings the open one forward)
+'
+' Needs X11, gb.gtk3, xrandr (x11-xserver-utils).
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+ClassRef Shm
+ClassRef ShmMem
+Use "gb.gtk3", "gb.desktop", "westwood.shmmem:2.4", "gb.signal"
+
+' X errors: GTK ends the program on one it did not expect. A handler of our own ignores them (libc's getpid has the
+' right form and does nothing); GTK puts its own back in place for the errors it checks
+Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
+Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+
+Private Const Modes As String = "dark,light,system"
+Private Const Snap As Integer = 48                      ' edges this close (in pixels of the screens) snap together
+Private Const KeepSeconds As Integer = 15
+
+' a screen: [name, connected, monitor, mode, rate, x, y, rotation, reflection, primary, modes] where modes is
+' "mode=rate rate...|mode=..." in xrandr's order, the preferred mode first; mode empty when it is off
+Private Const ColName As Integer = 0
+Private Const ColMonitor As Integer = 2
+Private Const ColMode As Integer = 3
+Private Const ColRate As Integer = 4
+Private Const ColX As Integer = 5
+Private Const ColY As Integer = 6
+Private Const ColRotate As Integer = 7
+Private Const ColReflect As Integer = 8
+Private Const ColPrimary As Integer = 9
+Private Const ColModes As Integer = 10
+
+Private $sSegment As String
+Private $sPidFile As String
+Private $bAttached As Boolean
+
+Private $aScreens As New Variant[]                      ' the connected screens, each a String[] as above
+Private $aOff As New String[]                           ' outputs not connected (turned off when a layout is set)
+Private $iPicked As Integer = -1
+Private $sBefore As String                              ' the layout before Apply, to go back to
+
+Private $hWin As Window
+Private $hArea As DrawingArea
+Private $hScreen As ComboBox
+Private $hOn As CheckBox
+Private $hMode As ComboBox
+Private $hRate As ComboBox
+Private $hRotate As ComboBox
+Private $hReflect As ComboBox
+Private $hPrimary As CheckBox
+Private $hX As SpinBox
+Private $hY As SpinBox
+Private $hNote As Label
+Private $bFilling As Boolean                            ' controls being filled: their events change nothing
+
+Private $fScale As Float                                ' the drawing: screen pixels -> area pixels, and the offset
+Private $fOffX As Float
+Private $fOffY As Float
+Private $bDrag As Boolean
+Private $iDragX As Integer                              ' where the drag began: the mouse, and the screen's place
+Private $iDragY As Integer
+Private $iFromX As Integer
+Private $iFromY As Integer
+
+Private $hAsk As Window                                 ' Keep this layout?
+Private $hAskLabel As Label
+Private $hAskTimer As Timer
+Private $iAskLeft As Integer
+
+Private $aIdent As New Window[]                         ' Identify: a name on each screen
+Private $hIdentTimer As Timer
+
+Private Const Rotations As String = "normal,left,inverted,right"
+Private Const RotationNames As String = "Normal,Left (90° anticlockwise),Upside down,Right (90° clockwise)"
+Private Const Reflections As String = "normal,x,y,xy"
+Private Const ReflectionNames As String = "None,Left to right,Top to bottom,Both"
+
+Public Sub Main()
+
+  Dim i As Integer
+
+  XSetErrorHandler(dlsym(Null, "getpid"))            ' a closed window's X error does not end us
+
+  $sSegment = User.Name & "desk"
+  If Env["DESKDISPLAY_MODE"] = "" Then Env["DESKDISPLAY_SYSTEM_THEME"] = Env["GTK_THEME"]
+  i = 1                                                 ' Args[0] is the program
+  While i < Args.Count
+    Select Case Args[i]
+      Case "-h", "--help"
+        Print "deskdisplay [segment]     the Displays window"
+        Quit 0
+      Case Else
+        If Args[i] Begins "-" Then Fail("unknown option " & Args[i])
+        $sSegment = Args[i]
+    End Select
+    Inc i
+  Wend
+  $sPidFile = RunDir() &/ "deskdisplay-" & $sSegment & ".pid"
+  If SignalRunning("USR1") Then Quit 0                 ' the open one comes forward
+  If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+  If Not System.Find("xrandr") Then Fail("xrandr is not installed (the package x11-xserver-utils)")
+
+  Attach()
+  Themed(Mode())
+  File.Save($sPidFile, CStr(Application.Id) & "\n")
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGHUP].Catch
+  Signal[Signal.SIGUSR1].Catch
+
+  If Not ReadScreens() Then Fail("xrandr does not answer")
+  MakeWindow()
+  $iPicked = Primary()
+  Fill()
+  $hWin.Show()
+  $hWin.Activate()
+
+End
+
+' ---------------------------------------------------------------- the screens
+
+'' Read the outputs, their modes and the layout now; False when xrandr does not answer
+Private Sub ReadScreens() As Boolean
+
+  Dim sOut, sLine, sWord, sEdid, sModes, sModeName, sFlags As String
+  Dim aWords, aPos As String[]
+  Dim aScreen As String[]
+  Dim cRates As Collection                              ' mode -> its rates, for the screen being read
+  Dim aOrder As String[]
+  Dim sPreferred As String
+  Dim bEdid, bAfter As Boolean
+  Dim sReflect As String
+  Dim i As Integer
+
+  Try Exec ["xrandr", "--verbose", "--current"] To sOut
+  If Error Or If Not sOut Then Return False
+  $aScreens.Clear()
+  $aOff.Clear()
+
+  For Each sLine In Split(sOut & "\nEND", "\n")
+    If bEdid Then
+      If sLine Begins "\t\t" And If Trim(sLine) Like "[0-9a-f]*" Then
+        sEdid &= Trim(sLine)
+        Continue
+      Endif
+      bEdid = False
+      If aScreen Then aScreen[ColMonitor] = MonitorName(sEdid)
+    Endif
+    If Not sLine Or If sLine Begins "Screen " Then Continue
+
+    If Left(sLine) <> " " And If Left(sLine) <> "\t" Then   ' an output, or the end: the screen before is done
+      If aScreen Then
+        sModes = ""
+        If sPreferred Then aOrder.Remove(aOrder.Find(sPreferred))
+        If sPreferred Then aOrder.Add(sPreferred, 0)
+        For Each sModeName In aOrder
+          sModes &= If(sModes, "|", "") & sModeName & "=" & cRates[sModeName]
+        Next
+        aScreen[ColModes] = sModes
+        If Not aScreen[ColX] Then aScreen[ColMode] = ""     ' no place: off
+        $aScreens.Add(aScreen)
+        aScreen = Null
+      Endif
+      If sLine = "END" Then Break
+      aWords = Split(sLine, " ", "", True)
+      If aWords.Count < 2 Or If aWords[1] <> "connected" Then
+        $aOff.Add(aWords[0])
+        Continue
+      Endif
+      aScreen = New String[ColModes + 1]
+      aScreen[ColName] = aWords[0]
+      aScreen[1] = "1"
+      aScreen[ColRotate] = "normal"
+      aScreen[ColReflect] = "normal"
+      cRates = New Collection
+      aOrder = New String[]
+      sPreferred = ""
+      sReflect = ""
+      bAfter = False
+      For i = 2 To aWords.Max
+        sWord = aWords[i]
+        If sWord Begins "(" And If Not (sWord Begins "(0x") Then Break
+        If sWord = "primary" Then
+          aScreen[ColPrimary] = "1"
+        Else If sWord Like "*x*+*+*" Then
+          aPos = Split(Mid(sWord, InStr(sWord, "+") + 1), "+")
+          aScreen[ColX] = aPos[0]
+          aScreen[ColY] = aPos[1]
+        Else If sWord Begins "(0x" Then
+          bAfter = True
+        Else If bAfter And If Split(Rotations).Exist(sWord) Then
+          aScreen[ColRotate] = sWord
+        Else If bAfter And If sWord = "X" Then
+          sReflect &= "x"
+        Else If bAfter And If sWord = "Y" Then
+          sReflect &= "y"
+        Endif
+      Next
+      If sReflect Then aScreen[ColReflect] = sReflect
+      Continue
+    Endif
+    If Not aScreen Then Continue
+
+    If Trim(sLine) = "EDID:" Then
+      bEdid = True
+      sEdid = ""
+    Else If sLine Begins "  " And If Not (sLine Begins "   ") Then   ' a mode: "  1920x1080 (0x58) 174.500MHz ... *current +preferred"
+      aWords = Split(Trim(sLine), " ", "", True)
+      sModeName = aWords[0]
+      sFlags = sLine
+    Else If sModeName And If InStr(sLine, " v: ") Then  ' its refresh rate
+      aWords = Split(Trim(sLine), " ", "", True)
+      sWord = Replace(aWords[aWords.Max], "Hz", "")
+      If cRates.Exist(sModeName) Then
+        If Not Split(cRates[sModeName], " ").Exist(sWord) Then cRates[sModeName] &= " " & sWord
+      Else
+        cRates[sModeName] = sWord
+        aOrder.Add(sModeName)
+      Endif
+      If InStr(sFlags, "*current") Then
+        aScreen[ColMode] = sModeName
+        aScreen[ColRate] = sWord
+      Endif
+      If InStr(sFlags, "+preferred") And If Not sPreferred Then sPreferred = sModeName
+      sModeName = ""
+    Endif
+  Next
+  Return True
+
+End
+
+'' The monitor's name from its EDID (the descriptor 0xFC), or ""
+Private Sub MonitorName(sHex As String) As String
+
+  Dim iBlock, i, iByte As Integer
+  Dim sName As String
+
+  For Each iBlock In [54, 72, 90, 108]
+    If Len(sHex) < (iBlock + 18) * 2 Then Break
+    If Mid(sHex, iBlock * 2 + 1, 8) <> "000000fc" Then Continue
+    For i = 5 To 17
+      iByte = Val("&H" & Mid(sHex, (iBlock + i) * 2 + 1, 2))
+      If iByte = 10 Or If iByte = 0 Then Break
+      sName &= Chr(iByte)
+    Next
+    Return Trim(sName)
+  Next
+
+End
+
+'' The screen's size on the desktop: its mode, turned
+Private Sub ScreenSize(aScreen As String[]) As Integer[]
+
+  Dim aSize As String[]
+  Dim iW, iH As Integer
+
+  If Not aScreen[ColMode] Then Return [0, 0]
+  aSize = Split(aScreen[ColMode], "xi")
+  iW = CInt(Val(aSize[0]))
+  iH = CInt(Val(aSize[1]))
+  If aScreen[ColRotate] = "left" Or If aScreen[ColRotate] = "right" Then Return [iH, iW]
+  Return [iW, iH]
+
+End
+
+Private Sub Primary() As Integer
+
+  Dim i As Integer
+
+  For i = 0 To $aScreens.Max
+    If $aScreens[i][ColPrimary] Then Return i
+  Next
+  Return If($aScreens.Count, 0, -1)
+
+End
+
+'' The xrandr arguments for the layout: every connected screen, on or off, and the others off
+Private Sub Layout() As String[]
+
+  Dim aArgs As New String[]
+  Dim aScreen As String[]
+  Dim sName As String
+
+  For Each aScreen In $aScreens
+    aArgs.Insert(["--output", aScreen[ColName]])
+    If aScreen[ColMode] Then
+      aArgs.Insert(["--mode", aScreen[ColMode]])
+      If aScreen[ColRate] Then aArgs.Insert(["--rate", aScreen[ColRate]])
+      aArgs.Insert(["--pos", aScreen[ColX] & "x" & aScreen[ColY], "--rotate", aScreen[ColRotate], "--reflect", aScreen[ColReflect]])
+      If aScreen[ColPrimary] Then aArgs.Add("--primary")
+    Else
+      aArgs.Add("--off")
+    Endif
+  Next
+  For Each sName In $aOff
+    aArgs.Insert(["--output", sName, "--off"])
+  Next
+  Return aArgs
+
+End
+
+'' Move the screens so the top-left of them all is at 0,0
+Private Sub Normalise()
+
+  Dim aScreen As String[]
+  Dim iMinX, iMinY As Integer
+  Dim bAny As Boolean
+
+  For Each aScreen In $aScreens
+    If Not aScreen[ColMode] Then Continue
+    If Not bAny Or If CInt(aScreen[ColX]) < iMinX Then iMinX = CInt(aScreen[ColX])
+    If Not bAny Or If CInt(aScreen[ColY]) < iMinY Then iMinY = CInt(aScreen[ColY])
+    bAny = True
+  Next
+  For Each aScreen In $aScreens
+    If Not aScreen[ColMode] Then Continue
+    aScreen[ColX] = CStr(CInt(aScreen[ColX]) - iMinX)
+    aScreen[ColY] = CStr(CInt(aScreen[ColY]) - iMinY)
+  Next
+
+End
+
+'' The screen dropped: its edges snap to the other screens' edges when they are close
+Private Sub SnapPicked()
+
+  Dim aMe As String[] = $aScreens[$iPicked]
+  Dim aOther As String[]
+  Dim aMine, aTheirs As Integer[]
+  Dim iX, iY, iBestX, iBestY, iD, iEdge, iTo As Integer
+  Dim i As Integer
+
+  aMine = ScreenSize(aMe)
+  iX = CInt(aMe[ColX])
+  iY = CInt(aMe[ColY])
+  iBestX = Snap + 1
+  iBestY = Snap + 1
+  For i = 0 To $aScreens.Max
+    If i = $iPicked Then Continue
+    aOther = $aScreens[i]
+    If Not aOther[ColMode] Then Continue
+    aTheirs = ScreenSize(aOther)
+    For Each iEdge In [0, aMine[0]]                     ' my left and right edges ...
+      For Each iTo In [CInt(aOther[ColX]), CInt(aOther[ColX]) + aTheirs[0]]   ' ... to their left and right
+        iD = iTo - (iX + iEdge)
+        If Abs(iD) < Abs(iBestX) Then iBestX = iD
+      Next
+    Next
+    For Each iEdge In [0, aMine[1]]
+      For Each iTo In [CInt(aOther[ColY]), CInt(aOther[ColY]) + aTheirs[1]]
+        iD = iTo - (iY + iEdge)
+        If Abs(iD) < Abs(iBestY) Then iBestY = iD
+      Next
+    Next
+  Next
+  If Abs(iBestX) <= Snap Then aMe[ColX] = CStr(iX + iBestX)
+  If Abs(iBestY) <= Snap Then aMe[ColY] = CStr(iY + iBestY)
+
+End
+
+' ---------------------------------------------------------------- the window
+
+Private Sub MakeWindow()
+
+  Dim hRow, hSpring, hForm As Panel
+  Dim hButton As Button
+  Dim hCombo As ComboBox
+
+  $hWin = New Window As "Win"
+  $hWin.Title = "Displays - gsh desktop"
+  $hWin.Arrangement = Arrange.Vertical
+  $hWin.Spacing = True
+  $hWin.Margin = True
+
+  $hArea = New DrawingArea($hWin) As "Area"
+  $hArea.Expand = True
+  $hArea.Background = &H202020
+  $hArea.Tracking = True
+
+  $hNote = New Label($hWin)
+  $hNote.Text = "Drag the screens into place; click one to change it below."
+  $hNote.Height = 22
+
+  hForm = New Panel($hWin)                             ' two columns of settings for the screen picked
+  hForm.Arrangement = Arrange.Horizontal
+  hForm.Spacing = True
+  hForm.Height = 4 * 34
+
+  hRow = Column(hForm)
+  $hScreen = New ComboBox(Line(hRow, "Screen")) As "Screen"
+  $hMode = New ComboBox(Line(hRow, "Resolution")) As "Mode"
+  $hRate = New ComboBox(Line(hRow, "Refresh rate")) As "Rate"
+  $hRotate = New ComboBox(Line(hRow, "Rotation")) As "Rotate"
+
+  hRow = Column(hForm)
+  $hOn = New CheckBox(Line(hRow, "")) As "On"
+  $hOn.Text = "On"
+  $hOn.Expand = True
+  $hPrimary = New CheckBox(Line(hRow, "")) As "Primary"
+  $hPrimary.Text = "Primary (the panel's screen)"
+  $hPrimary.Expand = True
+  $hReflect = New ComboBox(Line(hRow, "Mirror")) As "Reflect"
+  hSpring = Line(hRow, "Position")
+  $hX = New SpinBox(hSpring) As "Pos"
+  $hX.MaxValue = 32767
+  $hX.Expand = True
+  $hY = New SpinBox(hSpring) As "Pos"
+  $hY.MaxValue = 32767
+  $hY.Expand = True
+
+  For Each hCombo In [$hScreen, $hMode, $hRate, $hRotate, $hReflect]
+    hCombo.ReadOnly = True                              ' a list to choose from
+    hCombo.Expand = True
+  Next
+
+  hRow = New Panel($hWin)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 34
+  hButton = New Button(hRow) As "Identify"
+  hButton.Text = "Identify"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground          ' set: gb.gtk3 draws a button's own text dark under the pointer
+  hButton = New Button(hRow) As "Reset"
+  hButton.Text = "Reset"
+  hButton.Tooltip = "Read the layout the screens show now again"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  hButton = New Button(hRow) As "Apply"
+  hButton.Text = "Apply"
+  hButton.Width = 100
+  hButton.Background = &H4A6152                         ' mild green-grey, as the other windows
+  hButton.Foreground = &HF0F0F0
+  hButton = New Button(hRow) As "CloseButton"
+  hButton.Text = "Close"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground
+  hButton.Cancel = True
+
+  $hWin.Resize(860 * Desktop.Scale / 7, 620 * Desktop.Scale / 7)
+  $hWin.Center()
+
+End
+
+Private Sub Column(hParent As Panel) As Panel
+
+  Dim hColumn As Panel = New Panel(hParent)
+
+  hColumn.Arrangement = Arrange.Vertical
+  hColumn.Spacing = True
+  hColumn.Expand = True
+  Return hColumn
+
+End
+
+'' A row of a column: a label of a fixed width, then what goes in it
+Private Sub Line(hColumn As Panel, sText As String) As Panel
+
+  Dim hRow As Panel = New Panel(hColumn)
+  Dim hLabel As Label
+
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 28
+  hLabel = New Label(hRow)
+  hLabel.Text = sText
+  hLabel.Width = 100
+  Return hRow
+
+End
+
+'' The controls show the screen picked
+Private Sub Fill()
+
+  Dim aScreen As String[]
+  Dim sItem, sMode As String
+  Dim i As Integer
+
+  $bFilling = True
+  $hScreen.Clear()
+  For Each aScreen In $aScreens
+    $hScreen.Add(aScreen[ColName] & If(aScreen[ColMonitor], " - " & aScreen[ColMonitor], ""))
+  Next
+  If $iPicked < 0 Or If $iPicked > $aScreens.Max Then
+    $bFilling = False
+    $hArea.Refresh()
+    Return
+  Endif
+  aScreen = $aScreens[$iPicked]
+  $hScreen.Index = $iPicked
+
+  $hOn.Value = aScreen[ColMode] <> ""
+  $hMode.Clear()
+  i = 0
+  For Each sItem In Split(aScreen[ColModes], "|")
+    sMode = Split(sItem, "=")[0]
+    $hMode.Add(sMode & If(i = 0, " (preferred)", ""))
+    Inc i
+  Next
+  sMode = aScreen[ColMode]
+  If Not sMode Then sMode = FirstMode(aScreen)
+  $hMode.Index = ModeIndex(aScreen, sMode)
+  FillRates(aScreen, sMode)
+
+  $hRotate.Clear()
+  For Each sItem In Split(RotationNames)
+    $hRotate.Add(sItem)
+  Next
+  $hRotate.Index = Split(Rotations).Find(aScreen[ColRotate])
+  $hReflect.Clear()
+  For Each sItem In Split(ReflectionNames)
+    $hReflect.Add(sItem)
+  Next
+  $hReflect.Index = Split(Reflections).Find(aScreen[ColReflect])
+  $hPrimary.Value = aScreen[ColPrimary] <> ""
+  $hX.Value = CInt(Val(aScreen[ColX]))
+  $hY.Value = CInt(Val(aScreen[ColY]))
+
+  $hMode.Enabled = $hOn.Value                          ' an off screen has only its switch
+  $hRate.Enabled = $hOn.Value
+  $hRotate.Enabled = $hOn.Value
+  $hReflect.Enabled = $hOn.Value
+  $hPrimary.Enabled = $hOn.Value
+  $hX.Enabled = $hOn.Value
+  $hY.Enabled = $hOn.Value
+  $bFilling = False
+  $hArea.Refresh()
+
+End
+
+Private Sub FillRates(aScreen As String[], sMode As String)
+
+  Dim sRate As String
+
+  $hRate.Clear()
+  For Each sRate In Rates(aScreen, sMode)
+    $hRate.Add(sRate & " Hz")
+  Next
+  $hRate.Index = Max(0, Rates(aScreen, sMode).Find(aScreen[ColRate]))
+
+End
+
+Private Sub FirstMode(aScreen As String[]) As String
+
+  Return Split(Split(aScreen[ColModes], "|")[0], "=")[0]
+
+End
+
+Private Sub ModeIndex(aScreen As String[], sMode As String) As Integer
+
+  Dim sItem As String
+  Dim i As Integer
+
+  For Each sItem In Split(aScreen[ColModes], "|")
+    If Split(sItem, "=")[0] = sMode Then Return i
+    Inc i
+  Next
+  Return 0
+
+End
+
+Private Sub Rates(aScreen As String[], sMode As String) As String[]
+
+  Dim sItem As String
+
+  For Each sItem In Split(aScreen[ColModes], "|")
+    If Split(sItem, "=")[0] = sMode Then Return Split(Split(sItem, "=")[1], " ")
+  Next
+  Return New String[]
+
+End
+
+' ---------------------------------------------------------------- the controls
+
+Public Sub Screen_Click()
+
+  If $bFilling Then Return
+  $iPicked = $hScreen.Index
+  Fill()
+
+End
+
+Public Sub On_Click()
+
+  Dim aScreen As String[]
+  Dim aOther As String[]
+  Dim iRight As Integer
+  Dim iOn As Integer
+
+  If $bFilling Then Return
+  aScreen = $aScreens[$iPicked]
+  If $hOn.Value Then
+    For Each aOther In $aScreens                       ' placed to the right of the others
+      If aOther[ColMode] Then iRight = Max(iRight, CInt(aOther[ColX]) + ScreenSize(aOther)[0])
+    Next
+    aScreen[ColMode] = FirstMode(aScreen)
+    aScreen[ColRate] = Rates(aScreen, aScreen[ColMode])[0]
+    aScreen[ColX] = CStr(iRight)
+    aScreen[ColY] = "0"
+  Else
+    For Each aOther In $aScreens
+      If aOther[ColMode] Then Inc iOn
+    Next
+    If iOn <= 1 Then                                    ' the last one stays on
+      $bFilling = True
+      $hOn.Value = True
+      $bFilling = False
+      $hNote.Text = "One screen at least stays on."
+      Return
+    Endif
+    aScreen[ColMode] = ""
+    If aScreen[ColPrimary] Then aScreen[ColPrimary] = ""
+  Endif
+  Normalise()
+  Fill()
+
+End
+
+Public Sub Mode_Click()
+
+  Dim aScreen As String[]
+
+  If $bFilling Then Return
+  aScreen = $aScreens[$iPicked]
+  aScreen[ColMode] = Split(Split(aScreen[ColModes], "|")[$hMode.Index], "=")[0]
+  aScreen[ColRate] = Rates(aScreen, aScreen[ColMode])[0]
+  Fill()
+
+End
+
+Public Sub Rate_Click()
+
+  If $bFilling Then Return
+  $aScreens[$iPicked][ColRate] = Rates($aScreens[$iPicked], $aScreens[$iPicked][ColMode])[$hRate.Index]
+
+End
+
+Public Sub Rotate_Click()
+
+  If $bFilling Then Return
+  $aScreens[$iPicked][ColRotate] = Split(Rotations)[$hRotate.Index]
+  $hArea.Refresh()
+
+End
+
+Public Sub Reflect_Click()
+
+  If $bFilling Then Return
+  $aScreens[$iPicked][ColReflect] = Split(Reflections)[$hReflect.Index]
+  $hArea.Refresh()
+
+End
+
+Public Sub Primary_Click()
+
+  Dim aScreen As String[]
+
+  If $bFilling Then Return
+  For Each aScreen In $aScreens
+    aScreen[ColPrimary] = ""
+  Next
+  If $hPrimary.Value Then $aScreens[$iPicked][ColPrimary] = "1"
+  $hArea.Refresh()
+
+End
+
+Public Sub Pos_Change()
+
+  If $bFilling Then Return
+  $aScreens[$iPicked][ColX] = CStr($hX.Value)
+  $aScreens[$iPicked][ColY] = CStr($hY.Value)
+  $hArea.Refresh()
+
+End
+
+' ---------------------------------------------------------------- the drawing
+
+'' The screens to scale, centred in the area; the picked one outlined
+Public Sub Area_Draw()
+
+  Dim aScreen As String[]
+  Dim aSize As Integer[]
+  Dim iMaxX, iMaxY, i As Integer
+  Dim fX, fY, fW, fH As Float
+  Dim sText As String
+
+  For Each aScreen In $aScreens
+    If Not aScreen[ColMode] Then Continue
+    aSize = ScreenSize(aScreen)
+    iMaxX = Max(iMaxX, CInt(aScreen[ColX]) + aSize[0])
+    iMaxY = Max(iMaxY, CInt(aScreen[ColY]) + aSize[1])
+  Next
+  If iMaxX = 0 Or If iMaxY = 0 Then Return
+  If Not $bDrag Then                                    ' the scale stays put during a drag
+    $fScale = Min(($hArea.Width - 40) / iMaxX, ($hArea.Height - 40) / iMaxY)
+    $fOffX = ($hArea.Width - iMaxX * $fScale) / 2
+    $fOffY = ($hArea.Height - iMaxY * $fScale) / 2
+  Endif
+
+  For i = 0 To $aScreens.Max
+    aScreen = $aScreens[i]
+    If Not aScreen[ColMode] Then Continue
+    aSize = ScreenSize(aScreen)
+    fX = $fOffX + CInt(aScreen[ColX]) * $fScale
+    fY = $fOffY + CInt(aScreen[ColY]) * $fScale
+    fW = aSize[0] * $fScale
+    fH = aSize[1] * $fScale
+    Paint.Rectangle(fX + 1, fY + 1, fW - 2, fH - 2)
+    Paint.Background = If(i = $iPicked, &H34485E, &H3A3A3A)
+    Paint.Fill(True)
+    Paint.Background = If(i = $iPicked, &H5DA0E0, &H707070)
+    Paint.LineWidth = If(i = $iPicked, 3, 1)
+    Paint.Stroke()
+    sText = aScreen[ColName] & If(aScreen[ColPrimary], "  ★", "") & "\n" & If(aScreen[ColMonitor], aScreen[ColMonitor] & "\n", "") & aScreen[ColMode] & " " & aScreen[ColRate] & " Hz"
+    If aScreen[ColRotate] <> "normal" Then sText &= "\n" & Split(RotationNames)[Split(Rotations).Find(aScreen[ColRotate])]
+    Paint.Background = &HE0E0E0
+    Paint.Font = Font["9"]
+    Paint.DrawText(sText, fX + 4, fY + 4, fW - 8, fH - 8, Align.Center)
+  Next
+
+End
+
+'' The screen under the mouse, the last drawn on top first
+Private Sub ScreenAt(iMouseX As Integer, iMouseY As Integer) As Integer
+
+  Dim aScreen As String[]
+  Dim aSize As Integer[]
+  Dim i As Integer
+  Dim fX, fY As Float
+
+  For i = $aScreens.Max DownTo 0
+    aScreen = $aScreens[i]
+    If Not aScreen[ColMode] Then Continue
+    aSize = ScreenSize(aScreen)
+    fX = $fOffX + CInt(aScreen[ColX]) * $fScale
+    fY = $fOffY + CInt(aScreen[ColY]) * $fScale
+    If iMouseX >= fX And If iMouseX < fX + aSize[0] * $fScale And If iMouseY >= fY And If iMouseY < fY + aSize[1] * $fScale Then Return i
+  Next
+  Return -1
+
+End
+
+Public Sub Area_MouseDown()
+
+  Dim i As Integer
+
+  If Mouse.Button <> 1 Or If $fScale <= 0 Then Return
+  i = ScreenAt(Mouse.X, Mouse.Y)
+  If i < 0 Then Return
+  $iPicked = i
+  $bDrag = True
+  $iDragX = Mouse.X
+  $iDragY = Mouse.Y
+  $iFromX = CInt($aScreens[i][ColX])
+  $iFromY = CInt($aScreens[i][ColY])
+  Fill()
+
+End
+
+Public Sub Area_MouseMove()
+
+  If Not $bDrag Then Return
+  $aScreens[$iPicked][ColX] = CStr($iFromX + CInt((Mouse.X - $iDragX) / $fScale))
+  $aScreens[$iPicked][ColY] = CStr($iFromY + CInt((Mouse.Y - $iDragY) / $fScale))
+  $hArea.Refresh()
+
+End
+
+Public Sub Area_MouseUp()
+
+  If Not $bDrag Then Return
+  SnapPicked()
+  $bDrag = False
+  Normalise()
+  Fill()
+
+End
+
+' ---------------------------------------------------------------- apply, keep or go back
+
+Public Sub Apply_Click()
+
+  Dim sOut As String
+
+  If Not ReadScreensKeeping() Then Return               ' the screens' own layout, to go back to
+  sOut = SetLayout(Layout())
+  If sOut Then
+    $hNote.Text = "xrandr: " & sOut
+    SetLayout(Split($sBefore, " "))
+    Reread()
+    Return
+  Endif
+  Ask()
+
+End
+
+'' The layout the screens show now, kept aside for Revert; the window's own layout stays as it is
+Private Sub ReadScreensKeeping() As Boolean
+
+  Dim aMine As Variant[] = $aScreens.Copy()
+  Dim aOff As String[] = $aOff.Copy()
+
+  If Not ReadScreens() Then
+    $aScreens = aMine
+    $hNote.Text = "xrandr does not answer."
+    Return False
+  Endif
+  $sBefore = Layout().Join(" ")
+  $aScreens = aMine
+  $aOff = aOff
+  Return True
+
+End
+
+'' Run xrandr; what it said when it failed, else ""
+Private Sub SetLayout(aArgs As String[]) As String
+
+  Dim aCmd As String[] = ["sh", "-c", "exec xrandr \"$@\" 2>&1", "xrandr"]
+  Dim sOut As String
+
+  aCmd.Insert(aArgs)
+  Try Exec aCmd To sOut
+  If Error Then Return Error.Text
+  If Process.LastValue <> 0 Then Return If(Trim(sOut), Trim(Replace(sOut, "\n", " ")), "it failed")
+
+End
+
+'' Keep this layout? A dark box on the primary screen; no answer in 15 s goes back
+Private Sub Ask()
+
+  Dim hRow, hSpring As Panel
+  Dim hButton As Button
+
+  If $hAsk Then Try $hAsk.Delete()
+  $hAsk = New Window As "Ask"
+  $hAsk.Title = "Keep this layout?"
+  $hAsk.Arrangement = Arrange.Vertical
+  $hAsk.Margin = True
+  $hAsk.Spacing = True
+  $hAsk.Resizable = False
+  $hAskLabel = New Label($hAsk)
+  $hAskLabel.Expand = True
+  $hAskLabel.Alignment = Align.Center
+  hRow = New Panel($hAsk)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 34
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  hButton = New Button(hRow) As "Revert"
+  hButton.Text = "Go Back"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground
+  hButton.Cancel = True
+  hButton = New Button(hRow) As "Keep"
+  hButton.Text = "Keep"
+  hButton.Width = 100
+  hButton.Background = &H4A6152
+  hButton.Foreground = &HF0F0F0
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  $iAskLeft = KeepSeconds
+  AskText()
+  $hAsk.Resize(380, 130)
+  Wait 0.5                                              ' the screens settle before the box is placed on them
+  $hAsk.Center()
+  $hAsk.Show()
+  $hAsk.Activate()
+  $hAskTimer = New Timer As "AskTimer"
+  $hAskTimer.Delay = 1000
+  $hAskTimer.Start()
+
+End
+
+Private Sub AskText()
+
+  $hAskLabel.Text = "Keep this layout?\nThe layout before comes back in " & CStr($iAskLeft) & " s."
+
+End
+
+Public Sub AskTimer_Timer()
+
+  Dec $iAskLeft
+  If $iAskLeft <= 0 Then
+    Revert_Click()
+    Return
+  Endif
+  AskText()
+
+End
+
+Public Sub Keep_Click()
+
+  AskDone()
+  $hNote.Text = "Kept. desksettings remembers it for these screens."
+  Reread()
+
+End
+
+Public Sub Revert_Click()
+
+  AskDone()
+  SetLayout(Split($sBefore, " "))
+  $hNote.Text = "The layout before is back."
+  Reread()
+
+End
+
+Public Sub Ask_Close()
+
+  Revert_Click()
+
+End
+
+Private Sub AskDone()
+
+  If $hAskTimer Then $hAskTimer.Stop()
+  $hAskTimer = Null
+  If $hAsk Then
+    $hAsk.Hide()
+    $hAsk = Null
+  Endif
+
+End
+
+'' Read the screens as they are now, the same one picked
+Private Sub Reread()
+
+  Dim sName As String
+  Dim i As Integer
+
+  If $iPicked >= 0 And If $iPicked <= $aScreens.Max Then sName = $aScreens[$iPicked][ColName]
+  If Not ReadScreens() Then
+    $hNote.Text = "xrandr does not answer."
+    Return
+  Endif
+  $iPicked = Primary()
+  For i = 0 To $aScreens.Max
+    If $aScreens[i][ColName] = sName Then $iPicked = i
+  Next
+  Fill()
+
+End
+
+Public Sub Reset_Click()
+
+  Reread()
+  $hNote.Text = "The layout the screens show now."
+
+End
+
+' ---------------------------------------------------------------- identify
+
+Public Sub Identify_Click()
+
+  Dim aScreen As String[]
+  Dim aSize As Integer[]
+  Dim hIdent As Window
+  Dim hLabel As Label
+
+  IdentDone()
+  For Each aScreen In $aScreens
+    If Not aScreen[ColMode] Or If Not aScreen[ColX] Then Continue
+    aSize = ScreenSize(aScreen)
+    hIdent = New Window
+    hIdent.Border = False
+    hIdent.SkipTaskbar = True
+    hIdent.Stacking = Window.Above
+    hIdent.Background = &H202020
+    hIdent.Arrangement = Arrange.Fill
+    hLabel = New Label(hIdent)
+    hLabel.Text = aScreen[ColName] & If(aScreen[ColMonitor], "\n" & aScreen[ColMonitor], "")
+    hLabel.Alignment = Align.Center
+    hLabel.Foreground = &HE0E0E0
+    hLabel.Font = Font["Bold,24"]
+    hIdent.Resize(420, 150)
+    hIdent.Move(CInt(Val(aScreen[ColX])) + (aSize[0] - 420) / 2, CInt(Val(aScreen[ColY])) + (aSize[1] - 150) / 2)
+    hIdent.Show()
+    $aIdent.Add(hIdent)
+  Next
+  $hIdentTimer = New Timer As "IdentTimer"
+  $hIdentTimer.Delay = 3000
+  $hIdentTimer.Start()
+
+End
+
+Public Sub IdentTimer_Timer()
+
+  IdentDone()
+
+End
+
+Private Sub IdentDone()
+
+  Dim hIdent As Window
+
+  If $hIdentTimer Then $hIdentTimer.Stop()
+  For Each hIdent In $aIdent
+    Try hIdent.Delete()
+  Next
+  $aIdent.Clear()
+
+End
+
+' ---------------------------------------------------------------- close, colour mode, start and stop
+
+Public Sub CloseButton_Click()
+
+  $hWin.Close()
+
+End
+
+Public Sub Win_Close()
+
+  If $hAsk Then Revert_Click()                          ' never left unanswered
+  IdentDone()
+  Finish()
+  Quit 0                                                ' the signal watch would keep the program going
+
+End
+
+Private Sub RunDir() As String
+
+  Return If(Env["XDG_RUNTIME_DIR"], Env["XDG_RUNTIME_DIR"], File.Dir(Temp$()))
+
+End
+
+Private Sub Attach() As Boolean
+
+  If $bAttached Then Return True
+  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Return False   ' attaching to a missing segment crashes the JIT
+  Try Shm.Begin($sSegment, 0, 0, "", True)
+  If Error Then Return False
+  $bAttached = True
+  Return True
+
+End
+
+Private Sub Mode() As String
+
+  Dim sMode As String
+
+  If $bAttached And If Shm.Exist("deskmode") Then Try sMode = Shm["deskmode"]
+  If Not Split(Modes).Exist(sMode) Then sMode = "dark"
+  Return sMode
+
+End
+
+'' The colours come from GTK_THEME, which GTK reads only at start: another mode starts the program again
+Private Sub Themed(sMode As String)
+
+  If Env["DESKDISPLAY_MODE"] = sMode Then Return
+  Env["DESKDISPLAY_MODE"] = sMode
+  Select Case sMode
+    Case "dark"
+      Env["GTK_THEME"] = "Adwaita:dark"
+    Case "light"
+      Env["GTK_THEME"] = "Adwaita"
+    Case Else
+      Env["GTK_THEME"] = Env["DESKDISPLAY_SYSTEM_THEME"]
+  End Select
+  Restart()
+
+End
+
+'' exec in the same pid, with the new environment
+Private Sub Restart()
+
+  Dim aArgs, aDirs As String[]
+  Dim sDir As String
+  Dim pArgv As Pointer
+  Dim i As Integer
+
+  If $bAttached Then Shm.End(False)
+  aDirs = [Application.TempDir]
+  If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))
+  For Each sDir In aDirs
+    If sDir Ends "/" & CStr(Application.Id) Then Try Exec ["rm", "-rf", sDir] Wait
+  Next
+  aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
+  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
+  For i = 0 To aArgs.Max
+    Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
+  Next
+  Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
+  execv("/proc/self/exe", pArgv)
+  Fail("cannot start again")
+
+End
+
+Private Sub SignalRunning(sSignal As String) As Boolean
+
+  Dim sPid As String
+
+  If Not Exist($sPidFile) Then Return False
+  sPid = Trim(File.Load($sPidFile))
+  If sPid = CStr(Application.Id) Then Return False      ' ourselves, started again with other colours
+  If Not Exist("/proc" &/ sPid) Then Return False
+  If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "deskdisplay") = 0 Then Return False
+  If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
+  Return True
+
+End
+
+Public Sub Application_Signal(iSignal As Integer)
+
+  If iSignal = Signal.SIGUSR1 Then                      ' started again: this one comes forward
+    If $hWin Then
+      $hWin.Show()
+      $hWin.Activate()
+    Endif
+    Return
+  Endif
+  If $hAsk Then Revert_Click()
+  Finish()
+  Quit 0
+
+End
+
+Private Sub Finish()
+
+  If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
+  If $bAttached Then
+    $bAttached = False
+    Try Shm.End(False)
+  Endif
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "deskdisplay: "; sText
+  Quit 1
+
+End

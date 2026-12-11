@@ -1,0 +1,11 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+[Desktop Entry]
+Type=Application
+Name=Displays
+GenericName=Display Settings
+Comment=Arrange the screens: which are on, their resolution, refresh rate, rotation, the primary one
+Exec=@BINDIR@/deskdisplay
+Icon=preferences-desktop-display
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=display;screen;monitor;resolution;layout;xrandr;
