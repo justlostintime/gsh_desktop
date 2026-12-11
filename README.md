@@ -6,7 +6,8 @@
 A Linux desktop environment scripted with gsh. Work in progress: X11 inside MATE first.
 
 Needs [gsh](https://github.com/justlostintime/gsh) 1.8.5 (revision 15 or later) with the shmmem library,
-Gambas 3 with gb.gtk3, gb.desktop, gb.desktop.x11 and gb.dbus, libxcb, and an X11 session (Wayland is refused).
+Gambas 3 with gb.gtk3, gb.desktop, gb.desktop.x11 and gb.dbus, libxcb, xrandr (x11-xserver-utils), and an X11
+session (Wayland is refused).
 Install with `./install.sh`, remove with `./install.sh --uninstall`.
 
 Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
@@ -36,7 +37,17 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   reads, from MATE's own settings (the same values mate-settings-daemon published), following their changes, and
   the Xft and Xcursor X resources; it waits while another manager holds the selection, so turn MATE's plugin off
   (`gsettings set org.mate.SettingsDaemon.plugins.xsettings active false`; `./install.sh --uninstall` turns it back
-  on). `desksettings --run xsettings Dump` shows what the running manager publishes. Started 1 s after login.
+  on). `desksettings --run xsettings Dump` shows what the running manager publishes. The `display` plugin keeps the
+  screen layout: whatever sets a layout (deskdisplay, arandr, xrandr) while the same screens stay connected, it is
+  saved for them (`~/.gshdesktop/config/display/`, one xrandr script for each set of screens, known by connector
+  and EDID), and set again at login and when screens are plugged in or out; while MATE's xrandr plugin is on it only
+  saves. `desksettings --run display Current` and `Saved` show the layout now and the saved ones. Started 1 s after
+  login.
+- `bin/deskdisplay` - the Displays window: the connected screens to scale, any number of them, dragged into place
+  (they snap to each other's edges); for the screen picked: on or off, resolution, refresh rate, rotation, mirror,
+  primary, exact position. Apply sets the layout with xrandr and asks to keep it; with no answer in 15 s the layout
+  before comes back. Identify shows each screen's name on it. Opened from the panel's right click (Displays…) or
+  Displays under Preferences in the menu; desksettings' display plugin remembers what it sets.
 - `bin/deskwin` - window actions, straight through X11 (deskd does not have to run):
   `list`, `activate`, `close`, `minimize|maximize|fullscreen|sticky|shade <window> [on|off|toggle]`,
   `move <window> x y [w h]`, `resize <window> w h`, `send <window> <workspace>`, `workspace [n]`,
