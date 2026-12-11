@@ -50,6 +50,7 @@ if [ "$1" = "--uninstall" ]; then
     gsettings set org.mate.SettingsDaemon.plugins.xrandr active true 2>/dev/null || true      # MATE's screen layout again
     gsettings set org.mate.SettingsDaemon.plugins.keyboard active true 2>/dev/null || true    # MATE's keyboard settings again
     gsettings set org.mate.SettingsDaemon.plugins.mouse active true 2>/dev/null || true       # MATE's mouse settings again
+    gsettings set org.mate.SettingsDaemon.plugins.keybindings active true 2>/dev/null || true # MATE's custom shortcuts again
     grep -q "^X-GshDesktop-Disabled=deskscreen" "$MATESAVER" 2>/dev/null && rm -f "$MATESAVER" && echo "mate-screensaver starts again at the next login"
     grep -q "^X-GshDesktop-Disabled=deskd" "$MATEPOWER" 2>/dev/null && rm -f "$MATEPOWER" && echo "mate-power-manager starts again at the next login"
     gsettings set org.mate.background show-desktop-icons true 2>/dev/null || true   # caja draws the desktop again

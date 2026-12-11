@@ -1,0 +1,344 @@
+' shortcuts - a desksettings plugin: your own keyboard shortcuts, in place of mate-settings-daemon's keybindings plugin
+'
+' The shortcuts are MATE's custom ones, made in its Keyboard Shortcuts window: dconf
+' /org/mate/desktop/keybindings/<id>/ with name, action (a command) and binding (such as <Primary><Alt>space). Each
+' key is grabbed on the whole screen (also with Num Lock and Caps Lock on), and pressing it runs the command in your
+' home folder, apart from desksettings (setsid). Adding, changing or removing one in that window takes effect at
+' once (dconf watch); a new keyboard layout grabs the keys again (their keycodes may have moved).
+'
+' The window manager's own shortcuts (Alt+Tab, workspaces, the terminal, screenshots) stay marco's; the volume and
+' other media keys are another plugin's.
+'
+' While mate-settings-daemon's own keybindings plugin is on, it grabs nothing (MATE does; a key has one grabber).
+'
+' For tests, without grabbing anything:
+'   desksettings --run shortcuts List    each shortcut: its key, the keycode and modifiers it is grabbed as, its command
+'
+' Needs dconf.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XCloseDisplay(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
+Extern XStringToKeysym(sName As String) As Long In "libX11:6"
+Extern XKeysymToKeycode(hDisplay As Pointer, iKeysym As Long) As Byte In "libX11:6"
+Extern XGrabKey(hDisplay As Pointer, iKeycode As Integer, iModifiers As Integer, iWindow As Long, bOwnerEvents As Integer, iPointerMode As Integer, iKeyboardMode As Integer) As Integer In "libX11:6"
+Extern XUngrabKey(hDisplay As Pointer, iKeycode As Integer, iModifiers As Integer, iWindow As Long) As Integer In "libX11:6"
+Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
+Extern XSync(hDisplay As Pointer, bDiscard As Integer) As Integer In "libX11:6"
+Extern XRefreshKeyboardMapping(pEvent As Pointer) As Integer In "libX11:6"
+Extern XkbQueryExtension(hDisplay As Pointer, pOpcode As Pointer, pEvent As Pointer, pError As Pointer, pMajor As Pointer, pMinor As Pointer) As Integer In "libX11:6"
+Extern XkbKeysymToModifiers(hDisplay As Pointer, iKeysym As Long) As Integer In "libX11:6"
+Extern XkbSetDetectableAutoRepeat(hDisplay As Pointer, bDetectable As Integer, pSupported As Pointer) As Integer In "libX11:6"
+
+Private Const Folder As String = "/org/mate/desktop/keybindings/"
+' keysyms in decimal: a hex literal such as &HFF7F is a negative Short in Gambas
+Private Const KsNumLock As Long = 65407
+Private Const KsAltL As Long = 65513
+Private Const KsSuperL As Long = 65515
+Private Const KsHyperL As Long = 65517
+Private Const KsMetaL As Long = 65511
+
+Private $hHost As Object
+Private $pDisplay As Pointer
+Private $iRoot As Long
+Private $pEvent As Pointer
+Private $hEvents As Timer                               ' reads the key presses
+Private $hRegrab As Timer                               ' grabs again a moment after a change
+Private $hWatch As Process                              ' dconf watch
+Private $aGrabbed As New String[]                       ' "keycode mods command name" for each key grabbed
+Private $cDown As New Collection                        ' keys held: a held key runs its command once
+Private $iNumLock As Integer
+Private $bMateNoted As Boolean
+
+Public Sub Start(Host As Object)
+
+  $hHost = Host
+  OpenDisplay()
+  XkbSetDetectableAutoRepeat($pDisplay, 1, Null)        ' a held key: presses only, no release between
+  $hRegrab = New Timer As "Regrab"
+  $hRegrab.Delay = 500
+  $hWatch = Exec ["setpriv", "--pdeathsig", "TERM", "dconf", "watch", Folder] For Read As "Watch"
+  Grab()
+  $hEvents = New Timer As "Events"
+  $hEvents.Delay = 100
+  $hEvents.Start()
+
+End
+
+Public Sub Stop()
+
+  If $hEvents Then $hEvents.Stop()
+  If $hRegrab Then $hRegrab.Stop()
+  If $hWatch Then Try $hWatch.Kill()
+  If $pDisplay Then
+    Ungrab()
+    XSync($pDisplay, 0)
+    XCloseDisplay($pDisplay)
+    $pDisplay = Null
+    Free($pEvent)
+  Endif
+
+End
+
+'' Each shortcut: its key, what it is grabbed as, its command
+Public Function List() As String
+
+  Dim aShortcut As String[]
+  Dim aKey As Integer[]
+  Dim sOut As String
+
+  OpenDisplay()
+  For Each aShortcut In Shortcuts()
+    aKey = KeyOf(aShortcut[1])
+    sOut &= aShortcut[3] & ": " & aShortcut[0] & "\n  key " & aShortcut[1] & " -> " & If(aKey, "keycode " & CStr(aKey[0]) & ", modifiers " & CStr(aKey[1]), "not a key this keyboard has") & "\n  runs " & aShortcut[2] & "\n"
+  Next
+  Return If(sOut, sOut, "no shortcuts\n")
+
+End
+
+' ---------------------------------------------------------------- X
+
+Private Sub OpenDisplay()
+
+  Dim pArgs As Pointer
+
+  If $pDisplay Then Return
+  $pDisplay = XOpenDisplay(Null)
+  If Not $pDisplay Then Error.Raise("cannot open the display")
+  $iRoot = XDefaultRootWindow($pDisplay)
+  pArgs = Alloc(20)
+  XkbQueryExtension($pDisplay, pArgs, pArgs + 4, pArgs + 8, pArgs + 12, pArgs + 16)
+  Free(pArgs)
+  $pEvent = Alloc(256)
+
+End
+
+'' A key as GTK writes it, "<Primary><Alt>space", as [keycode, modifiers]; Null when it is no key here
+Private Sub KeyOf(sBinding As String) As Integer[]
+
+  Dim iMods, iCode, iEnd As Integer
+  Dim sName As String
+  Dim iKeysym As Long
+
+  While sBinding Begins "<"
+    iEnd = InStr(sBinding, ">")
+    If iEnd = 0 Then Return
+    sName = LCase(Mid(sBinding, 2, iEnd - 2))
+    sBinding = Mid(sBinding, iEnd + 1)
+    Select Case sName
+      Case "shift"
+        iMods = iMods Or 1
+      Case "control", "ctrl", "primary", "ctl"
+        iMods = iMods Or 4
+      Case "alt", "mod1"
+        iMods = iMods Or XkbKeysymToModifiers($pDisplay, KsAltL)
+      Case "super", "mod4"
+        iMods = iMods Or XkbKeysymToModifiers($pDisplay, KsSuperL)
+      Case "hyper"
+        iMods = iMods Or XkbKeysymToModifiers($pDisplay, KsHyperL)
+      Case "meta"
+        iMods = iMods Or XkbKeysymToModifiers($pDisplay, KsMetaL)
+      Case "mod2"
+        iMods = iMods Or 16
+      Case "mod3"
+        iMods = iMods Or 32
+      Case "mod5"
+        iMods = iMods Or 128
+      Case Else
+        Return                                          ' a modifier we do not know: not grabbed
+    End Select
+  Wend
+  If Not sBinding Then Return
+  iKeysym = XStringToKeysym(sBinding)
+  If iKeysym = 0 Then Return
+  iCode = XKeysymToKeycode($pDisplay, iKeysym)
+  If iCode = 0 Then Return
+  Return [iCode, iMods]
+
+End
+
+'' Grab every shortcut's key, with and without Num Lock and Caps Lock
+Private Sub Grab()
+
+  Dim aShortcut As String[]
+  Dim aKey As Integer[]
+  Dim iExtra As Integer
+  Dim aNames As New String[]
+
+  Ungrab()
+  If MateSets() Then
+    If Not $bMateNoted Then Note("mate-settings-daemon's keybindings plugin is on: it has the shortcuts, not this plugin")
+    $bMateNoted = True
+    Return
+  Endif
+  $bMateNoted = False
+  $iNumLock = XkbKeysymToModifiers($pDisplay, KsNumLock)
+  For Each aShortcut In Shortcuts()
+    aKey = KeyOf(aShortcut[1])
+    If Not aKey Then
+      Note(aShortcut[0] & ": " & aShortcut[1] & " is not a key this keyboard has")
+      Continue
+    Endif
+    For Each iExtra In [0, 2, $iNumLock, 2 Or $iNumLock]   ' Caps Lock is 2
+      XGrabKey($pDisplay, aKey[0], aKey[1] Or iExtra, $iRoot, 0, 1, 1)   ' GrabModeAsync
+    Next
+    $aGrabbed.Add(CStr(aKey[0]) & " " & CStr(aKey[1]) & " " & aShortcut[3] & " " & aShortcut[2])
+    aNames.Add(aShortcut[0] & " (" & aShortcut[1] & ")")
+  Next
+  XSync($pDisplay, 0)
+  Note(If(aNames.Count, "shortcuts: " & aNames.Join(", "), "no shortcuts"))
+
+End
+
+Private Sub Ungrab()
+
+  Dim sGrab As String
+  Dim aGrab As String[]
+  Dim iExtra As Integer
+
+  For Each sGrab In $aGrabbed
+    aGrab = Split(sGrab, " ")
+    For Each iExtra In [0, 2, $iNumLock, 2 Or $iNumLock]
+      XUngrabKey($pDisplay, CInt(aGrab[0]), CInt(aGrab[1]) Or iExtra, $iRoot)
+    Next
+  Next
+  $aGrabbed.Clear()
+  $cDown.Clear()
+
+End
+
+'' Every 100 ms: the keys pressed and let go, and a changed keyboard mapping
+Public Sub Events_Timer()
+
+  Dim iType, iCode, iState As Integer
+  Dim sGrab, sCommand As String
+  Dim aGrab As String[]
+
+  While XPending($pDisplay) > 0
+    XNextEvent($pDisplay, $pEvent)
+    iType = Int@($pEvent)
+    If iType = 34 Then                                  ' MappingNotify: another layout
+      XRefreshKeyboardMapping($pEvent)
+      $hRegrab.Restart()
+      Continue
+    Endif
+    If iType <> 2 And If iType <> 3 Then Continue       ' KeyPress, KeyRelease
+    iState = Int@($pEvent + 80) And &HFF And Not (2 Or $iNumLock)   ' XKeyEvent.state without the locks
+    iCode = Int@($pEvent + 84)                          ' XKeyEvent.keycode
+    If iType = 3 Then
+      If $cDown.Exist(CStr(iCode)) Then $cDown.Remove(CStr(iCode))
+      Continue
+    Endif
+    If $cDown.Exist(CStr(iCode)) Then Continue          ' held down: once
+    For Each sGrab In $aGrabbed
+      aGrab = Split(sGrab, " ")
+      If CInt(aGrab[0]) <> iCode Or If CInt(aGrab[1]) <> iState Then Continue
+      $cDown[CStr(iCode)] = True
+      sCommand = Mid(sGrab, Len(aGrab[0]) + Len(aGrab[1]) + Len(aGrab[2]) + 4)
+      Run(sCommand, aGrab[2])
+      Break
+    Next
+  Wend
+
+End
+
+Private Sub Run(sCommand As String, sId As String)
+
+  Try Exec ["setsid", "-f", "env", "-C", User.Home, "sh", "-c", sCommand]
+  If Error Then Note(sId & ": cannot run " & sCommand & ": " & Error.Text)
+
+End
+
+' ---------------------------------------------------------------- the shortcuts
+
+'' dconf changed under the shortcuts' folder: grab them again a moment later
+Public Sub Watch_Read()
+
+  Dim sLine As String
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+  Wend
+  $hRegrab.Restart()
+
+End
+
+Public Sub Watch_Kill()
+
+  If Last <> $hWatch Then Return
+  $hWatch = Null
+
+End
+
+Public Sub Regrab_Timer()
+
+  $hRegrab.Stop()
+  Grab()
+
+End
+
+'' The custom shortcuts set: [name, binding, command, id] each; the disabled and empty ones left out
+Private Sub Shortcuts() As String[][]
+
+  Dim aList As New String[][]
+  Dim sOut, sId, sName, sBinding, sCommand As String
+
+  Try Exec ["dconf", "list", Folder] To sOut
+  For Each sId In Split(sOut, "\n", "", True)
+    If Not (sId Ends "/") Then Continue
+    sName = DconfString(Folder & sId & "name")
+    sBinding = DconfString(Folder & sId & "binding")
+    sCommand = DconfString(Folder & sId & "action")
+    If Not sBinding Or If LCase(sBinding) = "disabled" Or If Not sCommand Then Continue
+    aList.Add([If(sName, sName, Left(sId, -1)), sBinding, sCommand, Left(sId, -1)])
+  Next
+  Return aList
+
+End
+
+'' A dconf string, its quotes taken off and its escapes undone
+Private Sub DconfString(sKey As String) As String
+
+  Dim sOut, sText, sChar As String
+  Dim i As Integer
+
+  Try Exec ["dconf", "read", sKey] To sOut
+  sOut = Trim(sOut)
+  If Len(sOut) < 2 Then Return
+  sOut = Mid(sOut, 2, Len(sOut) - 2)
+  For i = 1 To Len(sOut)
+    sChar = Mid(sOut, i, 1)
+    If sChar = "\\" And If i < Len(sOut) Then
+      Inc i
+      sChar = Mid(sOut, i, 1)
+    Endif
+    sText &= sChar
+  Next
+  Return sText
+
+End
+
+'' mate-settings-daemon runs with its keybindings plugin on
+Private Sub MateSets() As Boolean
+
+  Dim sOut As String
+
+  Try Exec ["pgrep", "-x", "mate-settings-d"] To sOut
+  If Not Trim(sOut) Then Return False
+  Try Exec ["gsettings", "get", "org.mate.SettingsDaemon.plugins.keybindings", "active"] To sOut
+  Return Trim(sOut) = "true"
+
+End
+
+Private Sub Note(sText As String)
+
+  If $hHost Then $hHost.Log(sText)
+
+End

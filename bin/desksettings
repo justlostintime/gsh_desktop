@@ -6,7 +6,7 @@
 ' compiles and loads at the start. Each takes over one area, as mate-settings-daemon's plugins do: xsettings (the
 ' theme, fonts and cursor every GTK program reads), display (the screen layout, remembered for each set of screens and
 ' set again at login and when screens are plugged in or out), keyboard (repeat, click, bell, layout, Num Lock), mouse
-' (mice and touchpads), and more to come.
+' (mice and touchpads), shortcuts (your own keyboard shortcuts), and more to come.
 '
 '   desksettings [segment]              run it (at login)
 '   desksettings -q [segment]           stop it
@@ -15,13 +15,13 @@
 '   desksettings --run <plugin> <method> [args...]
 '                                       load one plugin in this process, without starting it, and print what one of
 '                                       its methods returns (xsettings: Dump, Preview; display: Current, Saved;
-'                                       keyboard and mouse: Current, Preview)
+'                                       keyboard and mouse: Current, Preview; shortcuts: List)
 '
 ' Where a plugin is found, the first that exists: ~/.gshdesktop/plugins/<name> (your own, or your copy of one),
 ' ~/.local/share/gsh-desktop/desksettings/<name> (installed), share/desksettings/<name> beside bin/ (the source).
 '
 ' Settings, ~/.gshdesktop/config/desksettings.conf:
-'   Plugins/Active    the plugins loaded, in order, with commas (default: xsettings,display,keyboard,mouse)
+'   Plugins/Active    the plugins loaded, in order, with commas (default: xsettings,display,keyboard,mouse,shortcuts)
 '   <plugin>/<key>    each plugin's own settings (Host.Setting, Host.Save)
 '
 ' What a plugin gets as Host: Host.Name (its name), Host.Log(text) (the log, ~/.gshdesktop/desksettings.log),
@@ -42,7 +42,7 @@ Use ":westwood/gb.scripter:", "gb.highlight", "gb.settings", "gb.signal"
 Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
 Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
 
-Private Const DefaultPlugins As String = "xsettings,display,keyboard,mouse"
+Private Const DefaultPlugins As String = "xsettings,display,keyboard,mouse,shortcuts"
 
 Private $sSegment As String
 Private $sPidFile As String
