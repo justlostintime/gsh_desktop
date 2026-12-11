@@ -1,0 +1,394 @@
+#!/usr/bin/env -S gsh -u --
+' desksettings - the settings daemon of the gsh desktop, in place of mate-settings-daemon
+'
+' desksettings loads its plugins and keeps them running in its own process. A plugin is a gsh script (no #! line,
+' written as a class: its variables, Public Sub Start(Host As Object) and Public Sub Stop()) that gb.scripter
+' compiles and loads at the start. Each takes over one area, as mate-settings-daemon's plugins do: xsettings (the
+' theme, fonts and cursor every GTK program reads), and more to come.
+'
+'   desksettings [segment]              run it (at login)
+'   desksettings -q [segment]           stop it
+'   desksettings -r [segment]           start it again: every plugin is compiled and loaded afresh (after an edit)
+'   desksettings -l [segment]           the plugins: where each is found, and how the running one is doing
+'   desksettings --run <plugin> <method> [args...]
+'                                       load one plugin in this process, without starting it, and print what one of
+'                                       its methods returns (xsettings: Dump, Preview)
+'
+' Where a plugin is found, the first that exists: ~/.gshdesktop/plugins/<name> (your own, or your copy of one),
+' ~/.local/share/gsh-desktop/desksettings/<name> (installed), share/desksettings/<name> beside bin/ (the source).
+'
+' Settings, ~/.gshdesktop/config/desksettings.conf:
+'   Plugins/Active    the plugins loaded, in order, with commas (default: xsettings)
+'   <plugin>/<key>    each plugin's own settings (Host.Setting, Host.Save)
+'
+' What a plugin gets as Host: Host.Name (its name), Host.Log(text) (the log, ~/.gshdesktop/desksettings.log),
+' Host.Setting(key, default) and Host.Save(key, value) (its section of the settings), Host.Notify(summary, body).
+' A plugin loads the components it uses itself, at the top of its Start: Component.Load("gb.dbus") and so on.
+'
+' All plugins share the process. An error a plugin does not catch ends it, and deskd starts desksettings again. A
+' plugin that ends the process while it starts is left out the next time (with a notification), so the others run.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use ":westwood/gb.scripter:", "gb.highlight", "gb.settings", "gb.signal"
+
+Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
+Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+
+Private Const DefaultPlugins As String = "xsettings"
+
+Private $sSegment As String
+Private $sPidFile As String
+Private $sStateFile As String                           ' the host's pid, then a line per plugin: name, state
+Private $hConf As Settings
+Private $aNames As New String[]                         ' the plugins running, in the order they started
+Private $aPlugins As New Object[]
+Private $cState As New Collection                       ' name -> "running", "failed: ...", "skipped: ..."
+Private $bEnded As Boolean
+
+Public Sub Main()
+
+  Dim i As Integer
+  Dim sDo, sPlugin, sMethod As String
+  Dim aArgs As New Variant[]
+
+  XSetErrorHandler(dlsym(Null, "getpid"))              ' Xlib ends the process on an X error: a plugin's is ignored
+  $sSegment = User.Name & "desk"
+  i = 1                                                 ' Args[0] is the program
+  While i < Args.Count
+    Select Case Args[i]
+      Case "-q", "-r", "-l"
+        sDo = Args[i]
+      Case "--run"
+        sDo = "--run"
+        If i + 2 >= Args.Count Then Fail("--run needs a plugin and a method")
+        sPlugin = Args[i + 1]
+        sMethod = Args[i + 2]
+        i += 3
+        While i < Args.Count
+          aArgs.Add(Args[i])
+          Inc i
+        Wend
+        Break
+      Case "-h", "--help"
+        Print "desksettings [segment]           run it"
+        Print "desksettings -q [segment]        stop it"
+        Print "desksettings -r [segment]        start it again, every plugin afresh"
+        Print "desksettings -l [segment]        the plugins and how they are doing"
+        Print "desksettings --run <plugin> <method> [args...]   call a plugin's method, without starting it"
+        Quit 0
+      Case Else
+        If Args[i] Begins "-" Then Fail("unknown option " & Args[i])
+        $sSegment = Args[i]
+    End Select
+    Inc i
+  Wend
+  $sPidFile = RunDir() &/ "desksettings-" & $sSegment & ".pid"
+  $sStateFile = RunDir() &/ "desksettings-" & $sSegment & ".state"
+  $hConf = New Settings(ConfigDir() &/ If($sSegment = User.Name & "desk", "desksettings.conf", "desksettings-" & $sSegment & ".conf"), "gsh desktop settings")
+
+  Select Case sDo
+    Case "-q"
+      If Not SignalRunning("TERM") Then Fail("not running")
+      Quit 0
+    Case "-r"
+      If SignalRunning("TERM") Then Wait 1
+      Exec ["setsid", "-f", "env", "-C", User.Home, Application.Path &/ Application.Name, $sSegment] Wait
+      Quit 0
+    Case "-l"
+      List()
+      Quit 0
+    Case "--run"
+      RunOne(sPlugin, sMethod, aArgs)
+      Quit 0
+  End Select
+
+  If SignalRunning("") Then Fail("already running for " & $sSegment)
+  File.Save($sPidFile, CStr(Application.Id))
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGHUP].Catch
+  Note("started, segment " & $sSegment)
+  StartAll()
+
+End
+
+Private Sub RunDir() As String
+
+  Dim sDir As String = Env["XDG_RUNTIME_DIR"]
+
+  If Not sDir Or If Not IsDir(sDir) Then sDir = "/tmp"
+  Return sDir
+
+End
+
+Private Sub DeskDir() As String
+
+  Dim sDir As String = User.Home &/ ".gshdesktop"
+
+  If Not IsDir(sDir) Then Try Exec ["mkdir", "-p", sDir] Wait
+  Return sDir
+
+End
+
+Private Sub ConfigDir() As String
+
+  Dim sDir As String = DeskDir() &/ "config"
+
+  If Not IsDir(sDir) Then Try Exec ["mkdir", "-p", sDir] Wait
+  Return sDir
+
+End
+
+'' The plugins to load, from the settings
+Private Sub ActiveNames() As String[]
+
+  Return Split($hConf["Plugins/Active", DefaultPlugins], ",", "", True)
+
+End
+
+'' Where a plugin is: your own first, then the installed one, then the source beside this program
+Private Sub PluginPath(sName As String) As String
+
+  Dim sData As String = If(Env["XDG_DATA_HOME"], Env["XDG_DATA_HOME"], User.Home &/ ".local/share")
+  Dim sPath As String
+
+  For Each sPath In [DeskDir() &/ "plugins" &/ sName, sData &/ "gsh-desktop/desksettings" &/ sName, File.Dir(Application.Path) &/ "share/desksettings" &/ sName]
+    If Exist(sPath) And If Not IsDir(sPath) Then Return sPath
+  Next
+
+End
+
+'' Compile and load a plugin: its object, or Null (the reason is logged)
+Private Sub Load(sName As String) As Object
+
+  Dim sPath As String = PluginPath(sName)
+  Dim hPlugin As Object
+  Dim hError As Object
+
+  If Not sPath Then
+    Note(sName & ": no such plugin")
+    $cState[sName] = "failed: not found"
+    Return Null
+  Endif
+  Try hPlugin = ScripterPlugin(sPath)
+  If Error Or If Not hPlugin Then
+    Note(sName & ": cannot load " & sPath & If(Error, ": " & Error.Text, ""))
+    For Each hError In ScriptCompileErrors              ' the compiler's messages, gb.scripter keeps them
+      Note(sName & ": " & hError.Text)
+    Next
+    $cState[sName] = "failed: does not compile or load"
+    Return Null
+  Endif
+  Return hPlugin
+
+End
+
+Private Sub StartAll()
+
+  Dim sName, sCrashed As String
+  Dim hPlugin As Object
+  Dim hHost As PluginHost
+
+  sCrashed = CrashedAtStart()
+  For Each sName In ActiveNames()
+    If sName = sCrashed Then
+      $cState[sName] = "skipped: it ended desksettings as it started, last time"
+      Note(sName & ": left out, it ended desksettings as it started last time")
+      Try Exec ["notify-send", "-u", "critical", "-i", "dialog-error", "desksettings: " & sName & " left out", "The plugin ended desksettings as it started. The other plugins run; desksettings -r tries it again."]
+      Continue
+    Endif
+    hPlugin = Load(sName)
+    If Not hPlugin Then Continue
+    $cState[sName] = "starting"
+    SaveState()                                         ' if it ends the process now, the next start knows which
+    hHost = New PluginHost(sName)
+    Try hPlugin.Start(hHost)
+    If Error Then
+      Note(sName & ": cannot start: " & Error.Text)
+      $cState[sName] = "failed: " & Error.Text
+      Try hPlugin.Stop()
+      Continue
+    Endif
+    $aNames.Add(sName)
+    $aPlugins.Add(hPlugin)
+    $cState[sName] = "running"
+    Note(sName & ": running")
+  Next
+  SaveState()
+
+End
+
+'' The plugin that was starting when the last desksettings ended, if it ended then
+Private Sub CrashedAtStart() As String
+
+  Dim aLines As String[]
+  Dim sLine, sPid As String
+
+  If Not Exist($sStateFile) Then Return ""
+  aLines = Split(File.Load($sStateFile), "\n", "", True)
+  If aLines.Count = 0 Then Return ""
+  sPid = aLines[0]
+  If sPid <> CStr(Application.Id) And If Exist("/proc" &/ sPid) Then Return ""
+  For Each sLine In aLines
+    If sLine Ends "\tstarting" Then Return Split(sLine, "\t")[0]
+  Next
+
+End
+
+Private Sub SaveState()
+
+  Dim sText As String = CStr(Application.Id) & "\n"
+  Dim sName As String
+
+  For Each sName In ActiveNames()
+    If $cState.Exist(sName) Then sText &= sName & "\t" & $cState[sName] & "\n"
+  Next
+  Try File.Save($sStateFile, sText)
+
+End
+
+Private Sub List()
+
+  Dim sName, sPath, sState As String
+  Dim cState As New Collection
+  Dim aLines As String[]
+  Dim sLine As String
+  Dim bRunning As Boolean = SignalRunning("")
+
+  If bRunning And If Exist($sStateFile) Then
+    aLines = Split(File.Load($sStateFile), "\n", "", True)
+    For Each sLine In aLines
+      If InStr(sLine, "\t") Then cState[Split(sLine, "\t")[0]] = Split(sLine, "\t")[1]
+    Next
+  Endif
+  Print "desksettings "; If(bRunning, "runs", "does not run"); " for "; $sSegment
+  For Each sName In ActiveNames()
+    sPath = PluginPath(sName)
+    sState = If(cState.Exist(sName), cState[sName], If(bRunning, "not loaded", ""))
+    Print "  "; sName; ": "; If(sPath, sPath, "not found"); If(sState, " - " & sState, "")
+  Next
+
+End
+
+'' --run: one plugin in this process, not started, and one of its methods
+Private Sub RunOne(sName As String, sMethod As String, aArgs As Variant[])
+
+  Dim hPlugin As Object = Load(sName)
+  Dim vResult As Variant
+
+  If Not hPlugin Then Fail("cannot load " & sName)
+  vResult = Object.Call(hPlugin, sMethod, aArgs)
+  If Not IsNull(vResult) Then Print vResult
+
+End
+
+Private Sub StopAll()
+
+  Dim i As Integer
+
+  For i = $aPlugins.Max DownTo 0
+    Try $aPlugins[i].Stop()
+    If Error Then Note($aNames[i] & ": stopping failed: " & Error.Text)
+  Next
+  $aPlugins.Clear()
+  $aNames.Clear()
+
+End
+
+'' A running desksettings for this segment: True, and sent the signal if one is given
+Private Sub SignalRunning(sSignal As String) As Boolean
+
+  Dim sPid As String
+
+  Try sPid = Trim(File.Load($sPidFile))
+  If Not sPid Or If sPid = CStr(Application.Id) Then Return False
+  If Not Exist("/proc" &/ sPid) Then Return False
+  If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "desksettings") = 0 Then Return False
+  If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
+  Return True
+
+End
+
+Public Sub Application_Signal(iSignal As Integer)
+
+  Note("stopped by signal " & CStr(iSignal))
+  Finish()
+  Quit 0
+
+End
+
+Private Sub Finish()
+
+  If $bEnded Then Return
+  $bEnded = True
+  StopAll()
+  If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
+  Try Kill $sStateFile
+
+End
+
+'' A line in the log, ~/.gshdesktop/desksettings.log, and on the terminal when there is one
+Public Sub Note(sText As String)
+
+  Dim hLog As File
+
+  Print Format(Now, "hh:nn:ss"); " desksettings: "; sText
+  Try hLog = Open DeskDir() &/ "desksettings.log" For Append
+  If Not Error Then
+    Print #hLog, Format(Now, "yyyy-mm-dd hh:nn:ss"); " "; sText
+    Close #hLog
+  Endif
+
+End
+
+Public Sub Setting(sKey As String, vDefault As Variant) As Variant
+
+  Return $hConf[sKey, vDefault]
+
+End
+
+Public Sub SaveSetting(sKey As String, vValue As Variant)
+
+  $hConf[sKey] = vValue
+  $hConf.Save()
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "desksettings: "; sText
+  Quit 1
+
+End
+
+'' What a plugin is given: its name, the log, its settings, notifications
+Class PluginHost
+
+  Public Name As String
+
+  Public Sub _new(sName As String)
+    Name = sName
+  End
+
+  Public Sub Log(sText As String)
+    MMain.Note(Name & ": " & sText)
+  End
+
+  Public Function Setting(sKey As String, Optional vDefault As Variant) As Variant
+    Return MMain.Setting(Name & "/" & sKey, vDefault)
+  End
+
+  Public Sub Save(sKey As String, vValue As Variant)
+    MMain.SaveSetting(Name & "/" & sKey, vValue)
+  End
+
+  Public Sub Notify(sSummary As String, Optional sBody As String)
+    Try Exec ["notify-send", "-i", "preferences-desktop", sSummary, sBody]
+  End
+
+End Class

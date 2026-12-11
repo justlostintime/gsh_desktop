@@ -1,0 +1,12 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+[Desktop Entry]
+Type=Application
+Name=gsh desktop settings
+Comment=The settings daemon of the gsh desktop: the theme, fonts and cursor programs read (xsettings), through its plugins
+Exec=@BINDIR@/desksettings
+Icon=preferences-desktop
+Terminal=false
+X-MATE-Autostart-enabled=true
+X-MATE-Autostart-Delay=1
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=1

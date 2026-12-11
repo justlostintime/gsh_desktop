@@ -1,0 +1,630 @@
+' xsettings - a desksettings plugin: the XSETTINGS manager, in place of mate-settings-daemon's xsettings plugin
+'
+' Every GTK program (and others: Qt, Firefox, LibreOffice...) reads its theme, icons, fonts, font smoothing, DPI,
+' cursor and a few habits from the XSETTINGS manager: the owner of the X selection _XSETTINGS_S0, which keeps them in
+' its window's property _XSETTINGS_SETTINGS. This plugin is that manager. It publishes MATE's own settings (the same
+' gsettings keys mate-settings-daemon reads), follows their changes (gsettings monitor), and puts the font and cursor
+' settings in the X resources too (Xft.*, Xcursor.*) for programs that read those.
+'
+' While another manager holds the selection (mate-settings-daemon's xsettings plugin, until it is turned off) it
+' waits, and takes over as soon as the selection is free.
+'
+' For tests, without taking anything over:
+'   desksettings --run xsettings Dump      what the manager running now publishes
+'   desksettings --run xsettings Preview   what this plugin would publish
+'
+' The format: freedesktop.org's XSETTINGS specification (byte order, serial, count, then each setting: type, name,
+' last-change serial, value; everything padded to 4 bytes).
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XCloseDisplay(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
+Extern XInternAtom(hDisplay As Pointer, sName As String, bOnlyIfExists As Integer) As Long In "libX11:6"
+Extern XCreateSimpleWindow(hDisplay As Pointer, iParent As Long, iX As Integer, iY As Integer, iW As Integer, iH As Integer, iBorder As Integer, iBorderPixel As Long, iBackPixel As Long) As Long In "libX11:6"
+Extern XDestroyWindow(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
+Extern XSelectInput(hDisplay As Pointer, iWindow As Long, iMask As Long) As Integer In "libX11:6"
+Extern XChangeProperty(hDisplay As Pointer, iWindow As Long, iProperty As Long, iType As Long, iFormat As Integer, iMode As Integer, pData As Pointer, iCount As Integer) As Integer In "libX11:6"
+Extern XGetWindowProperty(hDisplay As Pointer, iWindow As Long, iProperty As Long, iOffset As Long, iLength As Long, bDelete As Integer, iReqType As Long, pType As Pointer, pFormat As Pointer, pCount As Pointer, pAfter As Pointer, pData As Pointer) As Integer In "libX11:6"
+Extern XFree(pData As Pointer) As Integer In "libX11:6"
+Extern XSetSelectionOwner(hDisplay As Pointer, iSelection As Long, iOwner As Long, iTime As Long) As Integer In "libX11:6"
+Extern XGetSelectionOwner(hDisplay As Pointer, iSelection As Long) As Long In "libX11:6"
+Extern XSendEvent(hDisplay As Pointer, iWindow As Long, bPropagate As Integer, iMask As Long, pEvent As Pointer) As Integer In "libX11:6"
+Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
+Extern XSync(hDisplay As Pointer, bDiscard As Integer) As Integer In "libX11:6"
+Extern XFlush(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XDisplayWidth(hDisplay As Pointer, iScreen As Integer) As Integer In "libX11:6"
+Extern XDisplayHeight(hDisplay As Pointer, iScreen As Integer) As Integer In "libX11:6"
+Extern XDisplayWidthMM(hDisplay As Pointer, iScreen As Integer) As Integer In "libX11:6"
+Extern XDisplayHeightMM(hDisplay As Pointer, iScreen As Integer) As Integer In "libX11:6"
+
+' gsettings key -> XSETTINGS name, as mate-settings-daemon publishes them: "schema key name kind" (int, bool, str)
+Private Const Mouse As String = "org.mate.peripherals-mouse"
+Private Const Face As String = "org.mate.interface"
+Private Const Sound As String = "org.mate.sound"
+Private Const Fonts As String = "org.mate.font-rendering"
+Private $aTable As String[] = [
+  Mouse & " double-click Net/DoubleClickTime int",
+  Mouse & " drag-threshold Net/DndDragThreshold int",
+  Mouse & " cursor-theme Gtk/CursorThemeName str",
+  Mouse & " cursor-size Gtk/CursorThemeSize int",
+  Face & " font-name Gtk/FontName str",
+  Face & " gtk-key-theme Gtk/KeyThemeName str",
+  Face & " toolbar-style Gtk/ToolbarStyle str",
+  Face & " toolbar-icons-size Gtk/ToolbarIconSize str",
+  Face & " cursor-blink Net/CursorBlink bool",
+  Face & " cursor-blink-time Net/CursorBlinkTime int",
+  Face & " gtk-theme Net/ThemeName str",
+  Face & " gtk-color-scheme Gtk/ColorScheme str",
+  Face & " can-change-accels Gtk/CanChangeAccels bool",
+  Face & " menus-have-icons Gtk/MenuImages bool",
+  Face & " buttons-have-icons Gtk/ButtonImages bool",
+  Face & " menubar-accel Gtk/MenuBarAccel str",
+  Face & " show-input-method-menu Gtk/ShowInputMethodMenu bool",
+  Face & " show-unicode-menu Gtk/ShowUnicodeMenu bool",
+  Face & " automatic-mnemonics Gtk/AutoMnemonics bool",
+  Face & " gtk-enable-primary-paste Gtk/EnablePrimaryPaste bool",
+  Face & " gtk-enable-animations Gtk/EnableAnimations bool",
+  Face & " gtk-dialogs-use-header Gtk/DialogsUseHeader bool",
+  Face & " gtk-decoration-layout Gtk/DecorationLayout str",
+  Face & " gtk-im-module Gtk/IMModule str",
+  Face & " file-chooser-backend Gtk/FileChooserBackend str",
+  Face & " icon-theme Net/IconThemeName str",
+  Face & " gtk-im-preedit-style Gtk/IMPreeditStyle str",
+  Face & " gtk-im-status-style Gtk/IMStatusStyle str",
+  Face & " gtk-shell-shows-app-menu Gtk/ShellShowsAppMenu bool",
+  Face & " gtk-shell-shows-menubar Gtk/ShellShowsMenubar bool",
+  Sound & " theme-name Net/SoundThemeName str",
+  Sound & " event-sounds Net/EnableEventSounds bool",
+  Sound & " input-feedback-sounds Net/EnableInputFeedbackSounds bool"]
+
+Private Const TypeInt As Integer = 0
+Private Const TypeString As Integer = 1
+Private Const TypeColor As Integer = 2
+
+Private $hHost As Object
+Private $pDisplay As Pointer
+Private $iRoot As Long
+Private $iWindow As Long                                ' our window: the selection's owner, the property's holder
+Private $iSelection As Long                             ' _XSETTINGS_S0
+Private $iProperty As Long                              ' _XSETTINGS_SETTINGS
+Private $iManager As Long                               ' MANAGER
+Private $pEvent As Pointer
+Private $bOwner As Boolean
+Private $bWaitNoted As Boolean
+Private $iSerial As Integer
+Private $cValues As Collection                          ' name -> [type, value, last-change serial]
+Private $hOwner As Timer                                ' looks after the selection
+Private $hRead As Timer                                 ' reads the settings after gsettings reports changes
+Private $aMonitors As New Process[]
+
+Public Sub Start(Host As Object)
+
+  Dim sSchema As String
+  Dim hProcess As Process
+
+  $hHost = Host
+  OpenDisplay()
+  $cValues = Build()
+  $iSerial = 0
+  $hRead = New Timer As "ReadLater"
+  $hRead.Delay = 200
+  For Each sSchema In [Mouse, Face, Sound, Fonts]
+    hProcess = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", sSchema] For Read As "Monitor"
+    $aMonitors.Add(hProcess)
+  Next
+  $hOwner = New Timer As "Owner"
+  $hOwner.Delay = 2000
+  $hOwner.Start()
+  Owner_Timer()
+
+End
+
+Public Sub Stop()
+
+  Dim hProcess As Process
+
+  If $hOwner Then $hOwner.Stop()
+  If $hRead Then $hRead.Stop()
+  For Each hProcess In $aMonitors
+    Try hProcess.Kill()
+  Next
+  $aMonitors.Clear()
+  If $pDisplay Then
+    If $bOwner And If XGetSelectionOwner($pDisplay, $iSelection) = $iWindow Then XSetSelectionOwner($pDisplay, $iSelection, 0, ServerTime())
+    $bOwner = False
+    XDestroyWindow($pDisplay, $iWindow)
+    XSync($pDisplay, 0)
+    XCloseDisplay($pDisplay)
+    $pDisplay = Null
+  Endif
+
+End
+
+'' What the manager running now publishes, a line per setting, sorted
+Public Function Dump() As String
+
+  Dim iOwner As Long
+  Dim cValues As Collection
+
+  OpenDisplay()
+  iOwner = XGetSelectionOwner($pDisplay, $iSelection)
+  If iOwner = 0 Then Return "no XSETTINGS manager runs"
+  cValues = Decode(ReadProperty(iOwner))
+  If Not cValues Then Return "the manager's settings cannot be read"
+  Return Lines(cValues)
+
+End
+
+'' What this plugin would publish, in the same form as Dump
+Public Function Preview() As String
+
+  Return Lines(Build())
+
+End
+
+' ---------------------------------------------------------------- X
+
+Private Sub OpenDisplay()
+
+  If $pDisplay Then Return
+  $pDisplay = XOpenDisplay(Null)
+  If Not $pDisplay Then Error.Raise("cannot open the display")
+  $iRoot = XDefaultRootWindow($pDisplay)
+  $iSelection = XInternAtom($pDisplay, "_XSETTINGS_S0", 0)
+  $iProperty = XInternAtom($pDisplay, "_XSETTINGS_SETTINGS", 0)
+  $iManager = XInternAtom($pDisplay, "MANAGER", 0)
+  $iWindow = XCreateSimpleWindow($pDisplay, $iRoot, -100, -100, 1, 1, 0, 0, 0)
+  XSelectInput($pDisplay, $iWindow, &H400000)           ' PropertyChangeMask: for the server's time
+  $pEvent = Alloc(256)
+
+End
+
+'' The server's time now, as the selection wants it: a property change on our window, and its event's time
+Private Sub ServerTime() As Long
+
+  Dim iTime As Long
+
+  XChangeProperty($pDisplay, $iWindow, XInternAtom($pDisplay, "_GSH_DESKSETTINGS_TIME", 0), 31, 8, 2, Null, 0)   ' STRING, append nothing
+  XSync($pDisplay, 0)
+  While XPending($pDisplay) > 0
+    XNextEvent($pDisplay, $pEvent)
+    If Int@($pEvent) = 28 And If Long@($pEvent + 32) = $iWindow Then iTime = Long@($pEvent + 48)   ' PropertyNotify: window, time
+  Wend
+  Return iTime
+
+End
+
+'' Every 2 seconds: the selection ours, or free (then taken), or another's (then waited for)
+Public Sub Owner_Timer()
+
+  Dim iOwner As Long
+
+  While XPending($pDisplay) > 0                         ' nothing is asked of us: the queue is only emptied
+    XNextEvent($pDisplay, $pEvent)
+  Wend
+  iOwner = XGetSelectionOwner($pDisplay, $iSelection)
+  If iOwner = $iWindow And If $iWindow Then Return
+  If $bOwner Then
+    $bOwner = False
+    $hHost.Log("another program took the XSETTINGS selection; waiting for it to let go")
+  Endif
+  If iOwner <> 0 Then
+    If Not $bWaitNoted Then $hHost.Log("another XSETTINGS manager runs (mate-settings-daemon's?); waiting for it to let go")
+    $bWaitNoted = True
+    Return
+  Endif
+  Take()
+
+End
+
+Private Sub Take()
+
+  Dim iTime As Long
+
+  Inc $iSerial
+  WriteProperty()
+  iTime = ServerTime()
+  XSetSelectionOwner($pDisplay, $iSelection, $iWindow, iTime)
+  If XGetSelectionOwner($pDisplay, $iSelection) <> $iWindow Then
+    $hHost.Log("could not take the XSETTINGS selection")
+    Return
+  Endif
+  $bOwner = True
+  $bWaitNoted = False
+  Announce(iTime)
+  Resources()
+  $hHost.Log("the XSETTINGS manager now: " & CStr($cValues.Count) & " settings")
+
+End
+
+'' The MANAGER client message to the root window: programs waiting for a manager read the settings now
+Private Sub Announce(iTime As Long)
+
+  Dim sEvent As String
+  Dim pEvent As Pointer
+
+  ' XClientMessageEvent: type, serial, send_event, display (unused by the server), window, message_type, format,
+  ' then data.l[0..4]: time, selection, owner, 0, 0; 192 bytes in all
+  sEvent = Card32(33) & Card32(0) & Card64(0) & Card32(1) & Card32(0) & Card64(0) & Card64($iRoot) & Card64($iManager) & Card32(32) & Card32(0)
+  sEvent &= Card64(iTime) & Card64($iSelection) & Card64($iWindow) & Card64(0) & Card64(0)
+  sEvent &= String$(192 - Len(sEvent), Chr$(0))
+  pEvent = Alloc(sEvent)
+  XSendEvent($pDisplay, $iRoot, 0, &H20000, pEvent)     ' StructureNotifyMask
+  XFlush($pDisplay)
+  Free(pEvent)
+
+End
+
+Private Sub WriteProperty()
+
+  Dim sData As String = Encode($cValues, $iSerial)
+  Dim pData As Pointer = Alloc(sData)
+
+  XChangeProperty($pDisplay, $iWindow, $iProperty, $iProperty, 8, 0, pData, Len(sData))   ' PropModeReplace
+  XFlush($pDisplay)
+  Free(pData)
+
+End
+
+Private Sub ReadProperty(iWindow As Long) As String
+
+  Dim pType, pFormat, pCount, pAfter, pData As Pointer
+  Dim iCount As Long
+  Dim sData As String
+  Dim pBytes As Pointer
+  Dim i As Integer
+
+  pType = Alloc(8)
+  pFormat = Alloc(8)
+  pCount = Alloc(8)
+  pAfter = Alloc(8)
+  pData = Alloc(8)
+  If XGetWindowProperty($pDisplay, iWindow, $iProperty, 0, 65536, 0, 0, pType, pFormat, pCount, pAfter, pData) = 0 Then
+    iCount = Long@(pCount)
+    If Pointer@(pData) And If iCount > 0 Then
+      pBytes = Pointer@(pData)
+      For i = 0 To iCount - 1
+        sData &= Chr$(Byte@(pBytes + i))
+      Next
+    Endif
+    If Pointer@(pData) Then XFree(Pointer@(pData))
+  Endif
+  Free(pType)
+  Free(pFormat)
+  Free(pCount)
+  Free(pAfter)
+  Free(pData)
+  Return sData
+
+End
+
+' ---------------------------------------------------------------- the settings
+
+'' Every setting from MATE's keys: name -> [type, value, serial]
+Private Sub Build() As Collection
+
+  Dim cValues As New Collection
+  Dim cKeys As New Collection                           ' "schema key" -> its value
+  Dim sSchema, sLine, sEntry, sAa, sHint, sOrder As String
+  Dim aWords, aEntry As String[]
+  Dim fDpi As Float
+  Dim iScale As Integer
+
+  For Each sSchema In [Mouse, Face, Sound, Fonts]
+    For Each sLine In Split(Command(["gsettings", "list-recursively", sSchema]), "\n", "", True)
+      aWords = Split(sLine, " ")
+      If aWords.Count < 3 Then Continue
+      cKeys[aWords[0] & " " & aWords[1]] = Mid(sLine, Len(aWords[0]) + Len(aWords[1]) + 3)
+    Next
+  Next
+
+  For Each sEntry In $aTable
+    aEntry = Split(sEntry, " ")
+    If Not cKeys.Exist(aEntry[0] & " " & aEntry[1]) Then Continue
+    sLine = cKeys[aEntry[0] & " " & aEntry[1]]
+    Select Case aEntry[3]
+      Case "int"
+        cValues[aEntry[2]] = [TypeInt, CInt(Val(Unwrap(sLine))), 0]
+      Case "bool"
+        cValues[aEntry[2]] = [TypeInt, If(Trim(sLine) = "true", 1, 0), 0]
+      Case "str"
+        cValues[aEntry[2]] = [TypeString, GsText(sLine), 0]
+    End Select
+  Next
+
+  ' fonts: smoothing, hinting, the sub-pixel order, the DPI (0: the screen's own) and the scale
+  sAa = GsText(cKeys[Fonts & " antialiasing"])
+  sHint = GsText(cKeys[Fonts & " hinting"])
+  sOrder = GsText(cKeys[Fonts & " rgba-order"])
+  fDpi = CFloat(Val(Unwrap(cKeys[Fonts & " dpi"])))
+  If fDpi <= 0 Then fDpi = ScreenDpi()
+  iScale = CInt(Val(Unwrap(cKeys[Face & " window-scaling-factor"])))
+  If iScale <= 0 Then iScale = 1
+  cValues["Xft/Antialias"] = [TypeInt, If(sAa = "none", 0, 1), 0]
+  cValues["Xft/Hinting"] = [TypeInt, If(sHint = "none", 0, 1), 0]
+  cValues["Xft/HintStyle"] = [TypeString, "hint" & If(sHint, sHint, "full"), 0]
+  cValues["Xft/RGBA"] = [TypeString, If(sAa = "rgba", sOrder, "none"), 0]
+  cValues["Xft/lcdfilter"] = [TypeString, If(sAa = "rgba", "lcddefault", "none"), 0]
+  cValues["Net/FallbackIconTheme"] = [TypeString, "mate", 0]    ' fixed, as MATE's
+  cValues["Xft/DPI"] = [TypeInt, CInt(fDpi * 1024 * iScale), 0]
+  cValues["Gdk/WindowScalingFactor"] = [TypeInt, iScale, 0]
+  cValues["Gdk/UnscaledDPI"] = [TypeInt, CInt(fDpi * 1024), 0]
+  Return cValues
+
+End
+
+'' The DPI the screen reports (its size in pixels and millimetres); 96 when that is not believable
+Private Sub ScreenDpi() As Float
+
+  Dim fW, fH As Float
+
+  OpenDisplay()
+  If XDisplayWidthMM($pDisplay, 0) <= 0 Or If XDisplayHeightMM($pDisplay, 0) <= 0 Then Return 96
+  fW = XDisplayWidth($pDisplay, 0) * 25.4 / XDisplayWidthMM($pDisplay, 0)
+  fH = XDisplayHeight($pDisplay, 0) * 25.4 / XDisplayHeightMM($pDisplay, 0)
+  If fW < 50 Or If fW > 500 Or If fH < 50 Or If fH > 500 Then Return 96
+  Return (fW + fH) / 2
+
+End
+
+'' A gsettings value without its type word: "uint32 5" -> "5"
+Private Sub Unwrap(sValue As String) As String
+
+  Dim aWords As String[] = Split(Trim(sValue), " ")
+
+  If aWords.Count = 2 And If ["byte", "int16", "uint16", "int32", "uint32", "int64", "uint64", "double"].Exist(aWords[0]) Then Return aWords[1]
+  Return Trim(sValue)
+
+End
+
+'' A gsettings string: 'text' or "text", with \' \" \\ \n \t
+Private Sub GsText(sValue As String) As String
+
+  Dim sText As String = Trim(sValue)
+  Dim sOut, sChar, sQuote As String
+  Dim i As Integer
+
+  If Len(sText) < 2 Then Return sText
+  sQuote = Left(sText, 1)
+  If sQuote <> Chr$(39) And sQuote <> Chr$(34) Then Return sText   ' ' or "
+  If Right(sText, 1) <> sQuote Then Return sText
+  sText = Mid(sText, 2, Len(sText) - 2)
+  While i < Len(sText)
+    Inc i
+    sChar = Mid(sText, i, 1)
+    If sChar = Chr$(92) And If i < Len(sText) Then      ' a backslash: the next character as it is, or \n \t
+      Inc i
+      sChar = Mid(sText, i, 1)
+      Select Case sChar
+        Case "n"
+          sChar = "\n"
+        Case "t"
+          sChar = "\t"
+      End Select
+    Endif
+    sOut &= sChar
+  Wend
+  Return sOut
+
+End
+
+Private Sub Command(aCmd As String[]) As String
+
+  Dim sOut As String
+
+  Try Exec aCmd To sOut
+  Return sOut
+
+End
+
+'' gsettings reported a change: read them all a moment later (changes come in bursts)
+Public Sub Monitor_Read()
+
+  Dim sLine As String
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+  Wend
+  $hRead.Restart()
+
+End
+
+Public Sub ReadLater_Timer()
+
+  Dim cNew As Collection
+  Dim sName As String
+  Dim bChanged As Boolean
+
+  $hRead.Stop()
+  cNew = Build()
+  For Each cNew
+    sName = cNew.Key
+    If $cValues.Exist(sName) And If $cValues[sName][0] = cNew[sName][0] And If $cValues[sName][1] = cNew[sName][1] Then
+      cNew[sName][2] = $cValues[sName][2]               ' unchanged: its serial stays
+    Else
+      bChanged = True
+      cNew[sName][2] = $iSerial + 1
+    Endif
+  Next
+  If cNew.Count <> $cValues.Count Then bChanged = True
+  If Not bChanged Then Return
+  Inc $iSerial
+  $cValues = cNew
+  If $bOwner Then
+    WriteProperty()
+    Resources()
+    $hHost.Log("settings changed (serial " & CStr($iSerial) & ")")
+  Endif
+
+End
+
+'' The same font and cursor settings as X resources, for programs that read those (xrdb -merge)
+Private Sub Resources()
+
+  Dim hProcess As Process
+  Dim sText As String
+
+  sText = "Xft.dpi: " & CStr(CInt($cValues["Gdk/UnscaledDPI"][1] / 1024)) & "\n"
+  sText &= "Xft.antialias: " & CStr($cValues["Xft/Antialias"][1]) & "\n"
+  sText &= "Xft.hinting: " & CStr($cValues["Xft/Hinting"][1]) & "\n"
+  sText &= "Xft.hintstyle: " & $cValues["Xft/HintStyle"][1] & "\n"
+  sText &= "Xft.rgba: " & $cValues["Xft/RGBA"][1] & "\n"
+  sText &= "Xft.lcdfilter: " & $cValues["Xft/lcdfilter"][1] & "\n"
+  If $cValues.Exist("Gtk/CursorThemeName") Then sText &= "Xcursor.theme: " & $cValues["Gtk/CursorThemeName"][1] & "\n"
+  If $cValues.Exist("Gtk/CursorThemeSize") Then sText &= "Xcursor.size: " & CStr($cValues["Gtk/CursorThemeSize"][1]) & "\n"
+  Try hProcess = Exec ["xrdb", "-nocpp", "-merge"] For Write
+  If Error Then
+    $hHost.Log("xrdb failed: " & Error.Text)
+    Return
+  Endif
+  Print #hProcess, sText;
+  Close #hProcess
+
+End
+
+' ---------------------------------------------------------------- the XSETTINGS format
+
+Private Sub Encode(cValues As Collection, iSerial As Integer) As String
+
+  Dim sData As String
+  Dim aValue As Variant[]
+  Dim sName As String
+
+  sData = Chr$(0) & String$(3, Chr$(0)) & Card32(iSerial) & Card32(cValues.Count)   ' LSBFirst
+  For Each aValue In cValues
+    sName = cValues.Key
+    sData &= Chr$(aValue[0]) & Chr$(0) & Card16(Len(sName)) & Padded(sName) & Card32(aValue[2])
+    Select Case aValue[0]
+      Case TypeInt
+        sData &= Card32(aValue[1])
+      Case TypeString
+        sData &= Card32(Len(aValue[1])) & Padded(aValue[1])
+      Case TypeColor
+        sData &= Card16(aValue[1][0]) & Card16(aValue[1][1]) & Card16(aValue[1][2]) & Card16(aValue[1][3])
+    End Select
+  Next
+  Return sData
+
+End
+
+Private Sub Decode(sData As String) As Collection
+
+  Dim cValues As New Collection
+  Dim bMsb As Boolean
+  Dim iPos, iCount, iType, iLen, iSerial, i As Integer
+  Dim sName As String
+  Dim vValue As Variant
+
+  If Len(sData) < 12 Then Return Null
+  bMsb = Asc(sData, 1) = 1
+  iCount = Card(sData, 9, 4, bMsb)
+  iPos = 13
+  For i = 1 To iCount
+    iType = Asc(sData, iPos)
+    iLen = Card(sData, iPos + 2, 2, bMsb)
+    sName = Mid(sData, iPos + 4, iLen)
+    iPos += 4 + iLen + Pad(iLen)
+    iSerial = Card(sData, iPos, 4, bMsb)
+    iPos += 4
+    Select Case iType
+      Case TypeInt
+        vValue = Card(sData, iPos, 4, bMsb)
+        If vValue >= 2147483648 Then vValue -= 4294967296
+        vValue = CInt(vValue)
+        iPos += 4
+      Case TypeString
+        iLen = Card(sData, iPos, 4, bMsb)
+        vValue = Mid(sData, iPos + 4, iLen)
+        iPos += 4 + iLen + Pad(iLen)
+      Case TypeColor
+        vValue = [Card(sData, iPos, 2, bMsb), Card(sData, iPos + 2, 2, bMsb), Card(sData, iPos + 4, 2, bMsb), Card(sData, iPos + 6, 2, bMsb)]
+        iPos += 8
+      Case Else
+        Return cValues
+    End Select
+    cValues[sName] = [iType, vValue, iSerial]
+  Next
+  Return cValues
+
+End
+
+'' One line per setting, sorted: name = value (strings quoted)
+Private Sub Lines(cValues As Collection) As String
+
+  Dim aLines As New String[]
+  Dim aValue As Variant[]
+
+  For Each aValue In cValues
+    Select Case aValue[0]
+      Case TypeInt
+        aLines.Add(cValues.Key & " = " & CStr(aValue[1]))
+      Case TypeString
+        aLines.Add(cValues.Key & " = \"" & Replace(aValue[1], "\n", "\\n") & "\"")
+      Case TypeColor
+        aLines.Add(cValues.Key & " = colour " & CStr(aValue[1][0]) & "," & CStr(aValue[1][1]) & "," & CStr(aValue[1][2]) & "," & CStr(aValue[1][3]))
+    End Select
+  Next
+  aLines.Sort()
+  Return aLines.Join("\n")
+
+End
+
+Private Sub Card16(iValue As Integer) As String
+
+  Return Chr$(iValue And 255) & Chr$(Shr(iValue, 8) And 255)
+
+End
+
+Private Sub Card32(iValue As Integer) As String
+
+  Return Chr$(iValue And 255) & Chr$(Shr(iValue, 8) And 255) & Chr$(Shr(iValue, 16) And 255) & Chr$(Shr(iValue, 24) And 255)
+
+End
+
+'' An unsigned number of 2 or 4 bytes at a place in the data (1-based)
+Private Sub Card(sData As String, iPos As Integer, iBytes As Integer, bMsb As Boolean) As Long
+
+  Dim iValue As Long
+  Dim i As Integer
+
+  For i = 0 To iBytes - 1
+    If bMsb Then
+      iValue = iValue * 256 + Asc(sData, iPos + i)
+    Else
+      iValue += CLong(Asc(sData, iPos + i)) * CLong(2 ^ (8 * i))
+    Endif
+  Next
+  Return iValue
+
+End
+
+Private Sub Card64(iValue As Long) As String
+
+  Dim sOut As String
+  Dim i As Integer
+
+  For i = 0 To 7
+    sOut &= Chr$(CInt(Shr(iValue, 8 * i) And 255))
+  Next
+  Return sOut
+
+End
+
+Private Sub Pad(iLen As Integer) As Integer
+
+  Return (4 - iLen Mod 4) Mod 4
+
+End
+
+Private Sub Padded(sText As String) As String
+
+  Return sText & String$(Pad(Len(sText)), Chr$(0))
+
+End
