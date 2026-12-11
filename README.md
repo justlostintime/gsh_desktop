@@ -17,7 +17,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   light/dark theme), publishes the state as variables in the desktop's segment and runs handler scripts in
   `~/.gshdesktop/handlers/` when something happens. `deskd [-v] [segment]` runs it, `deskd -q [segment]` stops it,
   `deskd -p [segment]` prints what it publishes. It refuses a Wayland session. It also keeps the desktop running:
-  when deskicons, deskpanel, deskmenu, desklaunch or deskscreen ends without being stopped (its pid file is still there, its
+  when desksettings, deskicons, deskpanel, deskmenu, desklaunch or deskscreen ends without being stopped (its pid file is still there, its
   process gone: a crash or a kill), deskd starts it again with the session's environment, at most three times in a
   minute, then gives up with a notification until the program is started again (`Keep/Programs` in
   `config/desktop.conf` lists them). Each restart is in `deskd.log`, with what the program printed as it died. The
@@ -25,6 +25,18 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   power button opens a box asking what to do (Shut Down, Restart, Suspend, Log Out, Cancel; `deskmenu --power`),
   the suspend and hibernate keys do `Power/SuspendKey` / `Power/HibernateKey` (suspend, hibernate, ask, nothing; at
   first what MATE did); the lid stays logind's. deskscreen locks the screen before any sleep.
+- `bin/desksettings` - the settings daemon, in place of mate-settings-daemon, one area at a time. Its plugins are gsh
+  scripts (`share/desksettings/`, installed to `~/.local/share/gsh-desktop/desksettings/`; your own or your copy in
+  `~/.gshdesktop/plugins/` comes first) that gb.scripter compiles and loads into desksettings' process; each has
+  `Start(Host)` and `Stop()`, and `Host` gives it the log (`~/.gshdesktop/desksettings.log`), its settings and
+  notifications. `Plugins/Active` in `config/desksettings.conf` lists them. A plugin that ends the process as it
+  starts is left out the next time. `desksettings -l` lists them, `-r` starts it again (every plugin compiled afresh),
+  `-q` stops it, `--run <plugin> <method>` calls a plugin's method without starting it. The first plugin,
+  `xsettings`, is the XSETTINGS manager: the theme, icons, fonts, font smoothing, DPI and cursor every GTK program
+  reads, from MATE's own settings (the same values mate-settings-daemon published), following their changes, and
+  the Xft and Xcursor X resources; it waits while another manager holds the selection, so turn MATE's plugin off
+  (`gsettings set org.mate.SettingsDaemon.plugins.xsettings active false`; `./install.sh --uninstall` turns it back
+  on). `desksettings --run xsettings Dump` shows what the running manager publishes. Started 1 s after login.
 - `bin/deskwin` - window actions, straight through X11 (deskd does not have to run):
   `list`, `activate`, `close`, `minimize|maximize|fullscreen|sticky|shade <window> [on|off|toggle]`,
   `move <window> x y [w h]`, `resize <window> w h`, `send <window> <workspace>`, `workspace [n]`,
