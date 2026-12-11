@@ -1,0 +1,365 @@
+' mouse - a desksettings plugin: mice and touchpads, in place of mate-settings-daemon's mouse plugin
+'
+' It sets what MATE's Mouse preferences hold, from the same settings (so that window keeps working), on each
+' pointer device's libinput properties (xinput):
+'   org.mate.peripherals-mouse      mice: left-handed, speed (motion-acceleration 1 to 10, -1 the default),
+'                                   acceleration profile (default, adaptive, flat), middle button emulation
+'   org.mate.peripherals-touchpad   touchpads: on or off, tap to click and which button two and three fingers
+'                                   give, natural scrolling, two-finger or edge scrolling, disable while typing,
+'                                   left-handed (or as the mouse), speed, acceleration profile
+' It follows their changes (gsettings monitor), and sets them again when a mouse or touchpad is plugged in. Only a
+' property that differs from the device's is set. The cursor, double-click time and drag threshold are the
+' xsettings plugin's.
+'
+' While mate-settings-daemon's own mouse plugin is on, it sets nothing (MATE does).
+'
+' For tests, without setting anything:
+'   desksettings --run mouse Current    each pointer device and its properties now
+'   desksettings --run mouse Preview    what this plugin would set (the same lines, to compare)
+'
+' Needs xinput.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XCloseDisplay(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XListInputDevices(hDisplay As Pointer, pCount As Pointer) As Pointer In "libXi:6"
+Extern XFreeDeviceList(pList As Pointer) In "libXi:6"
+
+Private Const MouseKeys As String = "org.mate.peripherals-mouse"
+Private Const PadKeys As String = "org.mate.peripherals-touchpad"
+Private Const Prefix As String = "libinput "
+
+Private $hHost As Object
+Private $pDisplay As Pointer
+Private $pCount As Pointer
+Private $hRead As Timer                                 ' sets them a moment after a change
+Private $hWatch As Timer                                ' the devices plugged in
+Private $aMonitors As New Process[]
+Private $iDevices As Integer = -1
+Private $bMateNoted As Boolean
+
+Public Sub Start(Host As Object)
+
+  Dim sSchema As String
+  Dim hProcess As Process
+
+  $hHost = Host
+  OpenDisplay()
+  $hRead = New Timer As "ReadLater"
+  $hRead.Delay = 1000
+  For Each sSchema In [MouseKeys, PadKeys]
+    hProcess = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", sSchema] For Read As "Monitor"
+    $aMonitors.Add(hProcess)
+  Next
+  $iDevices = Devices()
+  Apply("")
+  $hWatch = New Timer As "Watch"
+  $hWatch.Delay = 2000
+  $hWatch.Start()
+
+End
+
+Public Sub Stop()
+
+  Dim hProcess As Process
+
+  If $hWatch Then $hWatch.Stop()
+  If $hRead Then $hRead.Stop()
+  For Each hProcess In $aMonitors
+    Try hProcess.Kill()
+  Next
+  $aMonitors.Clear()
+  If $pDisplay Then
+    XCloseDisplay($pDisplay)
+    $pDisplay = Null
+    Free($pCount)
+  Endif
+
+End
+
+'' Each pointer device and the properties this plugin looks after, as they are now
+Public Function Current() As String
+
+  Return Lines(False)
+
+End
+
+'' The same lines, as this plugin would set them
+Public Function Preview() As String
+
+  Return Lines(True)
+
+End
+
+' ---------------------------------------------------------------- the devices
+
+Private Sub OpenDisplay()
+
+  If $pDisplay Then Return
+  $pDisplay = XOpenDisplay(Null)
+  If Not $pDisplay Then Error.Raise("cannot open the display")
+  $pCount = Alloc(4)
+
+End
+
+Private Sub Devices() As Integer
+
+  Dim pList As Pointer
+
+  pList = XListInputDevices($pDisplay, $pCount)
+  If pList Then XFreeDeviceList(pList)
+  Return Int@($pCount)
+
+End
+
+Public Sub Watch_Timer()
+
+  Dim iDevices As Integer = Devices()
+
+  If iDevices > $iDevices Then $hRead.Restart()        ' one plugged in: a moment for it to settle
+  $iDevices = iDevices
+
+End
+
+'' The pointer devices: id -> name (not the XTEST one)
+Private Sub Pointers() As Collection
+
+  Dim cPointers As New Collection
+  Dim sOut, sLine, sId As String
+  Dim iId As Integer
+
+  Try Exec ["xinput", "list", "--short"] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    If InStr(sLine, "slave  pointer") = 0 Or If InStr(sLine, "XTEST") Then Continue
+    iId = InStr(sLine, "id=")
+    If iId = 0 Then Continue
+    sId = Split(Mid(sLine, iId + 3), "\t ")[0]
+    cPointers[sId] = Trim(Replace(Replace(Left(sLine, iId - 1), "⎜", ""), "↳", ""))
+  Next
+  Return cPointers
+
+End
+
+'' A device's libinput properties: name (without "libinput ") -> value, "1, 0" for lists
+Private Sub Props(sId As String) As Collection
+
+  Dim cProps As New Collection
+  Dim sOut, sLine, sName As String
+  Dim iColon As Integer
+
+  Try Exec ["xinput", "list-props", sId] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    sLine = Trim(sLine)
+    If Not (sLine Begins Prefix) Then Continue
+    iColon = InStr(sLine, ":")
+    If iColon = 0 Then Continue
+    sName = Mid(Left(sLine, iColon - 1), Len(Prefix) + 1)
+    If InStr(sName, " (") Then sName = Left(sName, InStr(sName, " (") - 1)   ' "Tapping Enabled (310)"
+    cProps[sName] = Trim(Mid(sLine, iColon + 1))
+  Next
+  Return cProps
+
+End
+
+' ---------------------------------------------------------------- what is wanted
+
+'' The properties wanted for a device, from its kind (a touchpad has tapping); only those it has
+Private Sub Wanted(cProps As Collection) As Collection
+
+  Dim cWant As New Collection
+  Dim bPad As Boolean = cProps.Exist("Tapping Enabled")
+  Dim sKeys As String = If(bPad, PadKeys, MouseKeys)
+  Dim sHanded As String
+  Dim bTwo, bEdge As Boolean
+
+  If bPad Then
+    sHanded = Gs(PadKeys, "left-handed")
+    If sHanded = "mouse" Then sHanded = If(Gs(MouseKeys, "left-handed") = "true", "left", "right")
+    Put(cWant, cProps, "Left Handed Enabled", If(sHanded = "left", "1", "0"))
+    Put(cWant, cProps, "Send Events Mode Enabled", If(Gs(PadKeys, "touchpad-enabled") = "true", "0, 0", "1, 0"))
+    Put(cWant, cProps, "Tapping Enabled", Flag(Gs(PadKeys, "tap-to-click")))
+    If Gs(PadKeys, "tap-button-two-finger") = "2" And If Gs(PadKeys, "tap-button-three-finger") = "3" Then
+      Put(cWant, cProps, "Tapping Button Mapping Enabled", "0, 1")   ' two fingers middle, three right
+    Else
+      Put(cWant, cProps, "Tapping Button Mapping Enabled", "1, 0")   ' two fingers right, three middle
+    Endif
+    Put(cWant, cProps, "Natural Scrolling Enabled", Flag(Gs(PadKeys, "natural-scroll")))
+    Put(cWant, cProps, "Disable While Typing Enabled", Flag(Gs(PadKeys, "disable-while-typing")))
+    bTwo = Gs(PadKeys, "vertical-two-finger-scrolling") = "true"
+    bEdge = Gs(PadKeys, "vertical-edge-scrolling") = "true"
+    Put(cWant, cProps, "Scroll Method Enabled", If(bTwo, "1, 0, 0", If(bEdge, "0, 1, 0", "0, 0, 0")))
+    Put(cWant, cProps, "Horizontal Scroll Enabled", Flag(If(bTwo, Gs(PadKeys, "horizontal-two-finger-scrolling"), Gs(PadKeys, "horizontal-edge-scrolling"))))
+  Else
+    Put(cWant, cProps, "Left Handed Enabled", Flag(Gs(MouseKeys, "left-handed")))
+    Put(cWant, cProps, "Middle Emulation Enabled", Flag(Gs(MouseKeys, "middle-button-enabled")))
+  Endif
+  Put(cWant, cProps, "Accel Speed", Speed(CFloat(Val(Gs(sKeys, "motion-acceleration")))))
+  Select Case Gs(sKeys, "accel-profile")
+    Case "adaptive"
+      Put(cWant, cProps, "Accel Profile Enabled", Profile(cProps, 0))
+    Case "flat"
+      Put(cWant, cProps, "Accel Profile Enabled", Profile(cProps, 1))
+  End Select                                            ' "default": the device's own
+  Return cWant
+
+End
+
+'' Only a property the device has
+Private Sub Put(cWant As Collection, cProps As Collection, sName As String, sValue As String)
+
+  If cProps.Exist(sName) Then cWant[sName] = sValue
+
+End
+
+Private Sub Flag(sValue As String) As String
+
+  Return If(sValue = "true", "1", "0")
+
+End
+
+'' MATE's speed, 1 to 10 (-1: the default), as libinput's -1 to 1
+Private Sub Speed(fMate As Float) As String
+
+  Dim fSpeed As Float
+
+  If fMate >= 1 Then fSpeed = Max(-1.0, Min(1.0, (fMate - 5.5) / 4.5))
+  Return Format(fSpeed, "0.000000")
+
+End
+
+'' The profile list with one on, as long as the device's own list ("1, 0" or "1, 0, 0")
+Private Sub Profile(cProps As Collection, iOn As Integer) As String
+
+  Dim aValues As New String[]
+  Dim i As Integer
+
+  For i = 0 To Split(cProps["Accel Profile Enabled"], ",").Max
+    aValues.Add(If(i = iOn, "1", "0"))
+  Next
+  Return aValues.Join(", ")
+
+End
+
+'' Two values the same: numbers compared as numbers ("0.000000" and "0")
+Private Sub Same(sA As String, sB As String) As Boolean
+
+  If sA = sB Then Return True
+  If InStr(sA, ".") Or If InStr(sB, ".") Then
+    If Abs(CFloat(Val(Replace(sA, ",", "."))) - CFloat(Val(Replace(sB, ",", ".")))) < 0.0001 Then Return True
+  Endif
+  Return False
+
+End
+
+' ---------------------------------------------------------------- setting
+
+Public Sub Monitor_Read()
+
+  Dim sLine As String
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+  Wend
+  $hRead.Restart()
+
+End
+
+Public Sub ReadLater_Timer()
+
+  $hRead.Stop()
+  Apply("")
+
+End
+
+'' Every pointer device: what differs from what is wanted is set
+Private Sub Apply(sOnly As String)
+
+  Dim cPointers As Collection
+  Dim cProps, cWant As Collection
+  Dim sId, sName, sOut As String
+  Dim aCmd As String[]
+  Dim aDone As New String[]
+
+  If MateSets() Then
+    If Not $bMateNoted Then Note("mate-settings-daemon's mouse plugin is on: it sets the mouse, not this plugin")
+    $bMateNoted = True
+    Return
+  Endif
+  $bMateNoted = False
+  cPointers = Pointers()
+  For Each cPointers
+    sId = cPointers.Key
+    If sOnly And If sId <> sOnly Then Continue
+    cProps = Props(sId)
+    cWant = Wanted(cProps)
+    For Each cWant
+      sName = cWant.Key
+      If Same(cProps[sName], cWant[sName]) Then Continue
+      aCmd = ["sh", "-c", "exec \"$@\" 2>&1", "sh", "xinput", "set-prop", sId, Prefix & sName]
+      aCmd.Insert(Split(cWant[sName], ", "))
+      Try Exec aCmd To sOut
+      aDone.Add(cPointers[sId] & ": " & sName & " " & cWant[sName] & If(Trim(sOut), " (" & Trim(sOut) & ")", ""))
+    Next
+  Next
+  If aDone.Count Then Note("set: " & aDone.Join("; "))
+
+End
+
+' ---------------------------------------------------------------- tests
+
+Private Sub Lines(bWanted As Boolean) As String
+
+  Dim cPointers As Collection = Pointers()
+  Dim cProps, cWant As Collection
+  Dim sOut, sId, sName As String
+
+  For Each cPointers
+    sId = cPointers.Key
+    cProps = Props(sId)
+    cWant = Wanted(cProps)
+    If cWant.Count = 0 Then Continue                    ' nothing to set on it (a receiver's media keys)
+    sOut &= sId & " " & cPointers[sId] & If(cProps.Exist("Tapping Enabled"), " (touchpad)", " (mouse)") & "\n"
+    For Each cWant
+      sName = cWant.Key
+      sOut &= "  " & sName & ": " & If(bWanted, cWant[sName], cProps[sName]) & "\n"
+    Next
+  Next
+  Return If(sOut, sOut, "no mouse or touchpad found\n")
+
+End
+
+' ---------------------------------------------------------------- helpers
+
+'' A gsettings value, its quotes taken off
+Private Sub Gs(sSchema As String, sKey As String) As String
+
+  Dim sOut As String
+
+  Try Exec ["gsettings", "get", sSchema, sKey] To sOut
+  sOut = Trim(sOut)
+  If Len(sOut) >= 2 And If Left(sOut) = "'" And If Right(sOut) = "'" Then sOut = Mid(sOut, 2, Len(sOut) - 2)
+  Return sOut
+
+End
+
+'' mate-settings-daemon runs with its mouse plugin on
+Private Sub MateSets() As Boolean
+
+  Dim sOut As String
+
+  Try Exec ["pgrep", "-x", "mate-settings-d"] To sOut
+  If Not Trim(sOut) Then Return False
+  Return Gs("org.mate.SettingsDaemon.plugins.mouse", "active") = "true"
+
+End
+
+Private Sub Note(sText As String)
+
+  If $hHost Then $hHost.Log(sText)
+
+End
