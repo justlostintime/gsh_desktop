@@ -56,7 +56,14 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   settings: volume up, down and mute (`pactl`, a notification with the level), microphone mute, play, pause, stop,
   next and previous to the music or video player (MPRIS: the one playing, else the one used last), the calculator,
   mail, web, home, search and media keys starting your default programs, Ctrl+Alt+L to lock, Ctrl+Alt+Delete for the
-  Power box, eject, the touchpad key; `--run media-keys List`, `Players`, `Press <key>`. Started 1 s after login.
+  Power box, eject, the touchpad key; `--run media-keys List`, `Players`, `Press <key>`. The `xrdb` plugin gives old
+  X programs (xterm, xcalc, Motif, Athena, Tk, Emacs) a theme's colours through the X resources: MATE's templates
+  (`/etc/xrdb/*.ad`), then your `~/.config/mate/xrdb/*.ad`, `~/.Xresources` and `~/.Xdefaults`, merged with xrdb;
+  the colours follow the desktop's colour mode (dark, light, your GTK theme) or the theme named in `xrdb/Theme` of
+  `config/desksettings.conf`, and are merged again when either or a file changes; `--run xrdb Colours`, `Preview`.
+  Started 1 s after login.
+- `bin/deskcolors` - the colours of a GTK theme as GTK draws them (`GTK_THEME=Adwaita:dark deskcolors`), one
+  `NAME #rrggbb` line each, with the names of the X resources templates; the xrdb plugin uses it.
 - `bin/deskdisplay` - the Displays window: the connected screens to scale, any number of them, dragged into place
   (they snap to each other's edges); for the screen picked: on or off, resolution, refresh rate, rotation, mirror,
   primary, exact position. Apply sets the layout with xrandr and asks to keep it; with no answer in 15 s the layout
