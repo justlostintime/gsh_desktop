@@ -52,7 +52,11 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   device is plugged in; `--run mouse Current` and `Preview` compare. The `shortcuts` plugin runs your own keyboard
   shortcuts, the custom ones made in MATE's Keyboard Shortcuts window (dconf `/org/mate/desktop/keybindings/`): each
   key grabbed on the whole screen, its command run in your home folder, changes taking effect at once;
-  `--run shortcuts List` shows them. Started 1 s after login.
+  `--run shortcuts List` shows them. The `media-keys` plugin does the keyboard's special keys, from MATE's media-keys
+  settings: volume up, down and mute (`pactl`, a notification with the level), microphone mute, play, pause, stop,
+  next and previous to the music or video player (MPRIS: the one playing, else the one used last), the calculator,
+  mail, web, home, search and media keys starting your default programs, Ctrl+Alt+L to lock, Ctrl+Alt+Delete for the
+  Power box, eject, the touchpad key; `--run media-keys List`, `Players`, `Press <key>`. Started 1 s after login.
 - `bin/deskdisplay` - the Displays window: the connected screens to scale, any number of them, dragged into place
   (they snap to each other's edges); for the screen picked: on or off, resolution, refresh rate, rotation, mirror,
   primary, exact position. Apply sets the layout with xrandr and asks to keep it; with no answer in 15 s the layout
