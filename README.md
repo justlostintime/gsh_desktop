@@ -41,8 +41,12 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   screen layout: whatever sets a layout (deskdisplay, arandr, xrandr) while the same screens stay connected, it is
   saved for them (`~/.gshdesktop/config/display/`, one xrandr script for each set of screens, known by connector
   and EDID), and set again at login and when screens are plugged in or out; while MATE's xrandr plugin is on it only
-  saves. `desksettings --run display Current` and `Saved` show the layout now and the saved ones. Started 1 s after
-  login.
+  saves. `desksettings --run display Current` and `Saved` show the layout now and the saved ones. The `keyboard`
+  plugin sets what MATE's Keyboard preferences hold, from the same settings: key repeat, click, bell, the XKB layouts,
+  model and options (none set: the system's, `/etc/default/keyboard`), following their changes and set again when a
+  keyboard is plugged in or out; Num Lock is saved when its key changes it and set again at the next login.
+  `desksettings --run keyboard Current` and `Preview` compare the server's state with what it would set. Started
+  1 s after login.
 - `bin/deskdisplay` - the Displays window: the connected screens to scale, any number of them, dragged into place
   (they snap to each other's edges); for the screen picked: on or off, resolution, refresh rate, rotation, mirror,
   primary, exact position. Apply sets the layout with xrandr and asks to keep it; with no answer in 15 s the layout
