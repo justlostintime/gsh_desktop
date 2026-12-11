@@ -61,7 +61,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   (`/etc/xrdb/*.ad`), then your `~/.config/mate/xrdb/*.ad`, `~/.Xresources` and `~/.Xdefaults`, merged with xrdb;
   the colours follow the desktop's colour mode (dark, light, your GTK theme) or the theme named in `xrdb/Theme` of
   `config/desksettings.conf`, and are merged again when either or a file changes; `--run xrdb Colours`, `Preview`.
-  Started 1 s after login.
+  The `clipboard` plugin is the clipboard manager: what you copied stays when the program closes (a program that
+  closes asks it to save every format, large ones included; the text of each copy is kept too, for programs that
+  close without asking, but not a password manager's secret); `--run clipboard Status`. Started 1 s after login.
 - `bin/deskcolors` - the colours of a GTK theme as GTK draws them (`GTK_THEME=Adwaita:dark deskcolors`), one
   `NAME #rrggbb` line each, with the names of the X resources templates; the xrdb plugin uses it.
 - `bin/deskdisplay` - the Displays window: the connected screens to scale, any number of them, dragged into place
