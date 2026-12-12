@@ -157,7 +157,7 @@ End
 '' Other screens connected: set their saved layout. The same screens: a new layout is saved for them
 Private Sub Look(bFirst As Boolean)
 
-  Dim cScreens As Collection = ReadScreens()
+  Dim cScreens As Collection = ReadScreens(bFirst)
   Dim sConnected, sNow, sSaved, sFile As String
 
   If Not cScreens Then
@@ -230,8 +230,9 @@ End
 
 '' Every output in xrandr's order: name -> [connected, EDID hash, mode, rate, x, y, rotation, reflection, primary],
 '' mode empty when it is off, connected and primary "1" or ""
-Private Sub ReadScreens() As Collection
+Private Sub ReadScreens(Optional bProbe As Boolean) As Collection
 
+  Dim aCmd As String[]
   Dim cScreens As New Collection
   Dim sOut, sLine, sWord, sName, sReflect As String
   Dim aWords, aScreen, aPos As String[]
@@ -239,7 +240,11 @@ Private Sub ReadScreens() As Collection
   Dim bEdid, bCurrent, bAfter As Boolean
   Dim i As Integer
 
-  Try Exec ["xrandr", "--verbose", "--current"] To sOut
+  ' the first look asks the screens themselves (a probe): at login the X server may not have read their EDIDs yet,
+  ' the fingerprint then matched no saved layout, and the layout was only set at the next change, seconds later
+  aCmd = ["xrandr", "--verbose"]
+  If Not bProbe Then aCmd.Add("--current")
+  Try Exec aCmd To sOut
   If Error Or If Not sOut Then Return
 
   For Each sLine In Split(sOut, "\n")
