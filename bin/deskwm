@@ -557,6 +557,11 @@ Private Sub Dispatch(pEv As Pointer)
     Case 2                                              ' KeyPress: a grabbed key
       $iTime = Long@(pEv + 56)
       KeyPress(pEv)
+    Case 29                                             ' SelectionClear: another window manager took WM_S0 (--replace)
+      If Long@(pEv + 32) = $iCheck And If Long@(pEv + 40) = Atom("WM_S" & CStr($iScreen)) Then
+        Note("another window manager takes over")
+        $bQuit = True                                   ' every window given back, our window destroyed: it goes on
+      Endif
     Case 34                                             ' MappingNotify: another keyboard layout, the keys grabbed again
       XRefreshKeyboardMapping(pEv)
       $hRegrab.Restart()
