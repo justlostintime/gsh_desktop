@@ -288,7 +288,7 @@ Public Sub Main()
     Endif
     Quit 0
   Endif
-  If SignalRunning("") Then
+  If Not $bReplace And If SignalRunning("") Then          ' --replace: the one running ends when we take WM_S0
     Error "deskwm: already running for " & $sSegment
     Quit 1
   Endif
