@@ -56,7 +56,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   settings: volume up, down and mute (`pactl`, a notification with the level), microphone mute, play, pause, stop,
   next and previous to the music or video player (MPRIS: the one playing, else the one used last), the calculator,
   mail, web, home, search and media keys starting your default programs, Ctrl+Alt+L to lock, Ctrl+Alt+Delete for the
-  Power box, eject, the touchpad key; `--run media-keys List`, `Players`, `Press <key>`. The `xrdb` plugin gives old
+  Power box, eject, the touchpad key, the radio keys (airplane mode, Wi-Fi, Bluetooth, mobile broadband, by
+  rfkill); `--run media-keys List`, `Players`, `Press <key>`. The `xrdb` plugin gives old
   X programs (xterm, xcalc, Motif, Athena, Tk, Emacs) a theme's colours through the X resources: MATE's templates
   (`/etc/xrdb/*.ad`), then your `~/.config/mate/xrdb/*.ad`, `~/.Xresources` and `~/.Xdefaults`, merged with xrdb;
   the colours follow the desktop's colour mode (dark, light, your GTK theme) or the theme named in `xrdb/Theme` of
@@ -127,7 +128,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   minimize/restore, maximize, move to another workspace, close), the workspaces, a network button (NetworkManager through `nmcli`: the icon shows wired, Wi-Fi signal, limited or
   offline; a click opens every device by kind, wired, Wi-Fi with its switch and networks, mobile broadband, Bluetooth,
   VPN, other programs' devices shown only, with Connect/Disconnect, a password box for a new Wi-Fi network (and for a
-  saved one whose password changed), the Networking switch and Reset Network, Network Settings; a notification when
+  saved one whose password changed), Airplane mode (every radio off), the Networking switch and Reset Network,
+  Network Settings; a notification when
   a connection comes up or goes down: it replaces nm-applet, which you can turn off in Startup Applications), a sound button (the default output's volume: a click opens a slider with mute
   and the outputs to choose from, the wheel louder or softer, a middle click mutes; `pactl`, PipeWire or PulseAudio), the system tray (the XApp status icons from D-Bus, and the
   old X11 tray, taken over from any other tray) and a clock. At login it puts the pointer in the middle of its screen, the primary one. A dock window: on every workspace, above the
