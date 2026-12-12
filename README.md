@@ -1,14 +1,18 @@
 # gsh_desktop
 
-> **In development.** This is an early iteration: it runs as helpers inside a normal MATE session and does not
-> replace your desktop. Expect changes to the programs, options and variables.
+> **In development.** Expect changes to the programs, options and variables.
 
-A Linux desktop environment scripted with gsh. Work in progress: X11 inside MATE first.
+A Linux desktop environment scripted with gsh, for X11. The login screen offers two desktops: **gsh desktop**, made
+only of these programs (its own window manager, panel, menu, desktop icons, settings daemon, screensaver,
+notifications), and **MATE**, MATE's own desktop as it was, with none of them. Both run on MATE's session manager
+(mate-session) for now; MATE's settings (theme, keys, mouse, screens) are shared by the two.
 
 Needs [gsh](https://github.com/justlostintime/gsh) 1.8.5 (revision 15 or later) with the shmmem library,
 Gambas 3 with gb.gtk3, gb.desktop, gb.desktop.x11 and gb.dbus, libxcb, xrandr (x11-xserver-utils), and an X11
 session (Wayland is refused).
-Install with `./install.sh`, remove with `./install.sh --uninstall`.
+Install with `./install.sh`, remove with `./install.sh --uninstall`. The login screen's choice needs root:
+install.sh prints the two `sudo` commands (the session file, and the gsh logo as its icon on Linux Mint's login
+screen); log out and choose "gsh desktop".
 
 Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 
@@ -22,12 +26,12 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   process gone: a crash or a kill), deskd starts it again with the session's environment, at most three times in a
   minute, then gives up with a notification until the program is started again (`Keep/Programs` in
   `config/desktop.conf` lists them). Each restart is in `deskd.log`, with what the program printed as it died. The
-  panel does the same for deskd. And it takes the power keys from mate-power-manager (which it turns off): the
+  panel does the same for deskd. And it takes the power keys (mate-power-manager's job in MATE): the
   power button opens a box asking what to do (Shut Down, Restart, Suspend, Log Out, Cancel; `deskmenu --power`),
   the suspend and hibernate keys do `Power/SuspendKey` / `Power/HibernateKey` (suspend, hibernate, ask, nothing; at
   first what MATE did); the lid stays logind's. deskscreen locks the screen before any sleep.
-- `bin/desksettings` - the settings daemon, in place of mate-settings-daemon, which it turns off from the next login
-  (a disabled copy of its autostart entry; `--uninstall` deletes it). Not done, none in use here: the accessibility
+- `bin/desksettings` - the settings daemon, in place of mate-settings-daemon (which runs only in the MATE session).
+  Not done, none in use here: the accessibility
   keys (sticky, slow, bounce, mouse, toggle keys), typing break, the smartcard removal action, the event sound
   refresh, the magnifier, screen reader and on-screen keyboard keys. Its plugins are gsh
   scripts (`share/desksettings/`, installed to `~/.local/share/gsh-desktop/desksettings/`; your own or your copy in
@@ -38,13 +42,11 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `-q` stops it, `--run <plugin> <method>` calls a plugin's method without starting it. The first plugin,
   `xsettings`, is the XSETTINGS manager: the theme, icons, fonts, font smoothing, DPI and cursor every GTK program
   reads, from MATE's own settings (the same values mate-settings-daemon published), following their changes, and
-  the Xft and Xcursor X resources; it waits while another manager holds the selection, so turn MATE's plugin off
-  (`gsettings set org.mate.SettingsDaemon.plugins.xsettings active false`; `./install.sh --uninstall` turns it back
-  on). `desksettings --run xsettings Dump` shows what the running manager publishes. The `display` plugin keeps the
+  the Xft and Xcursor X resources; it waits while another manager holds the selection. `desksettings --run xsettings Dump` shows what the running manager publishes. The `display` plugin keeps the
   screen layout: whatever sets a layout (deskdisplay, arandr, xrandr) while the same screens stay connected, it is
   saved for them (`~/.gshdesktop/config/display/`, one xrandr script for each set of screens, known by connector
-  and EDID), and set again at login and when screens are plugged in or out; while MATE's xrandr plugin is on it only
-  saves. `desksettings --run display Current` and `Saved` show the layout now and the saved ones. The `keyboard`
+  and EDID), and set again at login (the screens asked themselves, so it is set before the desktop draws) and when
+  screens are plugged in or out; while MATE's xrandr plugin is on it only saves. `desksettings --run display Current` and `Saved` show the layout now and the saved ones. The `keyboard`
   plugin sets what MATE's Keyboard preferences hold, from the same settings: key repeat, click, bell, the XKB layouts,
   model and options (none set: the system's, `/etc/default/keyboard`), following their changes and set again when a
   keyboard is plugged in or out; Num Lock is saved when its key changes it and set again at the next login.
@@ -121,8 +123,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   whatever starts it: it holds the sleep with a logind delay lock until the lock is up) is
   xsecurelock's (`sudo apt install xsecurelock`): deskscreen starts it apart from itself, so the screen stays locked
   even if deskscreen ends. It serves `org.freedesktop.ScreenSaver` and `org.mate.ScreenSaver` on D-Bus (Lock, Inhibit,
-  GetActive...) in place of mate-screensaver, which it turns off once xsecurelock is there (a disabled copy of its
-  login entry, removed by `./install.sh --uninstall`); it waits while a program inhibits idle or a window is full
+  GetActive...) in place of mate-screensaver (which runs only in the MATE session); it waits while a program inhibits idle or a window is full
   screen. `deskscreen --settings` (the panel's right click, or Screensaver under Preferences in the menu): what to
   show, the pictures, when, the displays off, the lock, Preview, Lock Now. `config/deskscreen.conf`.
 - `bin/deskpanel` - the panel: a dark bar along the top of a screen with the gsh logo (`share/icons/gsh-desktop.svg`,
@@ -135,9 +136,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   Network Settings; a notification when
   a connection comes up or goes down; while NetworkManager says the internet is not there, it is asked to look again
   every 30 s and the panel looks itself too (curl, not tied to one device), its answer winning, so two ports on one
-  network no longer show "no internet" while it works: it replaces nm-applet, which you can turn off in Startup Applications), a sound button (the default output's volume: a click opens a slider with mute
+  network no longer show "no internet" while it works: it replaces nm-applet, which runs only in the MATE session), a sound button (the default output's volume: a click opens a slider with mute
   and the outputs to choose from, the wheel louder or softer, a middle click mutes; `pactl`, PipeWire or PulseAudio), the system tray (the XApp status icons from D-Bus, and the
-  old X11 tray, taken over from any other tray) and a clock. At login it puts the pointer in the middle of its screen, the primary one. A dock window: on every workspace, above the
+  old X11 tray, taken over from any other tray) and a clock. At login it puts the pointer in the middle of its screen, the primary one. When the screens change (a layout set after it started, a screen plugged in) it places itself again once the new layout has held for a second. A dock window: on every workspace, above the
   others, and maximized windows stay clear of it. `deskpanel -q` stops it. A right click on an empty part: its
   screen, position (top, bottom, left, right: only sides at the desktop's edge), size, background (colour mode,
   system theme or a colour) and the desktop's colour mode (dark, light, system). Settings in `config/deskpanel.conf`: `Panel/Screen` (a connector such as `HDMI-A-1`, made the system's primary screen; default the primary one), `Panel/Position`
@@ -153,12 +154,12 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `config/desknotify.conf`: `Notify/Timeout` (6000), `Notify/Corner` (`top-right`, `top-left`, `bottom-right`,
   `bottom-left`).
 - `share/dbus/org.freedesktop.Notifications.service` - installed in `~/.local/share/dbus-1/services`, where D-Bus
-  finds it before the system's: D-Bus starts desknotify instead of mate-notification-daemon.
+  finds it before the system's: in the gsh desktop D-Bus starts desknotify, in MATE mate-notification-daemon
+  (through deskchoose).
 - `bin/deskicons` - the desktop: one window under all others across every screen, with the background (MATE's
   background settings: colour, picture and how it is placed) and an icon for each file of your Desktop folder,
-  plus Computer, Home, Network and Trash. It replaces caja's desktop (it turns
-  `org.mate.background show-desktop-icons` off; `install.sh --uninstall` turns it back on); caja stays the file
-  manager. Icons sit on a grid and never under a panel: the space docks reserve is kept free, and an icon that
+  plus Computer, Home, Network and Trash. It replaces caja's desktop: in the gsh desktop caja runs without its
+  desktop (`--no-desktop`) and stays the file manager. Icons sit on a grid and never under a panel: the space docks reserve is kept free, and an icon that
   ends up there (a panel moved, a screen gone) moves to the nearest free place. A click selects (Ctrl adds), a
   drag on empty space selects a rectangle, a double click or Enter opens, a drag moves the icons (onto Trash: to
   the trash; onto a folder: into it); Delete, F2 (rename) and Ctrl+A work. Files dropped from other programs (caja...)
@@ -168,14 +169,44 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   arrange by name, icon size (small, normal, large, extra large; Ctrl+wheel on the desktop too), the background
   settings. Places, size and the drop action in `config/deskicons.conf`; the first time it takes caja's.
   `deskicons -q` stops it.
+- `bin/deskwm` - the window manager, in place of marco: pure Xlib, Xft and Xrandr. It frames each window (title bar
+  with minimize, maximize and close, borders to size it by), moves and sizes them (the title bar or the borders;
+  Alt+drag anywhere moves, Alt+right drag sizes), focuses on click, keeps dialogs above their windows, the panel on top
+  and the desktop window at the bottom; minimize, maximize, fullscreen, workspaces, any number of screens (followed as
+  they are plugged in or out), and the standard hints (EWMH, ICCCM) the panel and programs use. A window dragged to
+  the top edge of a screen is maximized there, to the left or right edge it takes that half; an outline shows where
+  it goes while it is dragged, and dragging it away gives it its own size back. Keys are marco's own settings
+  (`org.mate.Marco`), followed as they change: Alt+Tab with icons, Alt+Space or a right click on the title bar for
+  the window menu (only what applies), Alt+F7/Alt+F8 move and size by the arrows, Alt+F4, and the rest of marco's
+  list; Alt+F1 opens deskmenu, Alt+F2 desklaunch. Not done: shading, renaming a workspace. Started by mate-session
+  as the session's window manager, it registers with it (so the session does not wait for it) and lets logging out
+  go on. `deskwm --replace` takes over from the window manager running (marco or another deskwm: the old one gives
+  every window back and ends), `deskwm -q` stops it. Colours follow the colour mode. Log: `~/.gshdesktop/deskwm.log`
+  (every key used, every window taken and let go, errors with the event that caused them).
+- `bin/deskwmstart` - the session's window manager: deskwm in the gsh desktop, marco (Linux Mint's
+  window-manager-launcher, or `marco --replace`) in MATE.
+- `bin/deskchoose` - runs a program in one kind of session only: `deskchoose --gsh PROG ARGS... [--mate PROG ARGS...]`.
+  The login manager names the session (`DESKTOP_SESSION=gshdesktop` for ours); the program of this session's kind
+  takes deskchoose's place, with none it ends quietly. Every autostart entry of ours goes through it (`--gsh`), and
+  so do MATE's own programs that ours replace (`--mate`, below), the file manager and the notification service.
+- `share/xsessions/gshdesktop.desktop` - the "gsh desktop" choice at the login screen (mate-session, installed by
+  root to `/usr/share/xsessions`); `share/icons/gsh-desktop.svg` is its icon there, installed to
+  `/usr/share/slick-greeter/badges/gshdesktop.svg`.
+- `share/applications/gsh-window-manager.desktop`, `gsh-file-manager.desktop` - mate-session's window manager
+  (deskwmstart) and file manager (caja, without its desktop in ours) components.
 - `share/gsh-deskicons.desktop` - starts the desktop at login, after 3 s.
 - `share/gsh-deskpanel.desktop` - starts the panel at login, after 4 s.
 - `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
 - `share/gsh-deskd.desktop` - the autostart entry: deskd starts at login, 2 s after the session, once the window
   manager runs. MATE's Startup Applications shows it and can turn it off.
-- `install.sh` - copies `bin/*` to `~/.local/bin`, the autostart entries to `~/.config/autostart` and the D-Bus
-  service file to `~/.local/share/dbus-1/services`; `install.sh --uninstall` stops the programs and removes them. The installed programs are copies: install again after
-  a change.
+- `install.sh` - copies `bin/*` to `~/.local/bin`, the autostart entries to `~/.config/autostart`, the session
+  components to `~/.local/share/applications` and the D-Bus service file to `~/.local/share/dbus-1/services`. It
+  sets up the two sessions: MATE's own programs that ours replace (mate-settings-daemon, mate-screensaver,
+  mate-power-manager, the volume and network icons, mate-panel) get user copies of their autostart entries run
+  through `deskchoose --mate`, and mate-session's window manager and file manager become the components above (mate-panel
+  leaves its required components and starts from its copy). What it changes is kept in `~/.gshdesktop`
+  (`*.before-gsh`); `install.sh --uninstall` stops the programs, puts it all back and removes the files, and prints the
+  `sudo rm` for the login screen's files. The installed programs are copies: install again after a change.
 
 ## Files
 
@@ -235,7 +266,8 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
 ## Design
 
 - Dark mode is required throughout.
-- X11 inside MATE first.
+- X11 only. Two sessions at login: ours, and MATE's untouched. Next toward a desktop that installs without MATE: its
+  own session manager, a password box for administrator actions (polkit), its own settings schemas.
 
 ## Status
 
@@ -250,6 +282,10 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
   pop-ups and their buttons tried by the user.
 - deskicons: runs on the live desktop (4 screens, the panel at the bottom), caja's places taken over; the clicks
   and menus are not yet tried by the user.
+- deskwm: in daily use as the gsh desktop's window manager (4 screens); frames, mouse, Alt+Tab, the window menu,
+  Alt+F4, Alt+F7/F8, edge snapping and `--replace` tried by the user. Other keys not yet pressed.
+- Two sessions: logging in to each tested; the gsh desktop starts in about 5 s (deskwm registers with
+  mate-session), with only our programs and caja without its desktop.
 - Not packaged yet, and not part of the gsh package.
 
 
