@@ -2879,7 +2879,7 @@ Private Sub MoveToMonitor(hClient As Client, sDir As String)
 
 End
 
-'' The next panel (dock) gets the keyboard
+'' The next panel (dock) or the desktop gets the keyboard, as marco does: the panels first, the desktop last
 Private Sub FocusPanel(bBack As Boolean)
 
   Dim aDocks As New Object[]
@@ -2888,6 +2888,9 @@ Private Sub FocusPanel(bBack As Boolean)
 
   For Each hClient In $aManaged
     If hClient.Kind = "dock" Then aDocks.Add(hClient)
+  Next
+  For Each hClient In $aManaged
+    If hClient.Kind = "desktop" Then aDocks.Add(hClient)
   Next
   If aDocks.Count = 0 Then Return
   i = aDocks.Find($hActive)
