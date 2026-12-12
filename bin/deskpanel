@@ -24,6 +24,9 @@
 ' that wants a password again (it changed) asks for it: the panel does what nm-applet did, which can be turned off.
 ' While the internet is not there (limited, a login page, none), NetworkManager is asked to look again every 30 s and
 ' when the pop-up opens: by itself it looks only every few minutes, so the internet came back long before it showed.
+' The panel then also looks itself: it fetches NetworkManager's check address the ordinary way (curl). NetworkManager
+' ties its check to one device, which fails where the answer comes back by another (two ports on one network), so it
+' says "limited" while the internet works; the panel's answer wins: online, a login page, or none.
 '
 ' The sound button (before the tray, when pactl is there: PipeWire or PulseAudio) shows the volume of the default
 ' output: a click opens the slider, mute and the outputs to choose from; the wheel makes it louder or softer by 5 %,
@@ -154,6 +157,10 @@ Private $hNetRestart As Timer
 Private $hNetRescan As Timer                            ' the Wi-Fi list again, a moment after a scan was asked for
 Private $hNetCheck As Timer                             ' while the internet is not there: NetworkManager looks again
 Private $hNetChecking As Process                        ' nmcli networking connectivity check, while it runs
+Private $hOwnCheck As Process                           ' the panel's own internet check (curl), while it runs
+Private $sOwnOut As String                              ' its output so far
+Private $sOwnCheck As String                            ' its answer: "" (none yet), online, portal, none
+Private $aCheckUri As String[]                          ' NetworkManager's check address and expected answer
 Private $fNetHidden As Float
 Private $iNetButton As Integer
 Private $bNetAsking As Boolean                          ' a question of ours is open: the pop-up does not close for it
@@ -2321,8 +2328,82 @@ End
 '' Ask NetworkManager to look at the internet now (it answers in a few seconds; its change comes by nmcli monitor)
 Private Sub NetCheckNow()
 
+  OwnCheckNow()
   If $hNetChecking Then Return
   Try $hNetChecking = Exec ["setpriv", "--pdeathsig", "TERM", "nmcli", "networking", "connectivity", "check"] As "NetChecking"
+
+End
+
+'' The panel's own look at the internet: NetworkManager's check address fetched the ordinary way, not tied to a device
+Private Sub OwnCheckNow()
+
+  If $hOwnCheck Or If Not System.Find("curl") Then Return
+  If Not $aCheckUri Then $aCheckUri = CheckUri()
+  $sOwnOut = ""
+  Try $hOwnCheck = Exec ["setpriv", "--pdeathsig", "TERM", "curl", "-s", "-m", "8", "-o", "-", "-w", "\n%{http_code}", $aCheckUri[0]] For Read As "OwnCheck"
+
+End
+
+Public Sub OwnCheck_Read()
+
+  $sOwnOut &= Read #Last, Lof(Last)
+
+End
+
+'' Online: the expected answer (204 empty, or 200 with NetworkManager's response text); a portal: another page or a
+'' redirection; none: no answer
+Public Sub OwnCheck_Kill()
+
+  Dim iLast As Integer = RInStr($sOwnOut, "\n")
+  Dim sCode, sBody As String
+
+  $hOwnCheck = Null
+  If iLast Then
+    sCode = Trim(Mid($sOwnOut, iLast + 1))
+    sBody = Left($sOwnOut, iLast - 1)
+  Endif
+  If sCode = "204" Or If (sCode = "200" And InStr(sBody, $aCheckUri[1]) > 0) Then
+    $sOwnCheck = "online"
+  Else If sCode Begins "3" Or If sCode = "200" Then
+    $sOwnCheck = "portal"
+  Else
+    $sOwnCheck = "none"
+  Endif
+  NetRead()
+  If $hNetWin And If $hNetWin.Visible Then NetFill()
+
+End
+
+'' NetworkManager's check address and expected answer: the [connectivity] uri= and response= of its settings files,
+'' the last read winning, as NetworkManager reads them
+Private Sub CheckUri() As String[]
+
+  Dim aFiles As New String[]
+  Dim sDir, sFile, sText, sLine As String
+  Dim sUri As String = "http://connectivity-check.ubuntu.com/"
+  Dim sResponse As String = "NetworkManager is online"
+  Dim bIn As Boolean
+
+  For Each sDir In ["/usr/lib/NetworkManager/conf.d", "/run/NetworkManager/conf.d", "/etc/NetworkManager/conf.d"]
+    If Not IsDir(sDir) Then Continue
+    For Each sFile In Dir(sDir, "*.conf").Sort()
+      aFiles.Add(sDir &/ sFile)
+    Next
+  Next
+  aFiles.Add("/etc/NetworkManager/NetworkManager.conf")
+  For Each sFile In aFiles
+    sText = ""
+    Try sText = File.Load(sFile)
+    bIn = False
+    For Each sLine In Split(sText, "\n", "", True)
+      sLine = Trim(sLine)
+      If sLine Begins "[" Then bIn = sLine = "[connectivity]"
+      If Not bIn Then Continue
+      If sLine Begins "uri=" Then sUri = Trim(Mid(sLine, 5))
+      If sLine Begins "response=" Then sResponse = Trim(Mid(sLine, 10))
+    Next
+  Next
+  Return [sUri, sResponse]
 
 End
 
@@ -2450,12 +2531,26 @@ Private Sub NetRead()
   Dim iSignal As Integer = -1
   Dim aTips As New String[]
   Dim cExternal As New Collection
+  Dim sNmConnectivity As String
+  Dim bOwn As Boolean
 
   If Not $hNet Then Return
   aGeneral = Nm(["-f", "STATE,CONNECTIVITY", "general"])
   If aGeneral.Count And If aGeneral[0].Count >= 2 Then
     sState = aGeneral[0][0]
     sConnectivity = aGeneral[0][1]
+  Endif
+  sNmConnectivity = sConnectivity
+  If ["limited", "portal", "none"].Exist(sConnectivity) Then   ' NetworkManager says no: the panel's own look decides
+    If Not $sOwnCheck Then OwnCheckNow()
+    If $sOwnCheck = "online" Then
+      sConnectivity = "full"
+      bOwn = True
+    Else If $sOwnCheck = "portal" Then
+      sConnectivity = "portal"
+    Endif
+  Else
+    $sOwnCheck = ""
   Endif
   For Each aDev In Nm(["-f", "DEVICE,TYPE,STATE,CONNECTION", "device"])
     If aDev.Count < 4 Then Continue
@@ -2498,7 +2593,7 @@ Private Sub NetRead()
     If aRoute[1] Then sTip &= "\n" & aRoute[1] & " on " & aRoute[0]
     Select Case sConnectivity
       Case "full"
-        sTip &= "\nInternet: yes"
+        sTip &= "\nInternet: yes" & If(bOwn, " (NetworkManager's own check says " & sNmConnectivity & ")", "")
       Case "limited", "none"
         sTip &= "\nInternet: no (the local network only)"
       Case "portal"
@@ -2512,8 +2607,8 @@ Private Sub NetRead()
     $hNet.Foreground = TextColor()
   Endif
   $hNet.Tooltip = sTip
-  If sState And If aRoute[0] And If ["limited", "portal", "none"].Exist(sConnectivity) Then
-    If Not $hNetCheck.Enabled Then $hNetCheck.Start()   ' look again until it is back
+  If sState And If aRoute[0] And If ["limited", "portal", "none"].Exist(sNmConnectivity) Then
+    If Not $hNetCheck.Enabled Then $hNetCheck.Start()   ' look again until it is back (also the panel's own look)
   Else
     $hNetCheck.Stop()
   Endif
