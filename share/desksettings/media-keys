@@ -16,6 +16,10 @@
 '   logout                                MATE's log out dialog
 '   eject                                 eject the disc
 '   touchpad                              the touchpad on or off (MATE's setting, which the mouse plugin follows)
+' And the radio keys, which MATE's settings do not have (always grabbed, by their key names):
+'   XF86RFKill (airplane mode)            every radio off (rfkill) when any is on, else every radio on again
+'   XF86WLAN, XF86Bluetooth, XF86WWAN     Wi-Fi, Bluetooth or mobile broadband alone, the same way
+'                                         a notification says what happened, also when a hardware switch keeps a radio off
 ' Not done: the magnifier, screen reader and on-screen keyboard keys.
 '
 ' While mate-settings-daemon's own media-keys plugin is on, it grabs nothing (MATE does; a key has one grabber).
@@ -23,9 +27,9 @@
 ' For tests:
 '   desksettings --run media-keys List           each key: its name, the keycodes and modifiers it is grabbed as
 '   desksettings --run media-keys Players        the MPRIS players and their state
-'   desksettings --run media-keys Press <name>   do what the key does (volume-up, play...), as if pressed
+'   desksettings --run media-keys Press <name>   do what the key does (volume-up, play, airplane...), as if pressed
 '
-' Needs pactl (PipeWire or PulseAudio), busctl, notify-send.
+' Needs pactl (PipeWire or PulseAudio), busctl, notify-send; rfkill for the radio keys.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -324,6 +328,12 @@ Private Sub Keys() As String[][]
     If Not sValue Or If LCase(sValue) = "disabled" Then Continue
     aList.Add([sName, sValue])
   Next
+  If System.Find("rfkill") Then                         ' the radio keys: not in MATE's settings
+    aList.Add(["airplane", "XF86RFKill"])
+    aList.Add(["wlan", "XF86WLAN"])
+    aList.Add(["bluetooth", "XF86Bluetooth"])
+    aList.Add(["wwan", "XF86WWAN"])
+  Endif
   Return aList
 
 End
@@ -395,7 +405,65 @@ Private Sub DoKey(sName As String)
       Launch(["eject"])
     Case "touchpad"
       Run(["gsettings", "set", "org.mate.peripherals-touchpad", "touchpad-enabled", If(Gs("org.mate.peripherals-touchpad", "touchpad-enabled") = "true", "false", "true")])
+    Case "airplane"
+      Radio("all")
+    Case "wlan", "bluetooth", "wwan"
+      Radio(sName)
   End Select
+
+End
+
+' ---------------------------------------------------------------- radios
+
+'' Every radio (sType "all", the airplane key) or one kind: off when any of them is on, else on; a notification says so
+Private Sub Radio(sType As String)
+
+  Dim sOut, sLine, sWhat, sText, sIcon As String
+  Dim aWords As String[]
+  Dim bAny, bOn, bHard As Boolean
+
+  Try Exec ["rfkill", "-n", "-o", "TYPE,SOFT,HARD"] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    aWords = Split(sLine, " ", "", True)
+    If aWords.Count < 3 Then Continue
+    If sType <> "all" And If aWords[0] <> sType Then Continue
+    bAny = True
+    If aWords[2] = "blocked" Then bHard = True
+    If aWords[1] = "unblocked" And If aWords[2] = "unblocked" Then bOn = True
+  Next
+  Select Case sType
+    Case "wlan"
+      sWhat = "Wi-Fi"
+      sIcon = "network-wireless"
+    Case "bluetooth"
+      sWhat = "Bluetooth"
+      sIcon = "bluetooth"
+    Case "wwan"
+      sWhat = "Mobile broadband"
+      sIcon = "network-cellular"
+    Case Else
+      sWhat = "Airplane mode"
+      sIcon = "airplane-mode"
+  End Select
+  If Not bAny Then
+    RadioNote(sIcon, If(sType = "all", "No radios to turn off", "No " & sWhat & " here"))
+    Return
+  Endif
+  Run(["rfkill", If(bOn, "block", "unblock"), sType])
+  If sType = "all" Then
+    sText = If(bOn, "Airplane mode on: every radio off", "Airplane mode off: radios on")
+  Else
+    sText = sWhat & If(bOn, " off", " on")
+  Endif
+  If Not bOn And If bHard Then sText &= " (a hardware switch keeps one off)"
+  RadioNote(sIcon, sText)
+  Note(LCase(Left(sText)) & Mid(sText, 2))
+
+End
+
+Private Sub RadioNote(sIcon As String, sText As String)
+
+  Launch(["notify-send", "-a", "Radios", "-i", sIcon, "-t", "2500", "-h", "string:x-canonical-private-synchronous:desksettings-radio", sText])
 
 End
 

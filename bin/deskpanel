@@ -17,8 +17,9 @@
 ' The network button (when nmcli is there) shows the connection of the default route: wired, Wi-Fi and its signal,
 ' limited, offline. A click opens every device by kind with Connect or Disconnect, Wi-Fi with its switch and networks
 ' (a new secured one asks its password), mobile broadband, Bluetooth, VPNs, the devices of other programs (shown only),
-' the Networking switch and Reset Network (off, then on again by itself), Network Settings. A right click: Wi-Fi on or
-' off, networking on or off, reset, settings. It follows every change (nmcli monitor), with a notification when a
+' Airplane mode (every radio off by rfkill, when the computer has radios), the Networking switch and Reset Network (off,
+' then on again by itself), Network Settings. A right click: Wi-Fi on or off, airplane mode, networking on or off,
+' reset, settings. It follows every change (nmcli monitor), with a notification when a
 ' connection comes up or goes down (not the members of a bridge, nor the bridges of Docker or libvirt). A saved network
 ' that wants a password again (it changed) asks for it: the panel does what nm-applet did, which can be turned off.
 ' While the internet is not there (limited, a login page, none), NetworkManager is asked to look again every 30 s and
@@ -2585,6 +2586,7 @@ Public Sub Net_Menu()
 
   Dim hMenu, hItem As Menu
   Dim aRadio As String[][]
+  Dim aState As Boolean[]
 
   hMenu = New Menu($hWin, True)
   aRadio = Nm(["-f", "WIFI-HW,WIFI", "radio"])
@@ -2592,6 +2594,12 @@ Public Sub Net_Menu()
     hItem = New Menu(hMenu) As "NetMenu"
     hItem.Text = If(aRadio[0][1] = "enabled", "Turn Wi-Fi Off", "Turn Wi-Fi On")
     hItem.Tag = If(aRadio[0][1] = "enabled", "wifi-off", "wifi-on")
+  Endif
+  aState = Radios()
+  If aState[0] Then
+    hItem = New Menu(hMenu) As "NetMenu"
+    hItem.Text = If(aState[1], "Turn Airplane Mode Off", "Turn Airplane Mode On")
+    hItem.Tag = If(aState[1], "airplane-off", "airplane-on")
   Endif
   hItem = New Menu(hMenu) As "NetMenu"
   hItem.Text = If(NetworkingOn(), "Turn Networking Off…", "Turn Networking On")
@@ -2624,7 +2632,49 @@ Public Sub NetMenu_Click()
       NetAll(False)
     Case "reset"
       NetReset()
+    Case "airplane-on"
+      Airplane(True)
+    Case "airplane-off"
+      Airplane(False)
   End Select
+
+End
+
+'' The radios (rfkill): [any radio there, every one off (airplane mode)]
+Private Sub Radios() As Boolean[]
+
+  Dim sOut, sLine As String
+  Dim aWords As String[]
+  Dim bAny As Boolean
+  Dim bAllOff As Boolean = True
+
+  If Not System.Find("rfkill") Then Return [False, False]
+  Try Exec ["rfkill", "-n", "-o", "SOFT,HARD"] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    aWords = Split(sLine, " ", "", True)
+    If aWords.Count < 2 Then Continue
+    bAny = True
+    If aWords[0] = "unblocked" And If aWords[1] = "unblocked" Then bAllOff = False
+  Next
+  Return [bAny, bAny And bAllOff]
+
+End
+
+'' Airplane mode on (every radio off) or off (every radio on again), with a notification
+Private Sub Airplane(bOn As Boolean)
+
+  Dim sOut As String
+
+  Try Exec ["rfkill", If(bOn, "block", "unblock"), "all"] To sOut
+  Exec ["notify-send", "-a", "Radios", "-i", "airplane-mode", "-t", "2500", "-h", "string:x-canonical-private-synchronous:desksettings-radio", If(bOn, "Airplane mode on: every radio off", "Airplane mode off: radios on")]
+  If $hNetWin And If $hNetWin.Visible Then NetFill()
+
+End
+
+Public Sub NetAirplane_Click()
+
+  If $bFilling Then Return
+  Airplane(Last.Value)
 
 End
 
@@ -2763,6 +2813,7 @@ Private Sub NetFill()
   Dim cSeen As New Collection
   Dim sSsid As String
   Dim aRoute As String[] = DefaultRoute()
+  Dim aState As Boolean[]
 
   $hNetWin.Children.Clear()
   $hNetWifi = Null
@@ -2889,6 +2940,20 @@ Private Sub NetFill()
   If $iNetGaps = 0 Then
     NetLabel($hNetWin, "No network devices").Height = 28
     $iNetH += 28
+    Inc $iNetGaps
+  Endif
+  ' airplane mode: every radio off (rfkill), when there are radios
+  aState = Radios()
+  If aState[0] Then
+    hCheck = New CheckBox($hNetWin) As "NetAirplane"
+    hCheck.Text = "Airplane mode"
+    hCheck.Font = Font["Bold"]
+    hCheck.Height = 26
+    hCheck.Tooltip = "Every radio off: Wi-Fi, Bluetooth, mobile broadband"
+    $bFilling = True
+    hCheck.Value = aState[1]
+    $bFilling = False
+    $iNetH += 26
     Inc $iNetGaps
   Endif
   ' networking as a whole: on or off, and a reset (off, then on again by itself)
