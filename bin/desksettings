@@ -9,7 +9,22 @@
 ' (mice and touchpads), shortcuts (your own keyboard shortcuts),
 ' media-keys (volume, player and program keys), xrdb (the X resources' colours, from the colour mode or a theme),
 ' clipboard (keeps what you copied when the program closes), housekeeping (the low disk space warning, the
-' thumbnail cleanup), and more to come.
+' thumbnail cleanup).
+'
+' It replaces mate-settings-daemon: at its start it turns it off from the next login (a disabled copy of its autostart
+' entry in ~/.config/autostart, marked X-GshDesktop-Disabled=desksettings; ./install.sh --uninstall deletes it). The
+' one running is left alone: mate-session would start it again at once (X-MATE-AutoRestart), and meanwhile each
+' plugin waits while MATE's own for its area is on. Elsewhere: airplane mode (MATE's rfkill plugin) is the media-keys
+' plugin's radio keys and deskpanel's switch; the background is deskicons'. Not done, of mate-settings-daemon's
+' plugins (none in use here, 2026-12-11):
+'   a11y-keyboard   sticky, slow, bounce, mouse and toggle keys (XKB AccessX) from org.mate.accessibility-keyboard;
+'                   without it they stay as the X server starts them: off
+'   typing-break    starts mate-typing-monitor (rest breaks) when org.mate.typing-break is on; it can be put in
+'                   Startup Applications by itself
+'   smartcard       locks or logs out when a smart card is pulled out (org.mate.peripherals-smartcard removal-action);
+'                   logging in with a card is PAM's, not this
+'   sound           refreshes PulseAudio's cached event sounds when the sound theme changes
+'   a11y-settings, the magnifier, screen reader and on-screen keyboard keys
 '
 '   desksettings [segment]              run it (at login)
 '   desksettings -q [segment]           stop it
@@ -124,6 +139,7 @@ Public Sub Main()
   Signal[Signal.SIGINT].Catch
   Signal[Signal.SIGHUP].Catch
   Note("started, segment " & $sSegment)
+  MateSettingsOff()
   StartAll()
 
 End
@@ -340,6 +356,26 @@ Private Sub Finish()
   StopAll()
   If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
   Try Kill $sStateFile
+
+End
+
+'' mate-settings-daemon: turned off from the next login (a disabled copy of its entry, marked as ours). Not stopped
+'' now: mate-session starts it again at once (X-MATE-AutoRestart=true)
+Private Sub MateSettingsOff()
+
+  Dim sAuto As String = If(Env["XDG_CONFIG_HOME"], Env["XDG_CONFIG_HOME"], User.Home &/ ".config") &/ "autostart"
+  Dim sEntry As String = sAuto &/ "mate-settings-daemon.desktop"
+  Dim sSystem As String = "/etc/xdg/autostart/mate-settings-daemon.desktop"
+  Dim sText As String
+
+  If Not Exist(sEntry) And If Exist(sSystem) Then
+    Try sText = File.Load(sSystem)
+    If sText Then
+      If Not IsDir(sAuto) Then Try Exec ["mkdir", "-p", sAuto] Wait
+      Try File.Save(sEntry, sText & If(sText Ends "\n", "", "\n") & "X-MATE-Autostart-enabled=false\nX-GshDesktop-Disabled=desksettings\n")
+      If Not Error Then Note("mate-settings-daemon turned off from the next login (" & sEntry & ")")
+    Endif
+  Endif
 
 End
 
