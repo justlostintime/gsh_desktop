@@ -26,7 +26,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   power button opens a box asking what to do (Shut Down, Restart, Suspend, Log Out, Cancel; `deskmenu --power`),
   the suspend and hibernate keys do `Power/SuspendKey` / `Power/HibernateKey` (suspend, hibernate, ask, nothing; at
   first what MATE did); the lid stays logind's. deskscreen locks the screen before any sleep.
-- `bin/desksettings` - the settings daemon, in place of mate-settings-daemon, one area at a time. Its plugins are gsh
+- `bin/desksettings` - the settings daemon, in place of mate-settings-daemon, which it turns off from the next login
+  (a disabled copy of its autostart entry; `--uninstall` deletes it). Not done, none in use here: the accessibility
+  keys (sticky, slow, bounce, mouse, toggle keys), typing break, the smartcard removal action, the event sound
+  refresh, the magnifier, screen reader and on-screen keyboard keys. Its plugins are gsh
   scripts (`share/desksettings/`, installed to `~/.local/share/gsh-desktop/desksettings/`; your own or your copy in
   `~/.gshdesktop/plugins/` comes first) that gb.scripter compiles and loads into desksettings' process; each has
   `Start(Host)` and `Stop()`, and `Host` gives it the log (`~/.gshdesktop/desksettings.log`), its settings and
