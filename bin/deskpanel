@@ -181,6 +181,8 @@ Private $sDeskdSeen As String                           ' deskd's pid last seen 
 Private $aDeskdTimes As New Float[]                     ' when it was started again
 Private $sDeskdGaveUp As String                         ' the pid it died with when the panel gave up on it
 Private $hTick As Timer
+Private $sLayout As String                              ' the screens' places and sizes when the panel was placed
+Private $sLayoutSeen As String                          ' a different layout seen at the last tick
 Private $sDrawn As String                               ' what the buttons show now: redraw only when it changes
 Private $bFilling As Boolean                            ' setting a toggle button's Value raises Click: not a user's click
 Private $bMenuOpen As Boolean                           ' a window button's menu is open: no redraw deletes that button
@@ -371,6 +373,7 @@ Private Sub MakeWindow()
   Dim iItem As Integer
 
   ReadOutputs()
+  $sLayout = Layout()
   iScreen = -1
   If $hConf["Panel/Screen", ""] Then iScreen = $aOutputs.Find($hConf["Panel/Screen", ""])
   If iScreen < 0 Then iScreen = $aOutputs.Find($sPrimary)   ' none chosen, or that screen is gone: the primary
@@ -729,6 +732,19 @@ Public Sub PanelScreen_Click()
   $hConf["Panel/Screen"] = $aOutputs[iScreen]
   SetPrimary($aOutputs[iScreen])
   Restart()
+
+End
+
+'' The screens' places and sizes, "x,y,w,h" each
+Private Sub Layout() As String
+
+  Dim hScreen As Screen
+  Dim sLayout As String
+
+  For Each hScreen In Screens
+    sLayout &= CStr(hScreen.X) & "," & CStr(hScreen.Y) & "," & CStr(hScreen.Width) & "," & CStr(hScreen.Height) & " "
+  Next
+  Return Trim(sLayout)
 
 End
 
@@ -1304,6 +1320,16 @@ End
 
 Public Sub Tick_Timer()
 
+  Dim sLayout As String = Layout()
+
+  If sLayout <> $sLayout Then                           ' the screens changed (a layout set after the panel started,
+    If sLayout = $sLayoutSeen Then                      ' a screen plugged in): placed again, once it held for a second
+      Error "deskpanel: the screens changed (" & sLayout & "): placed again"
+      Restart()
+      Return
+    Endif
+    $sLayoutSeen = sLayout
+  Endif
   If $bVertical Then
     $hClock.Text = Format(Now, "hh") & "\n" & Format(Now, "nn")   ' narrow: the time in two lines
   Else

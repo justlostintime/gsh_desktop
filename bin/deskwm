@@ -32,10 +32,12 @@
 ' SPDX-License-Identifier: GPL-2.0-or-later
 
 Use "gb.signal"
+Use "gb.dbus"
 
 Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
 Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
 Extern poll(pFds As Pointer, iCount As Long, iTimeout As Integer) As Integer In "libc:6"
+Extern unsetenv(sName As String) As Integer In "libc:6"
 Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
 Extern XCloseDisplay(hDisplay As Pointer) As Integer In "libX11:6"
 Extern XConnectionNumber(hDisplay As Pointer) As Integer In "libX11:6"
@@ -154,6 +156,8 @@ Private Const Sticky As Integer = -1                    ' on every workspace
 Private $pDisplay As Pointer
 Private $iScreen As Integer
 Private $iRoot As Long
+Private $sSmClient As String                            ' our client of the session manager (mate-session), when it started us
+Private $hSmWatch As DBusObserver                       ' its signals to us: QueryEndSession, EndSession, CancelEndSession, Stop
 Private $iCheck As Long                                 ' our own window: the WM_S0 owner, _NET_SUPPORTING_WM_CHECK
 Private $iNoFocus As Long                               ' shown off the screen: holds the focus when no window has it
 Private $pVisual As Pointer
@@ -311,6 +315,7 @@ Public Sub Main()
   Setup()
   ManageExisting()
   Note("managing " & CStr($aManaged.Count) & " windows on " & CStr($aMonitors.Count) & " screens, " & CStr($iDesktops) & " workspaces")
+  SessionRegister()
   Run()
   Finish()
   Quit 0
@@ -321,6 +326,39 @@ Public Sub Application_Signal(iSignal As Integer)
 
   Note("stopped by signal " & CStr(iSignal))
   $bQuit = True
+
+End
+
+'' Started by the session manager (mate-session: DESKTOP_AUTOSTART_ID): registered with it over D-Bus, as a window
+'' manager must be: it waits for that before it starts the rest of the session (30 seconds, else). Logging out, it
+'' asks whether we may end: yes. The id is not passed on to the programs we start
+Private Sub SessionRegister()
+
+  Dim sId As String = Env["DESKTOP_AUTOSTART_ID"]
+
+  If Not sId Then Return
+  unsetenv("DESKTOP_AUTOSTART_ID")
+  $sSmClient = DBus["org.gnome.SessionManager"]["/org/gnome/SessionManager", "org.gnome.SessionManager"].RegisterClient("deskwm", sId)
+  $hSmWatch = New DBusObserver(DBus.Session, DBus.Signal, $sSmClient, "*", "org.gnome.SessionManager.ClientPrivate", "*") As "SmWatch"
+  Note("registered with the session manager (" & $sSmClient & ")")
+
+Catch
+  Note("the session manager did not take us: " & Error.Text)
+
+End
+
+Public Sub SmWatch_Message()
+
+  Select Case $hSmWatch.Message.Member
+    Case "QueryEndSession", "EndSession"                ' logging out: we may end
+      DBus.Session._CallMethod("org.gnome.SessionManager", $sSmClient, "org.gnome.SessionManager.ClientPrivate", "EndSessionResponse", "bs", "", [True, ""])   ' (not introspectable: called directly)
+    Case "Stop"
+      Note("the session manager stops us")
+      $bQuit = True
+  End Select
+
+Catch
+  Note("error: " & Error.Text & " in SmWatch_Message")
 
 End
 
