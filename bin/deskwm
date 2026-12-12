@@ -156,6 +156,7 @@ Private Const Sticky As Integer = -1                    ' on every workspace
 Private $pDisplay As Pointer
 Private $iScreen As Integer
 Private $iRoot As Long
+Private $aEdgeWins As New Long[]                        ' the outline of where a window dragged to a screen's edge goes
 Private $sSmClient As String                            ' our client of the session manager (mate-session), when it started us
 Private $hSmWatch As DBusObserver                       ' its signals to us: QueryEndSession, EndSession, CancelEndSession, Stop
 Private $iCheck As Long                                 ' our own window: the WM_S0 owner, _NET_SUPPORTING_WM_CHECK
@@ -1259,13 +1260,13 @@ Private Sub SendConfigure(hClient As Client)
 
 End
 
-Private Sub Maximize(hClient As Client, bH As Boolean, bV As Boolean, Optional bKeepSave As Boolean)
+Private Sub Maximize(hClient As Client, bH As Boolean, bV As Boolean, Optional bKeepSave As Boolean, Optional iMon As Integer = -1)
 
   Dim aWork As Integer[]
   Dim iX, iY, iW, iH As Integer
 
   If Not hClient.Framed Or hClient.Fullscreen Then Return
-  If (bH Or bV) And Not (hClient.MaxH Or hClient.MaxV) And Not bKeepSave Then
+  If (bH Or bV) And Not (hClient.MaxH Or hClient.MaxV) And Not hClient.Tiled And Not bKeepSave Then
     hClient.SaveX = hClient.X
     hClient.SaveY = hClient.Y
     hClient.SaveW = hClient.W
@@ -1273,7 +1274,9 @@ Private Sub Maximize(hClient As Client, bH As Boolean, bV As Boolean, Optional b
   Endif
   hClient.MaxH = bH
   hClient.MaxV = bV
-  aWork = $aWork[MonitorAt(hClient.X + (hClient.W + hClient.L + hClient.R) \ 2, hClient.Y + (hClient.H + hClient.T + hClient.B) \ 2)]
+  hClient.Tiled = False
+  If iMon < 0 Then iMon = MonitorAt(hClient.X + (hClient.W + hClient.L + hClient.R) \ 2, hClient.Y + (hClient.H + hClient.T + hClient.B) \ 2)
+  aWork = $aWork[iMon]
   iX = hClient.SaveX
   iW = hClient.SaveW
   iY = hClient.SaveY
@@ -2173,8 +2176,10 @@ Private Sub Drag(hClient As Client, iDir As Integer, iStartX As Integer, iStartY
   Dim fRatio As Float
   Dim sCursor As String = If(iDir = 8, "move", CStr(iDir))
   Dim iKeysym As Long
-  Dim bMaxH, bMaxV As Boolean
+  Dim bMaxH, bMaxV, bTiled, bRestore As Boolean
   Dim iKX, iKY As Integer                               ' how far the arrows went
+  Dim sEdge, sShown As String                           ' the screen's edge the pointer is at (n, w, e), the one outlined
+  Dim iEdgeX, iEdgeY As Integer                         ' where the pointer was then
 
   If XGrabPointer($pDisplay, $iRoot, 0, ButtonPressMask Or ButtonReleaseMask Or PointerMotionMask, 1, 1, 0, $cCursors[sCursor], $iTime) <> 0 Then Return
   XGrabKeyboard($pDisplay, $iRoot, 0, 1, 1, $iTime)
@@ -2190,13 +2195,9 @@ Private Sub Drag(hClient As Client, iDir As Integer, iStartX As Integer, iStartY
   iHS = hClient.H
   bMaxH = hClient.MaxH
   bMaxV = hClient.MaxV
-  If iDir = 8 And (hClient.MaxH Or hClient.MaxV) Then   ' a maximized window dragged: its own size again, under the pointer
-    fRatio = (iStartX - hClient.X) / Max(1, hClient.W + hClient.L + hClient.R)
-    hClient.MaxH = False
-    hClient.MaxV = False
-    Place(hClient, iStartX - CInt(fRatio * (hClient.SaveW + hClient.L + hClient.R)), hClient.Y, hClient.SaveW, hClient.SaveH)
-    WriteState(hClient)
-  Endif
+  bTiled = hClient.Tiled
+  ' a maximized or tiled window gets its own size again once it is really dragged (not at a click on its title)
+  bRestore = Not bKeys And iDir = 8 And (hClient.MaxH Or hClient.MaxV Or hClient.Tiled)
   iX0 = hClient.X
   iY0 = hClient.Y
   iW0 = hClient.W
@@ -2209,7 +2210,30 @@ Private Sub Drag(hClient As Client, iDir As Integer, iStartX As Integer, iStartY
       Wend
       If bKeys Then Continue                            ' from the keyboard: the pointer does nothing
       If (Int@($pDrag + 80) And ButtonsMask) = 0 Then Break
+      If bRestore Then
+        If Abs(Int@($pDrag + 72) - iStartX) + Abs(Int@($pDrag + 76) - iStartY) < 6 Then Continue
+        bRestore = False                                ' its own size again, under the pointer as it was
+        fRatio = (iStartX - hClient.X) / Max(1, hClient.W + hClient.L + hClient.R)
+        hClient.MaxH = False
+        hClient.MaxV = False
+        hClient.Tiled = False
+        Place(hClient, iStartX - CInt(fRatio * (hClient.SaveW + hClient.L + hClient.R)), hClient.Y, hClient.SaveW, hClient.SaveH)
+        WriteState(hClient)
+        iX0 = hClient.X
+        iY0 = hClient.Y
+        iW0 = hClient.W
+        iH0 = hClient.H
+      Endif
       DragTo(hClient, iDir, iX0, iY0, iW0, iH0, Int@($pDrag + 72) - iStartX, Int@($pDrag + 76) - iStartY)
+      If iDir = 8 And CanResize(hClient) Then
+        sEdge = EdgeAt(Int@($pDrag + 72), Int@($pDrag + 76))
+        If sEdge <> sShown Then
+          ShowEdge(sEdge, Int@($pDrag + 72), Int@($pDrag + 76))
+          sShown = sEdge
+          iEdgeX = Int@($pDrag + 72)
+          iEdgeY = Int@($pDrag + 76)
+        Endif
+      Endif
     Else If iType = 5 Then                              ' ButtonRelease
       If Not bKeys Then Break
     Else If iType = 4 Then                              ' ButtonPress: the end of a move from the keyboard
@@ -2221,6 +2245,8 @@ Private Sub Drag(hClient As Client, iDir As Integer, iStartX As Integer, iStartY
         Case &HFF1B&                                    ' Escape: as it was
           hClient.MaxH = bMaxH
           hClient.MaxV = bMaxV
+          hClient.Tiled = bTiled
+          sShown = ""
           Place(hClient, iXS, iYS, iWS, iHS)
           WriteState(hClient)
           Break
@@ -2242,6 +2268,14 @@ Private Sub Drag(hClient As Client, iDir As Integer, iStartX As Integer, iStartY
   Until Not $cClients.Exist(CStr(hClient.Win))
   XUngrabKeyboard($pDisplay, $iTime)
   XUngrabPointer($pDisplay, $iTime)
+  ShowEdge("", 0, 0)
+  If sShown And If $cClients.Exist(CStr(hClient.Win)) Then   ' let go at a screen's edge: full screen, or half of it
+    If sShown = "n" Then
+      Maximize(hClient, True, True, False, MonitorAt(iEdgeX, iEdgeY))
+    Else
+      PlaceIn(hClient, sShown, True, MonitorAt(iEdgeX, iEdgeY))
+    Endif
+  Endif
 
 End
 
@@ -2271,6 +2305,68 @@ Private Sub DragTo(hClient As Client, iDir As Integer, iX0 As Integer, iY0 As In
     If iDir = 0 Or iDir = 1 Or iDir = 2 Then iY = iY0 + iH0 - iH
     Place(hClient, iX, iY, iW, iH)
   Endif
+  XFlush($pDisplay)
+
+End
+
+'' The edge of its screen the pointer is at while a window is dragged: n (the top: full screen), w or e (the left
+'' or right half), or ""
+Private Sub EdgeAt(iX As Integer, iY As Integer) As String
+
+  Dim aMon As Integer[] = $aMonitors[MonitorAt(iX, iY)]
+
+  If iY <= aMon[1] + 1 Then Return "n"
+  If iX <= aMon[0] + 1 Then Return "w"
+  If iX >= aMon[0] + aMon[2] - 2 Then Return "e"
+
+End
+
+'' The outline of where the window goes when let go at that edge: four thin bars in the highlight colour, above all;
+'' "" takes it away
+Private Sub ShowEdge(sEdge As String, iX As Integer, iY As Integer)
+
+  Dim aWork As Integer[]
+  Dim iL, iT, iW, iH, i As Integer
+  Dim pAttr As Pointer
+  Dim Thick As Integer = 4                              ' the outline's width
+
+  If $aEdgeWins.Count = 0 Then
+    pAttr = Alloc(112)                                  ' XSetWindowAttributes
+    Int@(pAttr + 88) = 1
+    For i = 0 To 3
+      $aEdgeWins.Add(XCreateSimpleWindow($pDisplay, $iRoot, 0, 0, 1, 1, 0, 0, Pixel("HIGHLIGHT")))
+      XChangeWindowAttributes($pDisplay, $aEdgeWins[i], 512, pAttr)   ' CWOverrideRedirect
+    Next
+    Free(pAttr)
+  Endif
+  If Not sEdge Then
+    For i = 0 To 3
+      XUnmapWindow($pDisplay, $aEdgeWins[i])
+    Next
+    XFlush($pDisplay)
+    Return
+  Endif
+  aWork = $aWork[MonitorAt(iX, iY)]
+  iL = aWork[0]
+  iT = aWork[1]
+  iW = aWork[2]
+  iH = aWork[3]
+  If sEdge = "w" Then iW = iW \ 2
+  If sEdge = "e" Then
+    iL += iW - iW \ 2
+    iW = iW \ 2
+  Endif
+  For i = 0 To 3
+    XSetWindowBackground($pDisplay, $aEdgeWins[i], Pixel("HIGHLIGHT"))
+    XClearWindow($pDisplay, $aEdgeWins[i])
+  Next
+  XMoveResizeWindow($pDisplay, $aEdgeWins[0], iL, iT, iW, Thick)
+  XMoveResizeWindow($pDisplay, $aEdgeWins[1], iL, iT + iH - Thick, iW, Thick)
+  XMoveResizeWindow($pDisplay, $aEdgeWins[2], iL, iT, Thick, iH)
+  XMoveResizeWindow($pDisplay, $aEdgeWins[3], iL + iW - Thick, iT, Thick, iH)
+  For i = 0 To 3
+    XMapRaised($pDisplay, $aEdgeWins[i])
+  Next
   XFlush($pDisplay)
 
 End
@@ -2680,16 +2776,17 @@ Private Sub WorkspaceTo(sWhere As String, Optional iFrom As Integer = -1) As Int
 End
 
 '' To a side, corner or the middle of its screen's free area; tiled: half of it (e, w) or a quarter (corners)
-Private Sub PlaceIn(hClient As Client, sWhere As String, bTile As Boolean)
+Private Sub PlaceIn(hClient As Client, sWhere As String, bTile As Boolean, Optional iMon As Integer = -1)
 
   Dim aWork As Integer[]
   Dim iX, iY, iW, iH, iFW, iFH As Integer
 
   If hClient.Fullscreen Then Return
-  aWork = $aWork[MonitorAt(hClient.X + (hClient.W + hClient.L + hClient.R) \ 2, hClient.Y + (hClient.H + hClient.T + hClient.B) \ 2)]
+  If iMon < 0 Then iMon = MonitorAt(hClient.X + (hClient.W + hClient.L + hClient.R) \ 2, hClient.Y + (hClient.H + hClient.T + hClient.B) \ 2)
+  aWork = $aWork[iMon]
   If bTile Then
     If Not CanResize(hClient) Then Return
-    If Not (hClient.MaxH Or hClient.MaxV) Then
+    If Not (hClient.MaxH Or hClient.MaxV Or hClient.Tiled) Then
       hClient.SaveX = hClient.X
       hClient.SaveY = hClient.Y
       hClient.SaveW = hClient.W
@@ -2702,6 +2799,7 @@ Private Sub PlaceIn(hClient As Client, sWhere As String, bTile As Boolean)
     iX = If(InStr(sWhere, "e"), aWork[0] + aWork[2] - iFW, aWork[0])
     iY = If(InStr(sWhere, "s"), aWork[1] + aWork[3] - iFH, aWork[1])
     Place(hClient, iX, iY, iFW - hClient.L - hClient.R, iFH - hClient.T - hClient.B)
+    hClient.Tiled = True
     WriteState(hClient)
     Return
   Endif
@@ -3929,7 +4027,8 @@ Class Client
   Public IncH As Integer = 1
   Public BaseW As Integer
   Public BaseH As Integer
-  Public SaveX As Integer                               ' before maximizing or fullscreen
+  Public Tiled As Boolean                               ' on half a screen (dragged to a side, or a tile key)
+  Public SaveX As Integer                               ' before maximizing, fullscreen or tiling
   Public SaveY As Integer
   Public SaveW As Integer
   Public SaveH As Integer
