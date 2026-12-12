@@ -3,7 +3,7 @@
 Type=Application
 Name=gsh desktop daemon
 Comment=Watches the X11 desktop for the gsh desktop: windows, workspaces and the dark or light theme
-Exec=@BINDIR@/deskd
+Exec=@BINDIR@/deskchoose --gsh @BINDIR@/deskd
 Icon=utilities-terminal
 Terminal=false
 X-MATE-Autostart-enabled=true

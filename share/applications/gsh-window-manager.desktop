@@ -1,0 +1,12 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+# The window manager mate-session starts (org.mate.session.required-components windowmanager, set by install.sh):
+# deskwm in the gsh desktop session, the system's own (marco) in the MATE session
+[Desktop Entry]
+Type=Application
+Name=gsh desktop window manager
+Exec=@BINDIR@/deskwmstart
+NoDisplay=true
+X-MATE-WMName=deskwm
+X-MATE-Autostart-Phase=WindowManager
+X-MATE-Provides=windowmanager
+X-MATE-Autostart-Notify=false

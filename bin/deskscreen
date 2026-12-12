@@ -187,7 +187,6 @@ Public Sub Main()
   Try DBus.Register($hFdo, "/org/freedesktop/ScreenSaver", [FdoName])
   Try DBus.Register($hFdo2, "/ScreenSaver", [FdoName])
   Try DBus.Register($hMate, "/org/mate/ScreenSaver", [MateName])
-  MateScreensaverOff()
   $hSleepWatch = New DBusObserver(DBus.System, DBus.Signal, "/org/freedesktop/login1", "PrepareForSleep", "org.freedesktop.login1.Manager", "*") As "SleepWatch"
   SleepHold()
   $hNames = New Timer As "Names"
@@ -215,33 +214,6 @@ Public Sub Names_Timer()
     Try $bMateName = Not DBus.Session._RequestName(MateName, True)
   Endif
   If $bFdoName And $bMateName Then $hNames.Stop()
-
-End
-
-'' Two screensavers cannot both run: once xsecurelock is there to lock, mate-screensaver is turned off, as MATE's
-'' Startup Applications would (a copy of its entry, disabled, marked as ours so ./install.sh --uninstall can take it
-'' away again), and the running one stopped. Without xsecurelock it stays: it is then the only locker
-Private Sub MateScreensaverOff()
-
-  Dim sEntry As String = If(Env["XDG_CONFIG_HOME"], Env["XDG_CONFIG_HOME"], User.Home &/ ".config") &/ "autostart/mate-screensaver.desktop"
-  Dim sText, sPid, sPids As String
-
-  If Not System.Find("xsecurelock") Then Return
-  If Not Exist(sEntry) And If Exist("/etc/xdg/autostart/mate-screensaver.desktop") Then
-    Try sText = File.Load("/etc/xdg/autostart/mate-screensaver.desktop")
-    If sText Then
-      Try File.Save(sEntry, sText & If(sText Ends "\n", "", "\n") & "X-MATE-Autostart-enabled=false\nX-GshDesktop-Disabled=deskscreen\n")
-      If Not Error Then Error "deskscreen: mate-screensaver turned off at login ("; sEntry; "); deskscreen is the screensaver"
-    Endif
-  Endif
-  Try Exec ["pgrep", "-u", User.Name, "-x", "mate-screensave"] To sPids   ' the name is cut to 15 characters
-  For Each sPid In Split(sPids, "\n", "", True)
-    If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "mate-screensaver") Then
-      Try Exec ["kill", sPid] Wait
-      Error "deskscreen: stopped mate-screensaver (pid "; sPid; ")"
-    Endif
-  Next
-  If sPids Then Wait 0.5                                ' its names on the bus are free
 
 End
 

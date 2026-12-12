@@ -1,0 +1,33 @@
+#!/bin/bash
+# deskchoose - runs a program in one kind of session only, so the login screen's two choices each get their own
+# desktop: "gsh desktop" (the login manager names it gshdesktop: DESKTOP_SESSION) runs ours, "MATE" runs MATE's.
+#
+#   deskchoose --gsh PROGRAM [ARGS...] [--mate PROGRAM [ARGS...]]
+#   deskchoose --mate PROGRAM [ARGS...]
+#
+# The program of this session's kind takes deskchoose's process (exec), so mate-session or D-Bus sees the program
+# itself; with none for this kind it ends at once, quietly. Used by the autostart entries (ours: --gsh only; MATE's
+# panel, settings daemon, screensaver, power manager, volume and network icons: --mate only), the file manager of
+# the session and the notification service (both)
+#
+# Copyright (C) 2026 Brian G - part of gsh_desktop, GNU General Public License version 2 or later, see LICENSE
+# SPDX-License-Identifier: GPL-2.0-or-later
+GSH=()
+MATE=()
+WHICH=
+for a in "$@"; do
+    case "$a" in
+        --gsh) WHICH=gsh ;;
+        --mate) WHICH=mate ;;
+        *) case "$WHICH" in
+               gsh) GSH+=("$a") ;;
+               mate) MATE+=("$a") ;;
+               *) echo "deskchoose --gsh PROGRAM [ARGS...] [--mate PROGRAM [ARGS...]]" >&2; exit 2 ;;
+           esac ;;
+    esac
+done
+case "$DESKTOP_SESSION:$XDG_SESSION_DESKTOP" in
+    gshdesktop:*|*:gshdesktop) [ ${#GSH[@]} -gt 0 ] && exec "${GSH[@]}" ;;
+    *) [ ${#MATE[@]} -gt 0 ] && exec "${MATE[@]}" ;;
+esac
+exit 0

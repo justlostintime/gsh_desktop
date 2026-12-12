@@ -1,0 +1,12 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+# The file manager mate-session starts (org.mate.session.required-components filemanager, set by install.sh): caja
+# in both sessions, but in the gsh desktop session without drawing the desktop (deskicons does)
+[Desktop Entry]
+Type=Application
+Name=gsh desktop file manager
+Exec=@BINDIR@/deskchoose --gsh caja --no-desktop --no-default-window --mate caja
+NoDisplay=true
+X-MATE-Autostart-Phase=Desktop
+X-MATE-Autostart-Notify=true
+X-MATE-AutoRestart=true
+X-MATE-Provides=filemanager

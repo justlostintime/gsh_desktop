@@ -1,6 +1,7 @@
 # gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
-# D-Bus starts desknotify when a program sends the first notification. This file in your own
-# ~/.local/share/dbus-1/services is found before the system's, so mate-notification-daemon is no longer started.
+# D-Bus starts the notification pop-ups when a program sends the first notification. This file in your own
+# ~/.local/share/dbus-1/services is found before the system's: desknotify in the gsh desktop session, MATE's own
+# daemon (@MATENOTIFY@, from the system's file at install) in the MATE session
 [D-BUS Service]
 Name=org.freedesktop.Notifications
-Exec=@BINDIR@/desknotify
+Exec=@BINDIR@/deskchoose --gsh @BINDIR@/desknotify --mate @MATENOTIFY@

@@ -1,0 +1,12 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+# The "gsh desktop" choice at the login screen (installed by hand to /usr/share/xsessions, see install.sh). It starts
+# mate-session as the MATE entry does, but the login manager names this session gshdesktop (DESKTOP_SESSION), so
+# deskchoose and deskwmstart run the gsh desktop's programs and deskwm in it, and none of MATE's own
+[Desktop Entry]
+Type=Application
+Name=gsh desktop
+Comment=The gsh desktop, with its own window manager deskwm
+Exec=mate-session
+TryExec=mate-session
+DesktopNames=MATE
+Keywords=launch;gsh;desktop;session;

@@ -1,21 +1,32 @@
 #!/bin/bash
-# Install the gsh desktop for this user:
+# Install the gsh desktop for this user. The login screen then offers two desktops: "gsh desktop" (ours) and "MATE"
+# (MATE's own, as it was). Both start mate-session; deskchoose runs each program in its own kind of session only.
+#
 #   bin/*                        -> ~/.local/bin
 #   share/icons/gsh-desktop.svg  -> ~/.local/share/icons/hicolor/scalable/apps, the gsh logo as the icon gsh-desktop
-#   share/*.desktop              -> ~/.config/autostart: the settings daemon desksettings starts at login after 1 s
-#                                   (in place of mate-settings-daemon, which it turns off from the next login),
-#                                   deskd after 2 s (once the window manager
-#                                   runs), the desktop deskicons and the screensaver deskscreen after 3 s (deskicons
-#                                   turns caja's desktop off, deskscreen mate-screensaver once xsecurelock is there), the panel
-#                                   deskpanel after 4 s, the launcher desklaunch and the menu deskmenu hidden after 5 s.
-#                                   The window list desklist is installed but not started: run it when you want it
+#   share/*.desktop              -> ~/.config/autostart, in the gsh desktop session only: the settings daemon
+#                                   desksettings starts at login after 1 s, deskd after 2 s, the desktop deskicons and
+#                                   the screensaver deskscreen after 3 s, the panel deskpanel after 4 s, the launcher
+#                                   desklaunch and the menu deskmenu hidden after 5 s. The window list desklist is
+#                                   installed but not started: run it when you want it
+#   MATE's own                   -> ~/.config/autostart, in the MATE session only: copies of the system's entries of
+#                                   mate-settings-daemon, mate-screensaver, mate-power-manager, the volume and network
+#                                   icons (marked X-GshDesktop-MateOnly), and mate-panel (gsh-mate-panel.desktop,
+#                                   taken out of mate-session's required components, which run in both)
 #   share/desksettings/*         -> ~/.local/share/gsh-desktop/desksettings: desksettings' plugins
-#   share/applications/*.desktop -> ~/.local/share/applications: menu entries (Screensaver, under Preferences)
-#   share/dbus/*.service         -> ~/.local/share/dbus-1/services: D-Bus starts desknotify, the notification
-#                                   pop-ups, when a program sends the first notification (instead of MATE's daemon)
+#   share/applications/*.desktop -> ~/.local/share/applications: menu entries (Screensaver, Displays), and the
+#                                   window manager and file manager mate-session starts (the settings
+#                                   org.mate.session.required-components windowmanager and filemanager): deskwm, and
+#                                   caja without its desktop, in the gsh desktop session; marco and caja in the MATE one
+#   share/dbus/*.service         -> ~/.local/share/dbus-1/services: D-Bus starts the notification pop-ups at the
+#                                   first notification: desknotify in the gsh desktop session, MATE's in the MATE one
+#   share/xsessions/gshdesktop.desktop: the "gsh desktop" choice at the login screen. Only root may install it, so
+#                                   install.sh prints the sudo command that does
+#
+# What it changes of the session is kept first in ~/.gshdesktop (*.before-gsh) and put back by --uninstall.
 #
 #   ./install.sh              install, or update an installed copy
-#   ./install.sh --uninstall  stop deskd and remove what install.sh put there
+#   ./install.sh --uninstall  stop the gsh desktop's programs and remove what install.sh put there
 #
 # The installed programs are copies: edit them here and install again.
 #
@@ -34,34 +45,34 @@ APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 APPFILES=$(cd share/applications && ls *.desktop)
 PLUGINS="${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/desksettings"
 PLUGINFILES=$(cd share/desksettings && ls)
-MATESAVER="$AUTO/mate-screensaver.desktop"
-MATEPOWER="$AUTO/mate-power-manager.desktop"
-MATESETTINGS="$AUTO/mate-settings-daemon.desktop"
+KEEP="$HOME/.gshdesktop"                                # what was there before, for --uninstall
+COMPONENTS=org.mate.session.required-components
+MATEONLY="mate-settings-daemon mate-screensaver mate-power-manager mate-volume-control-status-icon nm-applet"
+MATEPANEL="$AUTO/gsh-mate-panel.desktop"
+XSESSION=/usr/share/xsessions/gshdesktop.desktop
 
 if [ "$1" = "--uninstall" ]; then
-    [ -x "$BIN/deskd" ] && "$BIN/deskd" -q 2>/dev/null || true
-    for p in $PROGRAMS; do rm -f "$BIN/$p"; done
-    [ -x "$BIN/desklaunch" ] && "$BIN/desklaunch" -q 2>/dev/null || true
-    [ -x "$BIN/deskpanel" ] && "$BIN/deskpanel" -q 2>/dev/null || true
-    [ -x "$BIN/desknotify" ] && "$BIN/desknotify" -q 2>/dev/null || true
-    [ -x "$BIN/deskicons" ] && "$BIN/deskicons" -q 2>/dev/null || true
-    [ -x "$BIN/deskmenu" ] && "$BIN/deskmenu" -q 2>/dev/null || true
-    [ -x "$BIN/deskscreen" ] && "$BIN/deskscreen" -q 2>/dev/null || true
-    [ -x "$BIN/desksettings" ] && "$BIN/desksettings" -q 2>/dev/null || true
-    gsettings set org.mate.SettingsDaemon.plugins.xsettings active true 2>/dev/null || true   # MATE's settings manager again
-    gsettings set org.mate.SettingsDaemon.plugins.xrandr active true 2>/dev/null || true      # MATE's screen layout again
-    gsettings set org.mate.SettingsDaemon.plugins.keyboard active true 2>/dev/null || true    # MATE's keyboard settings again
-    gsettings set org.mate.SettingsDaemon.plugins.mouse active true 2>/dev/null || true       # MATE's mouse settings again
-    gsettings set org.mate.SettingsDaemon.plugins.keybindings active true 2>/dev/null || true # MATE's custom shortcuts again
-    gsettings set org.mate.SettingsDaemon.plugins.media-keys active true 2>/dev/null || true  # MATE's media keys again
-    gsettings set org.mate.SettingsDaemon.plugins.xrdb active true 2>/dev/null || true        # MATE's X resources again
-    gsettings set org.mate.SettingsDaemon.plugins.clipboard active true 2>/dev/null || true   # MATE's clipboard manager again
-    gsettings set org.mate.SettingsDaemon.plugins.housekeeping active true 2>/dev/null || true  # MATE's low disk warning again
-    grep -q "^X-GshDesktop-Disabled=deskscreen" "$MATESAVER" 2>/dev/null && rm -f "$MATESAVER" && echo "mate-screensaver starts again at the next login"
-    grep -q "^X-GshDesktop-Disabled=deskd" "$MATEPOWER" 2>/dev/null && rm -f "$MATEPOWER" && echo "mate-power-manager starts again at the next login"
-    grep -q "^X-GshDesktop-Disabled=desksettings" "$MATESETTINGS" 2>/dev/null && rm -f "$MATESETTINGS" && echo "mate-settings-daemon starts again at the next login"
-    gsettings set org.mate.background show-desktop-icons true 2>/dev/null || true   # caja draws the desktop again
+    for p in deskd desklaunch deskpanel desknotify deskicons deskmenu deskscreen desksettings; do
+        [ -x "$BIN/$p" ] && "$BIN/$p" -q 2>/dev/null || true
+    done
     [ -n "$XDG_RUNTIME_DIR" ] && [ -f "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid" ] && kill "$(cat "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid")" 2>/dev/null || true
+    for k in windowmanager filemanager; do              # mate-session's window manager and file manager as they were
+        if [ -f "$KEEP/mate-session-$k.before-gsh" ]; then
+            gsettings set $COMPONENTS $k "$(cat "$KEEP/mate-session-$k.before-gsh")" && rm -f "$KEEP/mate-session-$k.before-gsh"
+            echo "mate-session's $k is $(gsettings get $COMPONENTS $k) again"
+        fi
+    done
+    if [ -f "$KEEP/mate-session-required-components.before-gsh" ]; then
+        gsettings set org.mate.session required-components-list "$(cat "$KEEP/mate-session-required-components.before-gsh")" && rm -f "$KEEP/mate-session-required-components.before-gsh"
+        echo "mate-session starts mate-panel itself again"
+    fi
+    rm -f "$MATEPANEL"
+    for e in $MATEONLY; do                              # MATE's entries: the system's again, or the user's own copy
+        grep -q "^X-GshDesktop-MateOnly=true" "$AUTO/$e.desktop" 2>/dev/null && rm -f "$AUTO/$e.desktop"
+        [ -f "$KEEP/autostart.before-gsh/$e.desktop" ] && mv "$KEEP/autostart.before-gsh/$e.desktop" "$AUTO/$e.desktop"
+    done
+    rmdir "$KEEP/autostart.before-gsh" 2>/dev/null || true
+    for p in $PROGRAMS; do rm -f "$BIN/$p"; done
     for e in $ENTRIES; do rm -f "$AUTO/$e"; done
     for d in $DBUSFILES; do rm -f "$SERVICES/$d"; done
     for a in $APPFILES; do rm -f "$APPS/$a"; done
@@ -69,22 +80,56 @@ if [ "$1" = "--uninstall" ]; then
     rmdir "$PLUGINS" 2>/dev/null || true
     rm -f "$ICONS/gsh-desktop.svg"
     echo "removed: $(echo $PROGRAMS) from $BIN, $(echo $ENTRIES) from $AUTO, $(echo $DBUSFILES) from $SERVICES"
-    [ -d "$HOME/.gshdesktop" ] && echo "kept: ~/.gshdesktop (the saved desktop, your handlers and the log); delete it to start afresh"
+    [ -f "$XSESSION" ] && echo "to remove the \"gsh desktop\" choice at the login screen: sudo rm $XSESSION"
+    [ -d "$KEEP" ] && echo "kept: ~/.gshdesktop (the saved desktop, your handlers and the log); delete it to start afresh"
     exit 0
 fi
 [ -n "$1" ] && { echo "install.sh [--uninstall]" >&2; exit 2; }
 
-mkdir -p "$BIN" "$AUTO" "$SERVICES" "$APPS" "$PLUGINS"
+mkdir -p "$BIN" "$AUTO" "$SERVICES" "$APPS" "$PLUGINS" "$KEEP"
+MATENOTIFY=$(grep -h '^Exec=' $(grep -l '^Name=org.freedesktop.Notifications' /usr/share/dbus-1/services/*.service 2>/dev/null) 2>/dev/null | head -1 | cut -d= -f2-)
 for p in $PROGRAMS; do install -m 755 "bin/$p" "$BIN/$p"; done
-for e in $ENTRIES; do sed "s#@BINDIR@#$BIN#" "share/$e" > "$AUTO/$e"; done
-for d in $DBUSFILES; do sed "s#@BINDIR@#$BIN#" "share/dbus/$d" > "$SERVICES/$d"; done
-for a in $APPFILES; do sed "s#@BINDIR@#$BIN#" "share/applications/$a" > "$APPS/$a"; done
+for e in $ENTRIES; do sed "s#@BINDIR@#$BIN#g" "share/$e" > "$AUTO/$e"; done
+for d in $DBUSFILES; do sed "s#@BINDIR@#$BIN#g; s#@MATENOTIFY@#$MATENOTIFY#g; s# --mate \$##" "share/dbus/$d" > "$SERVICES/$d"; done
+for a in $APPFILES; do sed "s#@BINDIR@#$BIN#g" "share/applications/$a" > "$APPS/$a"; done
 for p in $PLUGINFILES; do install -m 644 "share/desksettings/$p" "$PLUGINS/$p"; done
 mkdir -p "$ICONS" && install -m 644 share/icons/gsh-desktop.svg "$ICONS/gsh-desktop.svg"
+
+# MATE's own programs: in the MATE session only (a copy of the system's entry, its program run by deskchoose --mate)
+for e in $MATEONLY; do
+    [ -f "/etc/xdg/autostart/$e.desktop" ] || continue
+    if [ -f "$AUTO/$e.desktop" ] && ! grep -q "^X-GshDesktop-MateOnly=true" "$AUTO/$e.desktop"; then
+        mkdir -p "$KEEP/autostart.before-gsh"           # the user's own copy, back at --uninstall
+        [ -f "$KEEP/autostart.before-gsh/$e.desktop" ] || mv "$AUTO/$e.desktop" "$KEEP/autostart.before-gsh/$e.desktop"
+    fi
+    sed "s#^Exec=#Exec=$BIN/deskchoose --mate #" "/etc/xdg/autostart/$e.desktop" > "$AUTO/$e.desktop"
+    echo "X-GshDesktop-MateOnly=true" >> "$AUTO/$e.desktop"
+done
+# mate-panel: mate-session starts its required components in both sessions, so the panel is started from here instead
+LIST=$(gsettings get org.mate.session required-components-list)
+case "$LIST" in
+    *"'panel'"*)
+        [ -f "$KEEP/mate-session-required-components.before-gsh" ] || echo "$LIST" > "$KEEP/mate-session-required-components.before-gsh"
+        gsettings set org.mate.session required-components-list "$(echo "$LIST" | sed "s/'panel', //; s/, 'panel'//; s/'panel'//")" ;;
+esac
+PANEL=$(gsettings get $COMPONENTS panel | tr -d "'")
+if [ -f "/usr/share/applications/$PANEL.desktop" ]; then
+    sed "s#^Exec=#Exec=$BIN/deskchoose --mate #; /^NoDisplay=/d; /^OnlyShowIn=/d" "/usr/share/applications/$PANEL.desktop" > "$MATEPANEL"
+    echo "X-GshDesktop-MateOnly=true" >> "$MATEPANEL"
+fi
+# mate-session's window manager and file manager: ours, each choosing by session
+for k in windowmanager:gsh-window-manager filemanager:gsh-file-manager; do
+    KEY=${k%%:*}; OURS=${k#*:}
+    NOW=$(gsettings get $COMPONENTS $KEY | tr -d "'")
+    if [ "$NOW" != "$OURS" ]; then
+        [ -f "$KEEP/mate-session-$KEY.before-gsh" ] || echo "$NOW" > "$KEEP/mate-session-$KEY.before-gsh"
+        gsettings set $COMPONENTS $KEY "$OURS"
+    fi
+done
+
 echo "installed: $(echo $PROGRAMS) in $BIN, $(echo $ENTRIES) in $AUTO, $(echo $DBUSFILES) in $SERVICES"
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "note: $BIN is not in PATH" ;; esac
-echo "desksettings, deskd, deskicons, deskscreen, deskpanel, desklaunch and deskmenu start at the next login; to start them now: $BIN/desksettings & $BIN/deskd > /dev/null & $BIN/deskicons & $BIN/deskscreen & $BIN/deskpanel & $BIN/desklaunch --hidden & $BIN/deskmenu --hidden &"
+cmp -s share/xsessions/gshdesktop.desktop "$XSESSION" || echo "for the \"gsh desktop\" choice at the login screen: sudo install -m 644 $PWD/share/xsessions/gshdesktop.desktop $XSESSION"
+echo "log out and choose \"gsh desktop\" or \"MATE\" at the login screen; the window list starts when you run it: $BIN/desklist &"
 command -v xrandr > /dev/null || echo "note: the Displays window (deskdisplay) and the screen layout need xrandr: sudo apt install x11-xserver-utils"
-command -v xsecurelock > /dev/null || echo "note: the screensaver locks with xsecurelock: sudo apt install xsecurelock (until then mate-screensaver stays)"
-echo "the window list starts when you run it: $BIN/desklist &"
-echo "desknotify starts with the first notification; if MATE's notification daemon runs now, it takes over at the next login"
+command -v xsecurelock > /dev/null || echo "note: the gsh desktop locks the screen with xsecurelock: sudo apt install xsecurelock"

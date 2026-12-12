@@ -3,7 +3,7 @@
 Type=Application
 Name=gsh desktop launcher
 Comment=The launcher of the gsh desktop, ready in the background for its shortcut
-Exec=@BINDIR@/desklaunch --hidden
+Exec=@BINDIR@/deskchoose --gsh @BINDIR@/desklaunch --hidden
 Icon=system-run
 Terminal=false
 X-MATE-Autostart-enabled=true

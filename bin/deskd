@@ -51,12 +51,11 @@
 ' minute and deskd gives up on it, with a notification, until it runs again. Every restart is in the log; what the
 ' program printed as it died is there too (its output goes to the log). The panel does the same for deskd.
 '
-' The power keys, in place of mate-power-manager (turned off at the start, as Startup Applications would, with a
-' disabled copy of its login entry that ./install.sh --uninstall takes away): deskd holds logind's lock on the power,
-' suspend and hibernate keys (systemd-inhibit, so logind does not act on them itself) and watches them on X. The power
-' button asks what to do (deskmenu's Power box); the suspend and hibernate keys do Power/SuspendKey and
-' Power/HibernateKey in desktop.conf: suspend, hibernate, ask or nothing (at first what MATE's power manager did).
-' The lid is left to logind. The screen is locked before any sleep by deskscreen.
+' The power keys, in place of mate-power-manager (which starts in the MATE session only, deskchoose): deskd holds
+' logind's lock on the power, suspend and hibernate keys (systemd-inhibit, so logind does not act on them itself) and
+' watches them on X. The power button asks what to do (deskmenu's Power box); the suspend and hibernate keys do
+' Power/SuspendKey and Power/HibernateKey in desktop.conf: suspend, hibernate, ask or nothing (at first what MATE's
+' power manager did). The lid is left to logind. The screen is locked before any sleep by deskscreen.
 '
 ' X11 only: on Wayland other programs' windows can not be watched. Needs gb.desktop and gb.desktop.x11.
 '
@@ -671,7 +670,6 @@ Private Sub PowerKeys()
   Dim aKey As Variant[]
   Dim iCode As Integer
 
-  MatePowerOff()
   Try $hKeyHold = Exec ["setpriv", "--pdeathsig", "TERM", "systemd-inhibit", "--what=handle-power-key:handle-suspend-key:handle-hibernate-key", "--who=gsh desktop", "--why=The gsh desktop handles these keys", "--mode=block", "setpriv", "--pdeathsig", "TERM", "sleep", "infinity"]
   If Error Then Note("cannot take the power keys from logind: " & Error.Text)
   $pKeys = XOpenDisplay(Null)
@@ -769,31 +767,6 @@ Private Sub AskPower()
 
 Catch
   Note("the power box failed: " & Error.Text)
-
-End
-
-'' mate-power-manager would act on the same keys: turned off at login (a disabled copy of its entry, marked as ours)
-'' and stopped now
-Private Sub MatePowerOff()
-
-  Dim sEntry As String = If(Env["XDG_CONFIG_HOME"], Env["XDG_CONFIG_HOME"], User.Home &/ ".config") &/ "autostart/mate-power-manager.desktop"
-  Dim sText, sPid, sPids As String
-
-  If Not Exist(sEntry) And If Exist("/etc/xdg/autostart/mate-power-manager.desktop") Then
-    Try sText = File.Load("/etc/xdg/autostart/mate-power-manager.desktop")
-    If sText Then
-      Try File.Save(sEntry, sText & If(sText Ends "\n", "", "\n") & "X-MATE-Autostart-enabled=false\nX-GshDesktop-Disabled=deskd\n")
-      If Not Error Then Note("mate-power-manager turned off at login (" & sEntry & ")")
-    Endif
-  Endif
-  Try Exec ["pgrep", "-u", User.Name, "-x", "mate-power-mana"] To sPids   ' the name is cut to 15 characters
-  For Each sPid In Split(sPids, "\n", "", True)
-    If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "mate-power-manager") Then
-      Try Exec ["kill", sPid] Wait
-      Note("stopped mate-power-manager (pid " & sPid & ")")
-    Endif
-  Next
-  If sPids Then Wait 1                                  ' its key grabs and logind lock are gone
 
 End
 

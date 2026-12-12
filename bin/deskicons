@@ -1,8 +1,8 @@
 #!/usr/bin/env -S gsh -u --
 ' deskicons: the desktop of the gsh desktop. One window under all the others, across every screen, with the
 ' background (MATE's background settings) and an icon for each file in your Desktop folder, plus Computer, Home,
-' Network and Trash. It replaces caja's desktop: at start it turns caja's desktop off
-' (org.mate.background show-desktop-icons false); caja stays as the file manager.
+' Network and Trash. It replaces caja's desktop in the gsh desktop session, where the session starts caja with
+' --no-desktop (share/applications/gsh-file-manager.desktop); caja stays as the file manager.
 '
 ' Usage:  deskicons [segment]     run it
 '         deskicons -q [segment]  stop it
@@ -138,7 +138,6 @@ Public Sub Main()
   Signal[Signal.SIGTERM].Catch
   Signal[Signal.SIGHUP].Catch
 
-  CajaDesktopOff()
   SetSize($hConf["Icons/Size", 48])
   $sDesk = DesktopDir()
   LoadPlaces()
@@ -156,19 +155,6 @@ Public Sub Main()
   $hScan = New Timer As "Scan"
   $hScan.Delay = 3000
   $hScan.Start()
-
-End
-
-'' caja draws its own desktop window when show-desktop-icons is on: two desktop windows cannot share the screen
-Private Sub CajaDesktopOff()
-
-  Dim sValue As String
-
-  Try Exec ["gsettings", "get", "org.mate.background", "show-desktop-icons"] To sValue
-  If Trim(sValue) <> "true" Then Return
-  If Not Exist(User.Home &/ ".gshdesktop/caja-show-desktop-icons.before-deskicons") Then Try File.Save(User.Home &/ ".gshdesktop/caja-show-desktop-icons.before-deskicons", "true\n")
-  Try Exec ["gsettings", "set", "org.mate.background", "show-desktop-icons", "false"] Wait
-  Error "deskicons: caja's desktop turned off (org.mate.background show-desktop-icons false)"
 
 End
 
