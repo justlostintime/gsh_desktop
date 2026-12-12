@@ -1,0 +1,472 @@
+' housekeeping - a desksettings plugin: the low disk space warning and the thumbnail cleanup, in place of
+' mate-settings-daemon's housekeeping plugin, with MATE's own settings
+'
+' Low disk space: every minute each mounted disk is looked at (not the system's own: proc, tmpfs, efivars, snaps...,
+' not read-only ones, not those under a path in ignore-paths). A disk is warned about, by a notification, when its
+' free space is under free-percent-notify (5 %) and under free-size-gb-no-notify (2 GB); again only when it fell a
+' further free-percent-notify-again (1 %) and min-notify-period (10 minutes) passed. Its buttons: Examine (the disk
+' usage analyser on that disk), Empty Trash (when the trash holds files), Ignore (no more until the next login).
+' Settings: org.mate.SettingsDaemon.plugins.housekeeping, followed as they change.
+' Each disk is read by its own df process (cut off after 10 seconds): a network share whose server hangs holds up only
+' its own check, never desksettings. Shares of one server of the same size are taken as one disk (one warning).
+'
+' Thumbnails: 5 minutes after the start, then every hour, the thumbnails in ~/.cache/thumbnails older than
+' maximum-age days (180) go, then the oldest until the cache is under maximum-size MB (512); -1 is no limit.
+' Settings: org.mate.thumbnail-cache.
+'
+' While mate-settings-daemon's own housekeeping plugin is on, it does nothing (MATE does).
+'
+' For tests, nothing warned or deleted:
+'   desksettings --run housekeeping Disks         each disk: free space, and whether it would be warned about
+'   desksettings --run housekeeping Thumbnails    what the cleanup would delete
+'
+' Needs df, timeout, stdbuf (coreutils), notify-send, gdbus; mate-disk-usage-analyzer for Examine, gio for Empty Trash.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Private Const Schema As String = "org.mate.SettingsDaemon.plugins.housekeeping"
+Private Const ThumbSchema As String = "org.mate.thumbnail-cache"
+Private Const SystemTypes As String = ",proc,sysfs,devtmpfs,devpts,tmpfs,ramfs,securityfs,cgroup,cgroup2,pstore,efivarfs,bpf,debugfs,tracefs,configfs,fusectl,mqueue,hugetlbfs,autofs,binfmt_misc,squashfs,overlay,nsfs,rpc_pipefs,selinuxfs,fuse.gvfsd-fuse,fuse.portal,fuse.snapfuse,iso9660,udf,zram,"
+
+Private $hHost As Object
+Private $hCheck As Timer                                ' every minute: the disks
+Private $hThumbs As Timer                               ' 5 minutes after the start, then every hour: the thumbnails
+Private $hMonitor As Process                            ' gsettings monitor of the housekeeping settings
+Private $fNotify As Float = 0.05                        ' the settings
+Private $fAgain As Float = 0.01
+Private $fNoNotifyGb As Float = 2
+Private $iPeriod As Integer = 10
+Private $aIgnorePaths As New String[]
+Private $cRunning As New Collection                     ' mount -> its df process still running
+Private $cOutput As New Collection                      ' mount -> df's output so far
+Private $cWarned As New Collection                      ' disk -> [free fraction, Timer] of its last warning
+Private $cIgnored As New Collection                     ' disk -> True: Ignore was chosen
+Private $cShown As New Collection                       ' disk -> True: seen in this round (one warning per disk)
+Private $bMateNoted As Boolean
+Private $aAnswers As New Process[]                      ' the notify-send of each warning still open
+Private $cIds As New Collection                         ' notification id -> True, of the warnings still open
+Private $bStopped As Boolean
+
+Public Sub Start(Host As Object)
+
+  $hHost = Host
+  $bStopped = False
+  ReadSettings()
+  $hMonitor = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", Schema] For Read As "Monitor"
+  $hCheck = New Timer As "Check"
+  $hCheck.Delay = 60000
+  $hCheck.Start()
+  $hThumbs = New Timer As "Thumbs"
+  $hThumbs.Delay = 300000
+  $hThumbs.Start()
+  Check_Timer()
+
+End
+
+Public Sub Stop()
+
+  Dim hProcess As Process
+  Dim vId As Variant
+  Dim sOut As String
+
+  $bStopped = True                                      ' a click on a warning left open does nothing now
+  For Each vId In $cIds                                 ' and the warnings close
+    Exec ["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.CloseNotification", $cIds.Key] To sOut
+  Next
+  $cIds.Clear()
+  For Each hProcess In $aAnswers
+    Try hProcess.Kill()
+  Next
+  $aAnswers.Clear()
+  If $hCheck Then $hCheck.Stop()
+  If $hThumbs Then $hThumbs.Stop()
+  If $hMonitor Then Try $hMonitor.Kill()
+  For Each hProcess In $cRunning
+    Try hProcess.Kill()
+  Next
+  $cRunning.Clear()
+
+End
+
+'' Each disk: free space, and whether it would be warned about
+Public Function Disks() As String
+
+  Dim sText, sMount, sOut As String
+  Dim aDisk As String[]
+
+  ReadSettings()
+  For Each aDisk In Mounts()
+    sMount = aDisk[1]
+    Try Exec ["timeout", "10", "df", "-P", "-B1", "--", sMount] To sOut
+    sText &= DiskLine(sMount, aDisk[0], sOut, False) & "\n"
+  Next
+  sText &= "warn under " & Format($fNotify * 100, "0.#") & " % free and under " & Format($fNoNotifyGb, "0.#") & " GB free; again after " & Format($fAgain * 100, "0.#") & " % more, " & CStr($iPeriod) & " minutes apart"
+  Return sText
+
+End
+
+'' What the thumbnail cleanup would delete
+Public Function Thumbnails() As String
+
+  Return CleanThumbnails(False)
+
+End
+
+' ---------------------------------------------------------------- settings
+
+Public Sub Monitor_Read()
+
+  Dim sLine As String
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+  Wend
+  ReadSettings()
+
+End
+
+Private Sub ReadSettings()
+
+  Dim sList As String
+
+  Try $fNotify = CFloat(Gs(Schema, "free-percent-notify"))
+  Try $fAgain = CFloat(Gs(Schema, "free-percent-notify-again"))
+  Try $fNoNotifyGb = CFloat(Gs(Schema, "free-size-gb-no-notify"))
+  Try $iPeriod = CInt(Gs(Schema, "min-notify-period"))
+  sList = Gs(Schema, "ignore-paths")
+  $aIgnorePaths = Strings(sList)
+
+End
+
+' ---------------------------------------------------------------- disks
+
+'' The disks looked at: [source, mount point] each
+Private Sub Mounts() As String[][]
+
+  Dim aMounts As New String[][]
+  Dim sText, sLine, sMount, sPath As String
+  Dim aField As String[]
+  Dim bSkip As Boolean
+
+  Try sText = File.Load("/proc/self/mounts")
+  For Each sLine In Split(sText, "\n", "", True)
+    aField = Split(sLine, " ")
+    If aField.Count < 4 Then Continue
+    If InStr(SystemTypes, "," & aField[2] & ",") Then Continue
+    If InStr("," & aField[3] & ",", ",ro,") Then Continue
+    sMount = Unescape(aField[1])
+    If sMount Begins "/proc" Or If sMount Begins "/sys" Or If sMount Begins "/dev" Or If sMount Begins "/snap" Then Continue
+    If sMount Begins "/run" And If Not (sMount Begins "/run/media") Then Continue
+    bSkip = False
+    For Each sPath In $aIgnorePaths
+      If sMount = sPath Or If sMount Begins sPath &/ "" Then bSkip = True
+    Next
+    If bSkip Then Continue
+    aMounts.Add([Unescape(aField[0]), sMount])
+  Next
+  Return aMounts
+
+End
+
+'' /proc/self/mounts writes a space as \040, a tab \011, a backslash \134
+Private Sub Unescape(sText As String) As String
+
+  Return Replace(Replace(Replace(sText, "\\040", " "), "\\011", "\t"), "\\134", "\\")
+
+End
+
+'' Every minute: a df for each disk whose last one finished
+Public Sub Check_Timer()
+
+  Dim aDisk As String[]
+  Dim hProcess As Process
+
+  If MateSets() Then
+    If Not $bMateNoted Then $hHost.Log("mate-settings-daemon's housekeeping plugin is on: it warns and cleans, not this plugin")
+    $bMateNoted = True
+    Return
+  Endif
+  $bMateNoted = False
+  $cShown.Clear()
+  For Each aDisk In Mounts()
+    If $cRunning.Exist(aDisk[1]) Then Continue          ' still hanging since the last round (a network share)
+    If $cOutput.Exist(aDisk[1]) Then $cOutput.Remove(aDisk[1])   ' (an item set to "" is removed: "" is Null)
+    hProcess = Exec ["timeout", "10", "df", "-P", "-B1", "--", aDisk[1]] For Read As "Df"
+    hProcess.Tag = aDisk
+    $cRunning[aDisk[1]] = hProcess
+  Next
+
+End
+
+Public Sub Df_Read()
+
+  Dim aDisk As String[]
+  Dim sData As String
+
+  aDisk = Last.Tag                                      ' (Last.Tag[1] in a Dim line fails, silently)
+  sData = Read #Last, Lof(Last)
+  $cOutput[aDisk[1]] = $cOutput[aDisk[1]] & sData       ' (a missing item reads as "")
+
+End
+
+Public Sub Df_Kill()
+
+  Dim aDisk As String[]
+
+  aDisk = Last.Tag
+
+  $cRunning.Remove(aDisk[1])
+  DiskLine(aDisk[1], aDisk[0], $cOutput[aDisk[1]], True)
+  If $cOutput.Exist(aDisk[1]) Then $cOutput.Remove(aDisk[1])
+
+End
+
+'' One disk from df's output: a line describing it; with bAct, warned about when it must be
+Private Sub DiskLine(sMount As String, sSource As String, sOut As String, bAct As Boolean) As String
+
+  Dim aLines, aField As String[]
+  Dim fSize, fAvail, fFree As Float
+  Dim sKey, sText As String
+  Dim bLow As Boolean
+
+  aLines = Split(Trim(sOut), "\n", "", True)
+  If aLines.Count < 2 Then Return sMount & ": not read"
+  aField = Split(aLines[aLines.Count - 1], " ", "", True)
+  If aField.Count < 6 Then Return sMount & ": not read"
+  Try fSize = CFloat(aField[1])
+  Try fAvail = CFloat(aField[3])
+  If fSize <= 0 Then Return sMount & ": empty"
+  fFree = fAvail / fSize
+  bLow = fFree < $fNotify And fAvail < $fNoNotifyGb * 1073741824
+  sKey = DiskKey(sSource, fSize)
+  sText = sMount & ": " & Gb(fAvail) & " free of " & Gb(fSize) & " (" & Format(fFree * 100, "0.#") & " %)" & If(bLow, " - LOW, would be warned about", "")
+  If Not bAct Then Return sText
+  If Not bLow Then
+    If $cWarned.Exist(sKey) Then $cWarned.Remove(sKey)  ' space again: a new fall is warned about anew
+    Return sText
+  Endif
+  If $cIgnored.Exist(sKey) Or If $cShown.Exist(sKey) Then Return sText
+  $cShown[sKey] = True
+  If $cWarned.Exist(sKey) Then
+    If fFree > $cWarned[sKey][0] - $fAgain Then Return sText
+    If Timer - $cWarned[sKey][1] < $iPeriod * 60 Then Return sText
+  Endif
+  $cWarned[sKey] = [fFree, Timer]
+  Warn(sMount, sKey, fAvail, fFree)
+  Return sText
+
+End
+
+'' Shares of one server with the same size are one disk; any other disk is its source
+Private Sub DiskKey(sSource As String, fSize As Float) As String
+
+  If InStr(sSource, ":") > 1 And If Not (sSource Begins "/") Then Return Left(sSource, InStr(sSource, ":") - 1) & "|" & CStr(fSize)
+  Return sSource
+
+End
+
+Private Sub Warn(sMount As String, sKey As String, fAvail As Float, fFree As Float)
+
+  Dim aCmd As String[]
+  Dim hProcess As Process
+
+  aCmd = ["stdbuf", "-oL", "notify-send", "-a", "Disk space", "-i", "drive-harddisk", "-u", "critical", "--wait", "--print-id"]
+  If System.Find("mate-disk-usage-analyzer") Then aCmd.Insert(["-A", "examine=Examine"])
+  If TrashHasFiles(sMount) And If System.Find("gio") Then aCmd.Insert(["-A", "trash=Empty Trash"])
+  aCmd.Insert(["-A", "ignore=Ignore"])
+  aCmd.Insert(["Low disk space on " & sMount, "Only " & Gb(fAvail) & " free (" & Format(fFree * 100, "0.#") & " %). Empty the trash, remove files you no longer need, or move some to another disk."])
+  hProcess = Exec aCmd For Read As "Answer"             ' (stdbuf: notify-send prints its id at once, not at its exit)
+  hProcess.Tag = [sMount, sKey, ""]
+  $aAnswers.Add(hProcess)
+  $hHost.Log("low disk space on " & sMount & ": " & Gb(fAvail) & " free (" & Format(fFree * 100, "0.#") & " %)")
+
+End
+
+Public Sub Answer_Kill()
+
+  Dim aTag As String[]
+  Dim i As Integer
+
+  aTag = Last.Tag
+  If aTag[2] And If $cIds.Exist(aTag[2]) Then $cIds.Remove(aTag[2])   ' closed: nothing to close at Stop
+  i = $aAnswers.Find(Last)
+  If i >= 0 Then $aAnswers.Remove(i)
+
+End
+
+Public Sub Answer_Read()
+
+  Dim sLine, sMount, sKey As String
+  Dim aTag As String[]
+
+  aTag = Last.Tag
+  sMount = aTag[0]
+  sKey = aTag[1]
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+    sLine = Trim(sLine)
+    If $bStopped Then Return
+    If IsInteger(sLine) And If Not aTag[2] Then         ' the first line: the notification's id
+      aTag[2] = sLine
+      $cIds[sLine] = True
+      Continue
+    Endif
+    Select Case sLine
+      Case "examine"
+        Exec ["setsid", "-f", "env", "-C", User.Home, "mate-disk-usage-analyzer", sMount]
+      Case "trash"
+        Exec ["gio", "trash", "--empty"]
+        $hHost.Log("emptied the trash")
+      Case "ignore"
+        $cIgnored[sKey] = True
+        $hHost.Log("no more warnings about " & sMount & " until the next login")
+    End Select
+  Wend
+
+End
+
+'' The trash holding files on this disk: ~/.local/share/Trash on the home disk, <mount>/.Trash-<uid> elsewhere
+Private Sub TrashHasFiles(sMount As String) As Boolean
+
+  Dim sDir As String
+  Dim sUid As String
+
+  For Each sDir In [User.Home &/ ".local/share/Trash/files"]
+    If IsDir(sDir) And If Dir(sDir).Count > 0 And If MountOf(sDir) = sMount Then Return True
+  Next
+  Try Exec ["id", "-u"] To sUid
+  sDir = sMount &/ ".Trash-" & Trim(sUid) &/ "files"
+  If IsDir(sDir) And If Dir(sDir).Count > 0 Then Return True
+  sDir = sMount &/ ".Trash" &/ Trim(sUid) &/ "files"
+  If IsDir(sDir) And If Dir(sDir).Count > 0 Then Return True
+  Return False
+
+End
+
+Private Sub MountOf(sPath As String) As String
+
+  Dim sOut As String
+
+  Try Exec ["stat", "-c", "%m", sPath] To sOut
+  Return Trim(sOut)
+
+End
+
+' ---------------------------------------------------------------- thumbnails
+
+Public Sub Thumbs_Timer()
+
+  $hThumbs.Delay = 3600000
+  If MateSets() Then Return
+  CleanThumbnails(True)
+
+End
+
+'' Thumbnails older than maximum-age days, then the oldest over maximum-size MB: deleted (bDelete) or listed
+Private Sub CleanThumbnails(bDelete As Boolean) As String
+
+  Dim sRoot As String = User.Home &/ ".cache/thumbnails"
+  Dim iAge, iMaxMb As Integer
+  Dim sFile As String
+  Dim aFiles As New String[]
+  Dim aKeys As New String[]
+  Dim fNow, fTime, fTotal, fSize, fCut As Float
+  Dim iOld, iBig As Integer
+  Dim fOldBytes, fBigBytes As Float
+  Dim i As Integer
+  Dim hStat As Stat
+
+  iAge = 180
+  iMaxMb = 512
+  Try iAge = CInt(Gs(ThumbSchema, "maximum-age"))
+  Try iMaxMb = CInt(Gs(ThumbSchema, "maximum-size"))
+  If Not IsDir(sRoot) Then Return "no thumbnails"
+  fNow = CFloat(DateDiff(Date(1970, 1, 1), Now, gb.Second))
+  For Each sFile In RDir(sRoot, "*.png", gb.File)
+    Try hStat = Stat(sRoot &/ sFile)
+    If Error Then Continue
+    fTime = CFloat(DateDiff(Date(1970, 1, 1), hStat.LastModified, gb.Second))
+    If iAge >= 0 And If fNow - fTime > iAge * 86400 Then
+      Inc iOld
+      fOldBytes += hStat.Size
+      If bDelete Then Try Kill sRoot &/ sFile
+      Continue
+    Endif
+    fTotal += hStat.Size
+    aKeys.Add(Format(fTime, "000000000000") & " " & sFile)   ' sorted oldest first
+  Next
+  If iMaxMb >= 0 And If fTotal > iMaxMb * 1048576 Then
+    aKeys.Sort()
+    fCut = fTotal - iMaxMb * 1048576
+    For i = 0 To aKeys.Count - 1
+      If fBigBytes >= fCut Then Break
+      sFile = Mid(aKeys[i], 14)
+      Try fSize = Stat(sRoot &/ sFile).Size
+      Inc iBig
+      fBigBytes += fSize
+      If bDelete Then Try Kill sRoot &/ sFile
+    Next
+  Endif
+  If bDelete And If iOld + iBig > 0 Then $hHost.Log("thumbnails: deleted " & CStr(iOld + iBig) & " (" & Mb(fOldBytes + fBigBytes) & ")")
+  Return "thumbnails: " & Mb(fTotal + fOldBytes) & " in " & CStr(aKeys.Count + iOld) & " files; " & CStr(iOld) & " older than " & CStr(iAge) & " days (" & Mb(fOldBytes) & "), then " & CStr(iBig) & " oldest over " & CStr(iMaxMb) & " MB (" & Mb(fBigBytes) & ")" & If(bDelete, " deleted", " would be deleted")
+
+End
+
+' ---------------------------------------------------------------- helpers
+
+Private Sub Gb(fBytes As Float) As String
+
+  If fBytes < 1073741824 Then Return Mb(fBytes)
+  Return Format(fBytes / 1073741824, "0.0") & " GB"
+
+End
+
+Private Sub Mb(fBytes As Float) As String
+
+  Return Format(fBytes / 1048576, "0.0") & " MB"
+
+End
+
+'' A GVariant string array, "['a', 'b']" or "@as []", as strings
+Private Sub Strings(sList As String) As String[]
+
+  Dim aOut As New String[]
+  Dim sItem As String
+
+  sList = Trim(sList)
+  If sList Begins "@as" Then sList = Trim(Mid(sList, 4))
+  If Len(sList) < 2 Then Return aOut
+  For Each sItem In Split(Mid(sList, 2, Len(sList) - 2), ",", "'\"", True)
+    sItem = Trim(sItem)
+    If sItem Then aOut.Add(sItem)
+  Next
+  Return aOut
+
+End
+
+Private Sub Gs(sSchema As String, sKey As String) As String
+
+  Dim sOut As String
+
+  Try Exec ["gsettings", "get", sSchema, sKey] To sOut
+  sOut = Trim(sOut)
+  If Len(sOut) >= 2 And If Left(sOut) = "'" And If Right(sOut) = "'" Then sOut = Mid(sOut, 2, Len(sOut) - 2)
+  Return sOut
+
+End
+
+'' mate-settings-daemon runs with its housekeeping plugin on
+Private Sub MateSets() As Boolean
+
+  Dim sOut As String
+
+  Try Exec ["pgrep", "-x", "mate-settings-d"] To sOut
+  If Not Trim(sOut) Then Return False
+  Return Gs(Schema, "active") = "true"
+
+End
