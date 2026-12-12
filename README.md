@@ -283,7 +283,8 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
 - deskicons: runs on the live desktop (4 screens, the panel at the bottom), caja's places taken over; the clicks
   and menus are not yet tried by the user.
 - deskwm: in daily use as the gsh desktop's window manager (4 screens); frames, mouse, Alt+Tab, the window menu,
-  Alt+F4, Alt+F7/F8, edge snapping and `--replace` tried by the user. Other keys not yet pressed.
+  edge snapping, `--replace` and every key set in marco's settings here (27, including Alt+F1/F2, the screenshots,
+  the workspace keys and Ctrl+Alt+Tab round the panel and the desktop) tried by the user.
 - Two sessions: logging in to each tested; the gsh desktop starts in about 5 s (deskwm registers with
   mate-session), with only our programs and caja without its desktop.
 - Not packaged yet, and not part of the gsh package.
