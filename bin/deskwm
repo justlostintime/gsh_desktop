@@ -1,0 +1,3860 @@
+#!/usr/bin/env -S gsh -u --
+' deskwm - the window manager of the gsh desktop, in place of marco
+'
+' It frames each window (a title bar with minimize, maximize and close, and borders to size it by), moves and sizes
+' them (the title bar or the borders; Alt+drag anywhere moves, Alt+right drag sizes), focuses on click, keeps
+' dialogs above their windows, docks (the panel) on top and the desktop window at the bottom, minimizes, maximizes
+' (to the screen the window is on, less the strips docks reserve), fullscreen, workspaces, and any number of screens
+' (followed as they are plugged in or out). Programs and the rest of the desktop talk to it by the standard window
+' manager hints (EWMH, ICCCM): the window list, the active window, states, workspaces, moving and sizing for windows
+' that draw their own title bar. The colours are the desktop colour mode's (deskcolors), followed as it changes.
+'
+' Keys: marco's own settings (org.mate.Marco global-keybindings, window-keybindings, keybinding-commands, the mouse
+' modifier), followed as they change (dconf watch). Alt+Tab shows the windows with their icons, the last used first
+' (Tab on, Shift+Tab or the arrows back, letting go of Alt switches, Escape cancels); Alt+Space or a right click on
+' the title bar opens the window menu (only what applies, each with its key); Alt+F7 and Alt+F8 move and size by the
+' arrows (Ctrl: one pixel; Enter or a click ends, Escape puts it back, as it does for a drag with the mouse); and the
+' rest of marco's list: close, minimize, maximize, fullscreen, above, every workspace, workspaces by number or way
+' (_NET_DESKTOP_LAYOUT), to a side, corner, the middle or another screen, tiling, raise and lower, Show Desktop,
+' the terminal, screenshots, run-command-N. Alt+F1 opens deskmenu, Alt+F2 desklaunch. Not done: shading
+' (toggle-shaded), renaming a workspace. Every key used is logged.
+'
+' Usage:  deskwm [--replace] [segment]   run it; --replace takes over from the window manager running now
+'         deskwm -q [segment]            stop it: every window is given back as it is
+'
+' The X connection is waited on with poll(), so window events are handled at once; Gambas' own events (the signal,
+' timers, programs) between them. Log: ~/.gshdesktop/deskwm.log.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.signal"
+
+Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
+Extern poll(pFds As Pointer, iCount As Long, iTimeout As Integer) As Integer In "libc:6"
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XCloseDisplay(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XConnectionNumber(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
+Extern XDefaultScreen(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XDisplayWidth(hDisplay As Pointer, iScreen As Integer) As Integer In "libX11:6"
+Extern XDisplayHeight(hDisplay As Pointer, iScreen As Integer) As Integer In "libX11:6"
+Extern XDefaultVisual(hDisplay As Pointer, iScreen As Integer) As Pointer In "libX11:6"
+Extern XDefaultColormap(hDisplay As Pointer, iScreen As Integer) As Long In "libX11:6"
+Extern XInternAtom(hDisplay As Pointer, sName As String, bOnlyIfExists As Integer) As Long In "libX11:6"
+Extern XGetAtomName(hDisplay As Pointer, iAtom As Long) As Pointer In "libX11:6"
+Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
+Extern XCheckTypedEvent(hDisplay As Pointer, iType As Integer, pEvent As Pointer) As Integer In "libX11:6"
+Extern XCheckTypedWindowEvent(hDisplay As Pointer, iWindow As Long, iType As Integer, pEvent As Pointer) As Integer In "libX11:6"
+Extern XSync(hDisplay As Pointer, bDiscard As Integer) As Integer In "libX11:6"
+Extern XFlush(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XSelectInput(hDisplay As Pointer, iWindow As Long, iMask As Long) As Integer In "libX11:6"
+Extern XGetWindowAttributes(hDisplay As Pointer, iWindow As Long, pAttributes As Pointer) As Integer In "libX11:6"
+Extern XQueryTree(hDisplay As Pointer, iWindow As Long, pRoot As Pointer, pParent As Pointer, pChildren As Pointer, pCount As Pointer) As Integer In "libX11:6"
+Extern XCreateSimpleWindow(hDisplay As Pointer, iParent As Long, iX As Integer, iY As Integer, iW As Integer, iH As Integer, iBorder As Integer, iBorderPixel As Long, iBackPixel As Long) As Long In "libX11:6"
+Extern XDestroyWindow(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
+Extern XMapWindow(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
+Extern XUnmapWindow(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
+Extern XMoveWindow(hDisplay As Pointer, iWindow As Long, iX As Integer, iY As Integer) As Integer In "libX11:6"
+Extern XMoveResizeWindow(hDisplay As Pointer, iWindow As Long, iX As Integer, iY As Integer, iW As Integer, iH As Integer) As Integer In "libX11:6"
+Extern XConfigureWindow(hDisplay As Pointer, iWindow As Long, iMask As Integer, pChanges As Pointer) As Integer In "libX11:6"
+Extern XSetWindowBorderWidth(hDisplay As Pointer, iWindow As Long, iWidth As Integer) As Integer In "libX11:6"
+Extern XSetWindowBackground(hDisplay As Pointer, iWindow As Long, iPixel As Long) As Integer In "libX11:6"
+Extern XClearWindow(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
+Extern XRestackWindows(hDisplay As Pointer, pWindows As Pointer, iCount As Integer) As Integer In "libX11:6"
+Extern XReparentWindow(hDisplay As Pointer, iWindow As Long, iParent As Long, iX As Integer, iY As Integer) As Integer In "libX11:6"
+Extern XAddToSaveSet(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
+Extern XRemoveFromSaveSet(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
+Extern XKillClient(hDisplay As Pointer, iResource As Long) As Integer In "libX11:6"
+Extern XSetInputFocus(hDisplay As Pointer, iWindow As Long, iRevert As Integer, iTime As Long) As Integer In "libX11:6"
+Extern XGrabButton(hDisplay As Pointer, iButton As Integer, iModifiers As Integer, iWindow As Long, bOwnerEvents As Integer, iMask As Integer, iPointerMode As Integer, iKeyboardMode As Integer, iConfine As Long, iCursor As Long) As Integer In "libX11:6"
+Extern XUngrabButton(hDisplay As Pointer, iButton As Integer, iModifiers As Integer, iWindow As Long) As Integer In "libX11:6"
+Extern XAllowEvents(hDisplay As Pointer, iMode As Integer, iTime As Long) As Integer In "libX11:6"
+Extern XGrabPointer(hDisplay As Pointer, iWindow As Long, bOwnerEvents As Integer, iMask As Integer, iPointerMode As Integer, iKeyboardMode As Integer, iConfine As Long, iCursor As Long, iTime As Long) As Integer In "libX11:6"
+Extern XUngrabPointer(hDisplay As Pointer, iTime As Long) As Integer In "libX11:6"
+Extern XQueryPointer(hDisplay As Pointer, iWindow As Long, pRoot As Pointer, pChild As Pointer, pRootX As Pointer, pRootY As Pointer, pX As Pointer, pY As Pointer, pMask As Pointer) As Integer In "libX11:6"
+Extern XCreateFontCursor(hDisplay As Pointer, iShape As Integer) As Long In "libX11:6"
+Extern XDefineCursor(hDisplay As Pointer, iWindow As Long, iCursor As Long) As Integer In "libX11:6"
+Extern XGetWindowProperty(hDisplay As Pointer, iWindow As Long, iProperty As Long, iOffset As Long, iLength As Long, bDelete As Integer, iReqType As Long, pType As Pointer, pFormat As Pointer, pCount As Pointer, pAfter As Pointer, pData As Pointer) As Integer In "libX11:6"
+Extern XChangeProperty(hDisplay As Pointer, iWindow As Long, iProperty As Long, iType As Long, iFormat As Integer, iMode As Integer, pData As Pointer, iCount As Integer) As Integer In "libX11:6"
+Extern XDeleteProperty(hDisplay As Pointer, iWindow As Long, iProperty As Long) As Integer In "libX11:6"
+Extern XFree(pData As Pointer) As Integer In "libX11:6"
+Extern XSetSelectionOwner(hDisplay As Pointer, iSelection As Long, iOwner As Long, iTime As Long) As Integer In "libX11:6"
+Extern XGetSelectionOwner(hDisplay As Pointer, iSelection As Long) As Long In "libX11:6"
+Extern XSendEvent(hDisplay As Pointer, iWindow As Long, bPropagate As Integer, iMask As Long, pEvent As Pointer) As Integer In "libX11:6"
+Extern XGetTransientForHint(hDisplay As Pointer, iWindow As Long, pParent As Pointer) As Integer In "libX11:6"
+Extern XGetWMNormalHints(hDisplay As Pointer, iWindow As Long, pHints As Pointer, pSupplied As Pointer) As Integer In "libX11:6"
+Extern XGetWMHints(hDisplay As Pointer, iWindow As Long) As Pointer In "libX11:6"
+Extern XCreateGC(hDisplay As Pointer, iDrawable As Long, iMask As Long, pValues As Pointer) As Pointer In "libX11:6"
+Extern XSetForeground(hDisplay As Pointer, hGC As Pointer, iPixel As Long) As Integer In "libX11:6"
+Extern XSetLineAttributes(hDisplay As Pointer, hGC As Pointer, iWidth As Integer, iStyle As Integer, iCap As Integer, iJoin As Integer) As Integer In "libX11:6"
+Extern XFillRectangle(hDisplay As Pointer, iDrawable As Long, hGC As Pointer, iX As Integer, iY As Integer, iW As Integer, iH As Integer) As Integer In "libX11:6"
+Extern XDrawRectangle(hDisplay As Pointer, iDrawable As Long, hGC As Pointer, iX As Integer, iY As Integer, iW As Integer, iH As Integer) As Integer In "libX11:6"
+Extern XDrawLine(hDisplay As Pointer, iDrawable As Long, hGC As Pointer, iX1 As Integer, iY1 As Integer, iX2 As Integer, iY2 As Integer) As Integer In "libX11:6"
+Extern XGrabKey(hDisplay As Pointer, iKeycode As Integer, iModifiers As Integer, iWindow As Long, bOwnerEvents As Integer, iPointerMode As Integer, iKeyboardMode As Integer) As Integer In "libX11:6"
+Extern XUngrabKey(hDisplay As Pointer, iKeycode As Integer, iModifiers As Integer, iWindow As Long) As Integer In "libX11:6"
+Extern XGrabKeyboard(hDisplay As Pointer, iWindow As Long, bOwnerEvents As Integer, iPointerMode As Integer, iKeyboardMode As Integer, iTime As Long) As Integer In "libX11:6"
+Extern XUngrabKeyboard(hDisplay As Pointer, iTime As Long) As Integer In "libX11:6"
+Extern XStringToKeysym(sName As String) As Long In "libX11:6"
+Extern XKeysymToKeycode(hDisplay As Pointer, iKeysym As Long) As Byte In "libX11:6"
+Extern XLookupKeysym(pKeyEvent As Pointer, iIndex As Integer) As Long In "libX11:6"
+Extern XRefreshKeyboardMapping(pEvent As Pointer) As Integer In "libX11:6"
+Extern XkbKeysymToModifiers(hDisplay As Pointer, iKeysym As Long) As Integer In "libX11:6"
+Extern XkbSetDetectableAutoRepeat(hDisplay As Pointer, bDetectable As Integer, pSupported As Pointer) As Integer In "libX11:6"
+Extern XWarpPointer(hDisplay As Pointer, iSrc As Long, iDest As Long, iSrcX As Integer, iSrcY As Integer, iSrcW As Integer, iSrcH As Integer, iDestX As Integer, iDestY As Integer) As Integer In "libX11:6"
+Extern XMapRaised(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
+Extern XChangeWindowAttributes(hDisplay As Pointer, iWindow As Long, iMask As Long, pAttributes As Pointer) As Integer In "libX11:6"
+Extern XDefaultDepth(hDisplay As Pointer, iScreen As Integer) As Integer In "libX11:6"
+Extern XCreateImage(hDisplay As Pointer, pVisual As Pointer, iDepth As Integer, iFormat As Integer, iOffset As Integer, pData As Pointer, iW As Integer, iH As Integer, iPad As Integer, iBytesPerLine As Integer) As Pointer In "libX11:6"
+Extern XPutImage(hDisplay As Pointer, iDrawable As Long, hGC As Pointer, pImage As Pointer, iSrcX As Integer, iSrcY As Integer, iDestX As Integer, iDestY As Integer, iW As Integer, iH As Integer) As Integer In "libX11:6"
+Extern XRRQueryExtension(hDisplay As Pointer, pEventBase As Pointer, pErrorBase As Pointer) As Integer In "libXrandr:2"
+Extern XRRSelectInput(hDisplay As Pointer, iWindow As Long, iMask As Integer) In "libXrandr:2"
+Extern XRRGetMonitors(hDisplay As Pointer, iWindow As Long, bActive As Integer, pCount As Pointer) As Pointer In "libXrandr:2"
+Extern XRRFreeMonitors(pMonitors As Pointer) In "libXrandr:2"
+Extern XRRUpdateConfiguration(pEvent As Pointer) As Integer In "libXrandr:2"
+Extern XftFontOpenName(hDisplay As Pointer, iScreen As Integer, sName As String) As Pointer In "libXft:2"
+Extern XftDrawCreate(hDisplay As Pointer, iDrawable As Long, pVisual As Pointer, iColormap As Long) As Pointer In "libXft:2"
+Extern XftDrawDestroy(hDraw As Pointer) In "libXft:2"
+Extern XftColorAllocName(hDisplay As Pointer, pVisual As Pointer, iColormap As Long, sName As String, pResult As Pointer) As Integer In "libXft:2"
+Extern XftDrawStringUtf8(hDraw As Pointer, pColor As Pointer, hFont As Pointer, iX As Integer, iY As Integer, sText As String, iLen As Integer) In "libXft:2"
+Extern XftTextExtentsUtf8(hDisplay As Pointer, hFont As Pointer, sText As String, iLen As Integer, pExtents As Pointer) In "libXft:2"
+
+' event masks
+Private Const KeyPressMask As Integer = 1
+Private Const ButtonPressMask As Integer = 4
+Private Const ButtonReleaseMask As Integer = 8
+Private Const EnterWindowMask As Integer = 16
+Private Const LeaveWindowMask As Integer = 32
+Private Const PointerMotionMask As Integer = 64
+Private Const ExposureMask As Integer = 32768
+Private Const StructureNotifyMask As Integer = 131072
+Private Const SubstructureNotifyMask As Integer = 524288
+Private Const SubstructureRedirectMask As Integer = 1048576
+Private Const FocusChangeMask As Integer = 2097152
+Private Const PropertyChangeMask As Integer = 4194304
+' modifiers
+Private Const ShiftMask As Integer = 1
+Private Const LockMask As Integer = 2
+Private Const Mod1Mask As Integer = 8                   ' Alt
+Private Const Mod2Mask As Integer = 16                  ' Num Lock
+Private Const AnyModifier As Integer = 32768
+Private Const ButtonsMask As Integer = 1792             ' Button1, 2 and 3 held
+' the frame
+Private Const Border As Integer = 4                     ' the borders at the sides and the bottom
+Private Const ButtonW As Integer = 30                   ' a title bar button's width
+Private Const Edge As Integer = 6                       ' how near an edge the pointer sizes the window
+Private Const Corner As Integer = 18                    ' how near a corner it sizes both ways
+Private Const Sticky As Integer = -1                    ' on every workspace
+
+Private $pDisplay As Pointer
+Private $iScreen As Integer
+Private $iRoot As Long
+Private $iCheck As Long                                 ' our own window: the WM_S0 owner, _NET_SUPPORTING_WM_CHECK
+Private $pVisual As Pointer
+Private $iColormap As Long
+Private $pEvent As Pointer
+Private $pDrag As Pointer                               ' an event read inside a drag
+Private $iRREvent As Integer = -1
+Private $bQuit As Boolean
+Private $bReplace As Boolean
+Private $sSegment As String
+Private $sPidFile As String
+Private $iTime As Long                                  ' the last event's time
+
+Private $cClients As New Collection                     ' client window -> Client
+Private $cFrames As New Collection                      ' frame window -> Client
+Private $aManaged As New Object[]                       ' in the order managed (_NET_CLIENT_LIST)
+Private $aStack As New Object[]                         ' bottom to top
+Private $hActive As Object
+Private $iDesktops As Integer = 2
+Private $iCurrent As Integer
+Private $bShowingDesktop As Boolean
+Private $aMonitors As New Integer[][]                   ' [x, y, w, h, primary] each
+Private $aWork As New Integer[][]                       ' each monitor less the docks' strips
+Private $iRootW As Integer
+Private $iRootH As Integer
+Private $hScreens As Timer                              ' screens measured again once RandR's events stop
+
+' drawing
+Private $hFont As Pointer
+Private $iTitleH As Integer = 28
+Private $pGC As Pointer
+Private $aColourNames As New String[]                   ' the colours' names, and each its XftColor (16 bytes)
+Private $aColours As New Pointer[]                      ' (a Collection cannot hold a Pointer)
+Private $hColourProc As Process
+Private $sColourOut As String
+Private $hLook As Timer                                 ' every 2 seconds: the colour mode changed?
+Private $sModeStamp As String
+Private $cCursors As New Collection
+Private $iHoverFrame As Long
+Private $sHover As String
+Private $iPressFrame As Long
+Private $sPress As String
+Private $iLastClick As Long
+Private $iLastClickFrame As Long
+
+Private $cAtoms As New Collection
+
+' keys
+Private $aKeys As New String[]                          ' "keycode modifiers action" each, grabbed on the root
+Private $cBindings As New Collection                    ' action -> its key as MATE writes it (<Alt>F4)
+Private $iNumLock As Integer = 16
+Private $iMoveMods As Integer = 8                       ' the modifier for moving and sizing with the mouse (Alt)
+Private $bRightResize As Boolean = True                 ' that modifier and the right button size (else the middle one)
+Private $hWatch As Process                              ' dconf watch /org/mate/marco/: settings changed
+Private $hRegrab As Timer
+Private $iPrevious As Integer                           ' the workspace before (switch-to-workspace-prev)
+Private $aFocusOrder As New Object[]                    ' the windows, the last focused first
+Private $cIcons As New Collection                       ' client window -> its icon, IconSize² ARGB pixels (String)
+Private $cBlended As New Collection                     ' "window:background" -> the icon on that background, as X wants it
+Private $bWrap As Boolean                               ' workspace keys go round past the last one
+Private $iKeyCode As Integer                            ' the key just pressed, its modifiers
+Private $iKeyMods As Integer
+
+' the window switcher (Alt+Tab)
+Private Const IconSize As Integer = 24
+Private Const SwitchRow As Integer = 34
+Private $aSwitch As New Object[]
+Private $iSwitch As Integer
+Private $bSwitching As Boolean
+Private $iSwitchMods As Integer                         ' the modifiers that keep it open (Alt): let go, it switches
+Private $iSwitchCode As Integer                         ' its key (Tab): again, the next window
+Private $iSwitchWin As Long
+Private $pSwitchDraw As Pointer
+Private $iSwitchW As Integer
+Private $iSwitchFirst As Integer                        ' the first row shown, when not all fit
+Private $iSwitchRows As Integer
+Private $hSwitchShow As Timer                           ' shown after a moment: a quick Alt+Tab switches without it
+
+' the window menu (Alt+Space, a right click on the title bar)
+Private Const MenuRow As Integer = 26
+Private Const MenuGap As Integer = 9
+Private $iMenuWin As Long
+Private $pMenuDraw As Pointer
+Private $hMenuClient As Object
+Private $aMenuLabels As New String[]                    ' "" a line between groups
+Private $aMenuActions As New String[]
+Private $aMenuChecks As New Boolean[]
+Private $aMenuKeys As New String[]
+Private $iMenuSel As Integer = -1
+Private $iMenuW As Integer
+Private $iMenuH As Integer
+Private $fMenuOpened As Float
+
+
+' ---------------------------------------------------------------- start and end
+
+Public Sub Main()
+
+  Dim i As Integer
+  Dim sDo As String
+
+  XSetErrorHandler(dlsym(Null, "getpid"))              ' Xlib ends the process on an X error: ignored (getpid does nothing)
+  $sSegment = User.Name & "desk"
+  For i = 1 To Args.Count - 1
+    Select Case Args[i]
+      Case "-q"
+        sDo = "-q"
+      Case "--replace"
+        $bReplace = True
+      Case "-h", "--help"
+        Print "deskwm [--replace] [segment]   run the window manager (--replace: take over from the one running)"
+        Print "deskwm -q [segment]            stop it: every window is given back"
+        Quit 0
+      Case Else
+        If Args[i] Begins "-" Then
+          Error "deskwm: unknown option " & Args[i]
+          Quit 1
+        Endif
+        $sSegment = Args[i]
+    End Select
+  Next
+  $sPidFile = RunDir() &/ "deskwm-" & $sSegment & ".pid"
+  If sDo = "-q" Then
+    If Not SignalRunning("TERM") Then
+      Error "deskwm: not running"
+      Quit 1
+    Endif
+    Quit 0
+  Endif
+  If SignalRunning("") Then
+    Error "deskwm: already running for " & $sSegment
+    Quit 1
+  Endif
+
+  $pDisplay = XOpenDisplay(Null)
+  If Not $pDisplay Then
+    Error "deskwm: cannot open the display"
+    Quit 1
+  Endif
+  $iScreen = XDefaultScreen($pDisplay)
+  $iRoot = XDefaultRootWindow($pDisplay)
+  $pVisual = XDefaultVisual($pDisplay, $iScreen)
+  $iColormap = XDefaultColormap($pDisplay, $iScreen)
+  $pEvent = Alloc(256)
+  $pDrag = Alloc(256)
+  If Not TakeOver() Then
+    Note("another window manager runs (start with --replace to take over)")
+    Error "deskwm: another window manager runs (--replace takes over)"
+    Quit 1
+  Endif
+  File.Save($sPidFile, CStr(Application.Id))
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGHUP].Catch
+  Setup()
+  ManageExisting()
+  Note("managing " & CStr($aManaged.Count) & " windows on " & CStr($aMonitors.Count) & " screens, " & CStr($iDesktops) & " workspaces")
+  Run()
+  Finish()
+  Quit 0
+
+End
+
+Public Sub Application_Signal(iSignal As Integer)
+
+  Note("stopped by signal " & CStr(iSignal))
+  $bQuit = True
+
+End
+
+'' The loop: X events as they come (poll on the connection), Gambas' own between them
+Private Sub Run()
+
+  Dim pPoll As Pointer = Alloc(Card32(XConnectionNumber($pDisplay)) & Chr$(1) & Chr$(0) & Chr$(0) & Chr$(0))
+
+  While Not $bQuit
+    While XPending($pDisplay) > 0
+      XNextEvent($pDisplay, $pEvent)
+      Try Dispatch($pEvent)
+      If Error Then Note("error: " & Error.Text & " at " & Error.Where)
+    Wend
+    XFlush($pDisplay)
+    poll(pPoll, 1, 40)
+    Wait
+  Wend
+  Free(pPoll)
+
+End
+
+'' WM_S0, then the root's substructure redirection (which only one program may have)
+Private Sub TakeOver() As Boolean
+
+  Dim iSel, iOld, iTime As Long
+  Dim fEnd As Float
+  Dim pAttr As Pointer
+  Dim iMask As Long
+
+  $iCheck = XCreateSimpleWindow($pDisplay, $iRoot, -100, -100, 1, 1, 0, 0, 0)
+  XSelectInput($pDisplay, $iCheck, PropertyChangeMask)
+  iSel = Atom("WM_S" & CStr($iScreen))
+  iOld = XGetSelectionOwner($pDisplay, iSel)
+  If iOld And If Not $bReplace Then Return False
+  If iOld Then XSelectInput($pDisplay, iOld, StructureNotifyMask)
+  iTime = ServerTime()
+  XSetSelectionOwner($pDisplay, iSel, $iCheck, iTime)
+  If XGetSelectionOwner($pDisplay, iSel) <> $iCheck Then Return False
+  If iOld Then                                          ' the old one lets go of the windows and ends
+    fEnd = Timer + 5
+    While Timer < fEnd
+      If XCheckTypedWindowEvent($pDisplay, iOld, 17, $pEvent) Then Break   ' DestroyNotify
+      Sleep 0.05
+    Wend
+  Endif
+  SendRootMessage(Atom("MANAGER"), [iTime, iSel, $iCheck, 0, 0], StructureNotifyMask)
+  If iOld Then                                          ' a window manager without WM_S0 support: give it a moment
+    fEnd = Timer + 3
+  Else
+    fEnd = Timer
+  Endif
+  pAttr = Alloc(136)
+  Repeat
+    XSelectInput($pDisplay, $iRoot, SubstructureRedirectMask Or SubstructureNotifyMask Or PropertyChangeMask Or FocusChangeMask Or ButtonPressMask)
+    XSync($pDisplay, 0)
+    XGetWindowAttributes($pDisplay, $iRoot, pAttr)
+    iMask = Long@(pAttr + 104)                          ' your_event_mask: ours only if the redirection was granted
+    If iMask And SubstructureRedirectMask Then Break
+    Sleep 0.2
+  Until Timer > fEnd
+  Free(pAttr)
+  Return (iMask And SubstructureRedirectMask) <> 0
+
+End
+
+Private Sub Setup()
+
+  Dim pBase, pErr As Pointer
+  Dim sFont As String
+
+  ' EWMH: who we are, what we support
+  SetText($iCheck, Atom("_NET_WM_NAME"), "deskwm")
+  SetLongs($iCheck, Atom("_NET_SUPPORTING_WM_CHECK"), Atom("WINDOW"), [$iCheck])
+  SetLongs($iRoot, Atom("_NET_SUPPORTING_WM_CHECK"), Atom("WINDOW"), [$iCheck])
+  SetLongs($iRoot, Atom("_NET_SUPPORTED"), Atom("ATOM"), Atoms(["_NET_SUPPORTED", "_NET_SUPPORTING_WM_CHECK", "_NET_CLIENT_LIST", "_NET_CLIENT_LIST_STACKING", "_NET_ACTIVE_WINDOW", "_NET_NUMBER_OF_DESKTOPS", "_NET_CURRENT_DESKTOP", "_NET_DESKTOP_GEOMETRY", "_NET_DESKTOP_VIEWPORT", "_NET_WORKAREA", "_NET_SHOWING_DESKTOP", "_NET_CLOSE_WINDOW", "_NET_MOVERESIZE_WINDOW", "_NET_WM_MOVERESIZE", "_NET_REQUEST_FRAME_EXTENTS", "_NET_WM_NAME", "_NET_WM_DESKTOP", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_NORMAL", "_NET_WM_WINDOW_TYPE_DIALOG", "_NET_WM_WINDOW_TYPE_DOCK", "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_UTILITY", "_NET_WM_WINDOW_TYPE_SPLASH", "_NET_WM_WINDOW_TYPE_TOOLBAR", "_NET_WM_WINDOW_TYPE_MENU", "_NET_WM_STATE", "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_ABOVE", "_NET_WM_STATE_BELOW", "_NET_WM_STATE_STICKY", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER", "_NET_WM_STATE_DEMANDS_ATTENTION", "_NET_WM_STATE_MODAL", "_NET_WM_ALLOWED_ACTIONS", "_NET_WM_ACTION_MOVE", "_NET_WM_ACTION_RESIZE", "_NET_WM_ACTION_MINIMIZE", "_NET_WM_ACTION_MAXIMIZE_HORZ", "_NET_WM_ACTION_MAXIMIZE_VERT", "_NET_WM_ACTION_FULLSCREEN", "_NET_WM_ACTION_CHANGE_DESKTOP", "_NET_WM_ACTION_CLOSE", "_NET_WM_ACTION_ABOVE", "_NET_WM_ACTION_BELOW", "_NET_WM_STRUT", "_NET_WM_STRUT_PARTIAL", "_NET_FRAME_EXTENTS"]))
+  ' workspaces: as the window manager before left them, else MATE's setting
+  $iDesktops = 0
+  Try $iDesktops = GetLongs($iRoot, Atom("_NET_NUMBER_OF_DESKTOPS"))[0]
+  If $iDesktops < 1 Then Try $iDesktops = CInt(Gs("org.mate.Marco.general", "num-workspaces"))
+  If $iDesktops < 1 Then $iDesktops = 2
+  $iCurrent = 0
+  Try $iCurrent = GetLongs($iRoot, Atom("_NET_CURRENT_DESKTOP"))[0]
+  If $iCurrent < 0 Or $iCurrent >= $iDesktops Then $iCurrent = 0
+  SetLongs($iRoot, Atom("_NET_NUMBER_OF_DESKTOPS"), Atom("CARDINAL"), [CLong($iDesktops)])
+  SetLongs($iRoot, Atom("_NET_CURRENT_DESKTOP"), Atom("CARDINAL"), [CLong($iCurrent)])
+  SetLongs($iRoot, Atom("_NET_SHOWING_DESKTOP"), Atom("CARDINAL"), [0])
+  SetLongs($iRoot, Atom("_NET_ACTIVE_WINDOW"), Atom("WINDOW"), [0])
+  ' screens
+  pBase = Alloc(8)
+  pErr = Alloc(8)
+  If XRRQueryExtension($pDisplay, pBase, pErr) Then
+    $iRREvent = Int@(pBase)
+    XRRSelectInput($pDisplay, $iRoot, 1 Or 2 Or 4)      ' screen, CRTC and output changes
+  Endif
+  Free(pBase)
+  Free(pErr)
+  ReadMonitors()
+  ' drawing: MATE's title bar font, the colours (a dark set until deskcolors answers)
+  sFont = Gs("org.mate.Marco.general", "titlebar-font")
+  If Not sFont Then sFont = "Sans Bold 10"
+  $hFont = XftFontOpenName($pDisplay, $iScreen, FontName(sFont))
+  If Not $hFont Then $hFont = XftFontOpenName($pDisplay, $iScreen, "Sans-10")
+  If $hFont Then $iTitleH = Max(24, Int@($hFont + 8) + 10)
+  $pGC = XCreateGC($pDisplay, $iRoot, 0, Null)
+  XSetLineAttributes($pDisplay, $pGC, 2, 0, 2, 1)       ' 2 pixels, solid, round caps and joins
+  SetColours(["BACKGROUND #353535", "FOREGROUND #eeeeec", "WINDOW_BACKGROUND #2d2d2d", "INACTIVE_FOREGROUND #919190", "HIGHLIGHT #4a4a4a", "SELECT_BACKGROUND #15539e", "SELECT_FOREGROUND #ffffff"])
+  FetchColours()
+  $hLook = New Timer As "Look"
+  $hLook.Delay = 2000
+  $hLook.Start()
+  $cCursors["arrow"] = XCreateFontCursor($pDisplay, 68)
+  $cCursors["move"] = XCreateFontCursor($pDisplay, 52)
+  $cCursors["0"] = XCreateFontCursor($pDisplay, 134)    ' top left
+  $cCursors["1"] = XCreateFontCursor($pDisplay, 138)    ' top
+  $cCursors["2"] = XCreateFontCursor($pDisplay, 136)    ' top right
+  $cCursors["3"] = XCreateFontCursor($pDisplay, 96)     ' right
+  $cCursors["4"] = XCreateFontCursor($pDisplay, 14)     ' bottom right
+  $cCursors["5"] = XCreateFontCursor($pDisplay, 16)     ' bottom
+  $cCursors["6"] = XCreateFontCursor($pDisplay, 12)     ' bottom left
+  $cCursors["7"] = XCreateFontCursor($pDisplay, 70)     ' left
+  XDefineCursor($pDisplay, $iRoot, $cCursors["arrow"])
+  ' keys: marco's settings, followed
+  XkbSetDetectableAutoRepeat($pDisplay, 1, Alloc(8))    ' a held Alt sends no releases until let go
+  $hRegrab = New Timer As "Regrab"
+  $hRegrab.Delay = 300
+  $hSwitchShow = New Timer As "SwitchShow"
+  $hSwitchShow.Delay = 120
+  GrabKeys()
+  Try $hWatch = Exec ["setpriv", "--pdeathsig", "TERM", "dconf", "watch", "/org/mate/marco/"] For Read As "Watch"
+
+End
+
+'' "Sans Bold 10" (GSettings) -> "Sans:bold:size=10" (fontconfig)
+Private Sub FontName(sFont As String) As String
+
+  Dim aWords As String[] = Split(Trim(sFont), " ", "", True)
+  Dim sSize As String = "10"
+  Dim sStyle As String
+
+  If aWords.Count And If IsFloat(aWords[aWords.Max]) Then sSize = aWords.Pop()
+  While aWords.Count > 1                                ' (And If is not allowed in a While)
+    If Not ["bold", "italic", "oblique", "light", "medium", "semibold", "condensed"].Exist(LCase(aWords[aWords.Max])) Then Break
+    sStyle = ":" & LCase(aWords.Pop()) & sStyle
+  Wend
+  Return aWords.Join(" ") & sStyle & ":size=" & sSize
+
+End
+
+Private Sub ManageExisting()
+
+  Dim pRoot, pParent, pChildren, pCount, pAttr As Pointer
+  Dim i, iCount As Integer
+  Dim iWin As Long
+  Dim aState As Long[]
+
+  pRoot = Alloc(8)
+  pParent = Alloc(8)
+  pChildren = Alloc(8)
+  pCount = Alloc(8)
+  pAttr = Alloc(136)
+  If XQueryTree($pDisplay, $iRoot, pRoot, pParent, pChildren, pCount) Then
+    iCount = Int@(pCount)
+    For i = 0 To iCount - 1
+      iWin = Long@(Pointer@(pChildren) + i * 8)
+      If iWin = $iCheck Then Continue
+      If XGetWindowAttributes($pDisplay, iWin, pAttr) = 0 Then Continue
+      If Int@(pAttr + 120) Then Continue                ' override-redirect: menus, tooltips, pop-ups
+      aState = GetLongs(iWin, Atom("WM_STATE"))
+      If Int@(pAttr + 92) = 2 Then                      ' viewable
+        Manage(iWin, True)
+      Else If aState.Count > 0 And If aState[0] = 3 Then  ' iconic
+        Manage(iWin, True)
+      Endif
+    Next
+    If Pointer@(pChildren) Then XFree(Pointer@(pChildren))
+  Endif
+  Free(pRoot)
+  Free(pParent)
+  Free(pChildren)
+  Free(pCount)
+  Free(pAttr)
+  Restack()
+  FocusTop()
+
+End
+
+'' Every window given back: on the root, where it is, mapped (the next window manager takes them over)
+Private Sub Finish()
+
+  Dim hClient As Client
+
+  If $iMenuWin Then CloseMenu()
+  If $bSwitching Then EndSwitcher(False)
+  If $hWatch Then Try $hWatch.Kill()
+  UngrabKeys()
+
+  For Each hClient In $aManaged
+    If hClient.Framed Then
+      XReparentWindow($pDisplay, hClient.Win, $iRoot, hClient.X + hClient.L, hClient.Y + hClient.T)
+      XMapWindow($pDisplay, hClient.Win)
+      XRemoveFromSaveSet($pDisplay, hClient.Win)
+      If hClient.Draw Then XftDrawDestroy(hClient.Draw)
+      XDestroyWindow($pDisplay, hClient.Frame)
+    Endif
+  Next
+  XSetInputFocus($pDisplay, 1, 1, 0)                    ' PointerRoot
+  XDeleteProperty($pDisplay, $iRoot, Atom("_NET_SUPPORTING_WM_CHECK"))
+  XDeleteProperty($pDisplay, $iRoot, Atom("_NET_ACTIVE_WINDOW"))
+  XDeleteProperty($pDisplay, $iRoot, Atom("_NET_CLIENT_LIST"))
+  XDeleteProperty($pDisplay, $iRoot, Atom("_NET_CLIENT_LIST_STACKING"))
+  XDestroyWindow($pDisplay, $iCheck)
+  XSync($pDisplay, 0)
+  XCloseDisplay($pDisplay)
+  If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
+  Note("ended: every window given back")
+
+End
+
+' ---------------------------------------------------------------- events
+
+Private Sub Dispatch(pEv As Pointer)
+
+  Dim iType As Integer = Int@(pEv)
+
+  If $iMenuWin And If iType >= 2 And If iType <= 6 Then   ' the window menu has the keyboard and the pointer
+    MenuEvent(pEv)
+    Return
+  Endif
+  If $bSwitching And If iType >= 2 And If iType <= 6 Then
+    If iType <= 3 Then SwitcherKey(pEv)
+    Return
+  Endif
+  Select Case iType
+    Case 2                                              ' KeyPress: a grabbed key
+      $iTime = Long@(pEv + 56)
+      KeyPress(pEv)
+    Case 34                                             ' MappingNotify: another keyboard layout, the keys grabbed again
+      XRefreshKeyboardMapping(pEv)
+      $hRegrab.Restart()
+    Case 20                                             ' MapRequest: window
+      MapRequest(Long@(pEv + 40))
+    Case 23                                             ' ConfigureRequest
+      ConfigureRequest(pEv)
+    Case 18                                             ' UnmapNotify: event, window
+      UnmapNotify(Long@(pEv + 32), Long@(pEv + 40), Int@(pEv + 16) <> 0)
+    Case 17                                             ' DestroyNotify: window
+      If $cClients.Exist(CStr(Long@(pEv + 40))) Then Unmanage($cClients[CStr(Long@(pEv + 40))], True)
+    Case 28                                             ' PropertyNotify: window, atom, time
+      $iTime = Long@(pEv + 48)
+      PropertyNotify(Long@(pEv + 32), Long@(pEv + 40))
+    Case 33                                             ' ClientMessage
+      ClientMessage(pEv)
+    Case 4                                              ' ButtonPress
+      $iTime = Long@(pEv + 56)
+      ButtonPress(pEv)
+    Case 5                                              ' ButtonRelease
+      $iTime = Long@(pEv + 56)
+      ButtonRelease(pEv)
+    Case 6                                              ' MotionNotify: the frames' buttons and edges
+      Hover(Long@(pEv + 32), Int@(pEv + 64), Int@(pEv + 68))
+    Case 8                                              ' LeaveNotify
+      If Long@(pEv + 32) = $iHoverFrame Then Hover(0, 0, 0)
+    Case 12                                             ' Expose: window, count
+      If Int@(pEv + 56) = 0 Then
+        If $cFrames.Exist(CStr(Long@(pEv + 32))) Then DrawFrame($cFrames[CStr(Long@(pEv + 32))])
+        If $iSwitchWin And If Long@(pEv + 32) = $iSwitchWin Then DrawSwitcher()
+        If $iMenuWin And If Long@(pEv + 32) = $iMenuWin Then DrawMenu()
+      Endif
+    Case 9                                              ' FocusIn: window, mode, detail
+      FocusIn(Long@(pEv + 32), Int@(pEv + 40), Int@(pEv + 44))
+    Case Else
+      If iType = $iRREvent Then                         ' RRScreenChangeNotify
+        XRRUpdateConfiguration(pEv)
+        ScreensChanged()
+      Else If iType = $iRREvent + 1 Then                ' RRNotify (a CRTC or an output): measured once the burst is over
+        If Not $hScreens Then
+          $hScreens = New Timer As "Screens"
+          $hScreens.Delay = 300
+        Endif
+        $hScreens.Restart()
+      Endif
+  End Select
+
+End
+
+Private Sub MapRequest(iWin As Long)
+
+  Dim hClient As Client
+
+  If $cClients.Exist(CStr(iWin)) Then
+    hClient = $cClients[CStr(iWin)]
+    If hClient.Iconic Then Restore(hClient)
+    Return
+  Endif
+  Manage(iWin, False)
+
+End
+
+Private Sub ConfigureRequest(pEv As Pointer)
+
+  Dim iWin As Long = Long@(pEv + 40)
+  Dim iMask As Integer = Int@(pEv + 88)
+  Dim hClient As Client
+  Dim iX, iY, iW, iH As Integer
+  Dim sChanges As String
+  Dim pChanges As Pointer
+
+  If Not $cClients.Exist(CStr(iWin)) Then               ' not ours (yet): as asked
+    sChanges = Card32(Int@(pEv + 48)) & Card32(Int@(pEv + 52)) & Card32(Int@(pEv + 56)) & Card32(Int@(pEv + 60)) & Card32(Int@(pEv + 64)) & Card32(0) & Card64(Long@(pEv + 72)) & Card32(Int@(pEv + 80)) & Card32(0)
+    pChanges = Alloc(sChanges)
+    XConfigureWindow($pDisplay, iWin, iMask And 127, pChanges)
+    Free(pChanges)
+    Return
+  Endif
+  hClient = $cClients[CStr(iWin)]
+  If Not hClient.Framed Then                            ' a dock or the desktop: as asked, struts follow
+    sChanges = Card32(Int@(pEv + 48)) & Card32(Int@(pEv + 52)) & Card32(Int@(pEv + 56)) & Card32(Int@(pEv + 60)) & Card32(0) & Card32(0) & Card64(0) & Card32(0) & Card32(0)
+    pChanges = Alloc(sChanges)
+    XConfigureWindow($pDisplay, iWin, iMask And 15, pChanges)
+    Free(pChanges)
+    If iMask And 1 Then hClient.X = Int@(pEv + 48)
+    If iMask And 2 Then hClient.Y = Int@(pEv + 52)
+    If iMask And 4 Then hClient.W = Int@(pEv + 56)
+    If iMask And 8 Then hClient.H = Int@(pEv + 60)
+    Return
+  Endif
+  If hClient.Fullscreen Or (hClient.MaxH And hClient.MaxV) Then
+    SendConfigure(hClient)                              ' it keeps its place: told so
+    Return
+  Endif
+  iX = hClient.X
+  iY = hClient.Y
+  iW = hClient.W
+  iH = hClient.H
+  If iMask And 1 Then iX = Int@(pEv + 48) - If(hClient.Gravity = 10, hClient.L, 0)   ' StaticGravity: the client's own place
+  If iMask And 2 Then iY = Int@(pEv + 52) - If(hClient.Gravity = 10, hClient.T, 0)
+  If iMask And 4 Then iW = Int@(pEv + 56)
+  If iMask And 8 Then iH = Int@(pEv + 60)
+  If hClient.MaxH Then
+    iX = hClient.X
+    iW = hClient.W
+  Endif
+  If hClient.MaxV Then
+    iY = hClient.Y
+    iH = hClient.H
+  Endif
+  Place(hClient, iX, iY, iW, iH)
+  If (iMask And 64) And If Int@(pEv + 80) = 0 Then      ' stack mode Above
+    Raise(hClient)
+    Restack()
+  Endif
+
+End
+
+Private Sub UnmapNotify(iEvent As Long, iWin As Long, bSent As Boolean)
+
+  Dim hClient As Client
+
+  If Not $cClients.Exist(CStr(iWin)) Then Return
+  If iEvent <> iWin And If Not (bSent And iEvent = $iRoot) Then Return   ' the unmap of our own reparenting
+  hClient = $cClients[CStr(iWin)]
+  Unmanage(hClient, False)                              ' the program withdrew it
+
+End
+
+Private Sub PropertyNotify(iWin As Long, iAtom As Long)
+
+  Dim hClient As Client
+  Dim sName As String
+
+  If iWin = $iRoot Then Return
+  If Not $cClients.Exist(CStr(iWin)) Then Return
+  hClient = $cClients[CStr(iWin)]
+  sName = AtomName(iAtom)
+  Select Case sName
+    Case "WM_NAME", "_NET_WM_NAME"
+      ReadTitle(hClient)
+      DrawFrame(hClient)
+    Case "WM_NORMAL_HINTS"
+      ReadSizeHints(hClient)
+    Case "WM_HINTS"
+      ReadWmHints(hClient)
+    Case "WM_PROTOCOLS"
+      ReadProtocols(hClient)
+    Case "_NET_WM_STRUT", "_NET_WM_STRUT_PARTIAL"
+      ReadStrut(hClient)
+      WorkAreas()
+    Case "WM_TRANSIENT_FOR"
+      ReadTransient(hClient)
+    Case "_NET_WM_ICON"
+      If $cIcons.Exist(CStr(iWin)) Then $cIcons.Remove(CStr(iWin))
+      $cBlended.Clear()
+  End Select
+
+End
+
+Private Sub FocusIn(iWin As Long, iMode As Integer, iDetail As Integer)
+
+  Dim hClient As Client
+
+  If iMode <> 0 And iMode <> 3 Then Return              ' Normal or WhileGrabbed
+  If iDetail = 2 Or iDetail > 4 Then Return             ' Inferior, Pointer, PointerRoot, None
+  If Not $cClients.Exist(CStr(iWin)) Then Return
+  hClient = $cClients[CStr(iWin)]
+  If hClient = $hActive Then Return
+  SetActive(hClient)                                    ' the program took the focus itself
+
+End
+
+' ---------------------------------------------------------------- managing
+
+Private Sub Manage(iWin As Long, bStarting As Boolean)
+
+  Dim hClient As New Client
+  Dim pAttr As Pointer = Alloc(136)
+  Dim bViewable As Boolean
+  Dim aDesk, aState As Long[]
+  Dim iState As Long
+
+  If XGetWindowAttributes($pDisplay, iWin, pAttr) = 0 Then
+    Free(pAttr)
+    Return
+  Endif
+  If Int@(pAttr + 120) Then                             ' override-redirect: not ours
+    Free(pAttr)
+    XMapWindow($pDisplay, iWin)
+    Return
+  Endif
+  hClient.Win = iWin
+  hClient.X = Int@(pAttr)
+  hClient.Y = Int@(pAttr + 4)
+  hClient.W = Max(1, Int@(pAttr + 8))
+  hClient.H = Max(1, Int@(pAttr + 12))
+  bViewable = Int@(pAttr + 92) = 2
+  Free(pAttr)
+  ReadKind(hClient)
+  ReadTitle(hClient)
+  ReadSizeHints(hClient)
+  ReadWmHints(hClient)
+  ReadProtocols(hClient)
+  ReadTransient(hClient)
+  ReadStrut(hClient)
+  hClient.Desktop = $iCurrent
+  aDesk = GetLongs(iWin, Atom("_NET_WM_DESKTOP"))
+  If aDesk.Count Then
+    If aDesk[0] = 4294967295 Then
+      hClient.Desktop = Sticky
+    Else If aDesk[0] >= 0 And aDesk[0] < $iDesktops Then
+      hClient.Desktop = aDesk[0]
+    Endif
+  Endif
+  If hClient.Transient And If $cClients.Exist(CStr(hClient.Transient)) Then hClient.Desktop = $cClients[CStr(hClient.Transient)].Desktop
+  For Each iState In GetLongs(iWin, Atom("_NET_WM_STATE"))
+    Select Case AtomName(iState)
+      Case "_NET_WM_STATE_FULLSCREEN"
+        hClient.Fullscreen = True
+      Case "_NET_WM_STATE_MAXIMIZED_VERT"
+        hClient.MaxV = True
+      Case "_NET_WM_STATE_MAXIMIZED_HORZ"
+        hClient.MaxH = True
+      Case "_NET_WM_STATE_ABOVE"
+        hClient.Above = True
+      Case "_NET_WM_STATE_BELOW"
+        hClient.Below = True
+      Case "_NET_WM_STATE_STICKY"
+        hClient.Desktop = Sticky
+      Case "_NET_WM_STATE_SKIP_TASKBAR"
+        hClient.SkipTaskbar = True
+      Case "_NET_WM_STATE_SKIP_PAGER"
+        hClient.SkipPager = True
+      Case "_NET_WM_STATE_MODAL"
+        hClient.Modal = True
+      Case "_NET_WM_STATE_HIDDEN"
+        hClient.Iconic = True
+    End Select
+  Next
+  aState = GetLongs(iWin, Atom("WM_STATE"))
+  If bStarting And If aState.Count And If aState[0] = 3 Then hClient.Iconic = True
+  If Not bStarting And If Not hClient.Iconic Then hClient.Iconic = WantsIconic(iWin)
+
+  $cClients[CStr(iWin)] = hClient
+  $aManaged.Add(hClient)
+  $aStack.Add(hClient)
+
+  If hClient.Kind = "dock" Or hClient.Kind = "desktop" Then
+    hClient.Framed = False
+    hClient.Frame = iWin
+    hClient.Desktop = Sticky
+    XSelectInput($pDisplay, iWin, PropertyChangeMask Or StructureNotifyMask Or FocusChangeMask)
+    XMapWindow($pDisplay, iWin)
+    hClient.FrameMapped = True
+    SetLongs(iWin, Atom("WM_STATE"), Atom("WM_STATE"), [1, 0])
+    WriteState(hClient)
+    SetLongs(iWin, Atom("_NET_WM_DESKTOP"), Atom("CARDINAL"), [4294967295])
+    If hClient.Strut Then WorkAreas()
+    Restack()
+    ClientLists()
+    Return
+  Endif
+
+  hClient.Framed = True
+  Extents(hClient)
+  If Not bStarting And If Not bViewable Then PlaceNew(hClient)
+  If bStarting Then                                     ' it was framed by the window manager before: its client place
+    hClient.X -= hClient.L
+    hClient.Y -= hClient.T
+  Endif
+  hClient.Frame = XCreateSimpleWindow($pDisplay, $iRoot, hClient.X, hClient.Y, hClient.W + hClient.L + hClient.R, hClient.H + hClient.T + hClient.B, 0, 0, Pixel(If(hClient = $hActive, "BACKGROUND", "WINDOW_BACKGROUND")))
+  XSelectInput($pDisplay, hClient.Frame, SubstructureRedirectMask Or ButtonPressMask Or ButtonReleaseMask Or PointerMotionMask Or ExposureMask Or LeaveWindowMask)
+  $cFrames[CStr(hClient.Frame)] = hClient
+  hClient.Draw = XftDrawCreate($pDisplay, hClient.Frame, $pVisual, $iColormap)
+  XSetWindowBorderWidth($pDisplay, iWin, 0)
+  XAddToSaveSet($pDisplay, iWin)
+  XReparentWindow($pDisplay, iWin, hClient.Frame, hClient.L, hClient.T)
+  XSelectInput($pDisplay, iWin, PropertyChangeMask Or StructureNotifyMask Or FocusChangeMask)
+  GrabMoveButtons(hClient)
+  GrabClick(hClient)
+  XMapWindow($pDisplay, iWin)
+  SetLongs(iWin, Atom("_NET_FRAME_EXTENTS"), Atom("CARDINAL"), [CLong(hClient.L), hClient.R, hClient.T, hClient.B])
+  SetLongs(iWin, Atom("_NET_WM_ALLOWED_ACTIONS"), Atom("ATOM"), Atoms(["_NET_WM_ACTION_MOVE", "_NET_WM_ACTION_RESIZE", "_NET_WM_ACTION_MINIMIZE", "_NET_WM_ACTION_MAXIMIZE_HORZ", "_NET_WM_ACTION_MAXIMIZE_VERT", "_NET_WM_ACTION_FULLSCREEN", "_NET_WM_ACTION_CHANGE_DESKTOP", "_NET_WM_ACTION_CLOSE", "_NET_WM_ACTION_ABOVE", "_NET_WM_ACTION_BELOW"]))
+  WriteDesktop(hClient)
+  If hClient.Fullscreen Then
+    hClient.Fullscreen = False
+    SetFullscreen(hClient, True)
+  Else If hClient.MaxH Or hClient.MaxV Then
+    hClient.SaveX = hClient.X
+    hClient.SaveY = hClient.Y
+    hClient.SaveW = hClient.W
+    hClient.SaveH = hClient.H
+    Maximize(hClient, hClient.MaxH, hClient.MaxV, True)
+  Else
+    SendConfigure(hClient)
+  Endif
+  SetLongs(iWin, Atom("WM_STATE"), Atom("WM_STATE"), [If(hClient.Iconic, 3, 1), 0])
+  WriteState(hClient)
+  Raise(hClient)
+  Visibility(hClient)
+  Restack()
+  ClientLists()
+  If Not bStarting And If Not hClient.Iconic And If Shown(hClient) Then Focus(hClient)
+
+End
+
+'' WM_HINTS asks to start iconic
+Private Sub WantsIconic(iWin As Long) As Boolean
+
+  Dim pHints As Pointer = XGetWMHints($pDisplay, iWin)
+  Dim bIconic As Boolean
+
+  If Not pHints Then Return False
+  If (Long@(pHints) And 2) And If Int@(pHints + 12) = 3 Then bIconic = True   ' StateHint, IconicState
+  XFree(pHints)
+  Return bIconic
+
+End
+
+Private Sub Unmanage(hClient As Client, bDestroyed As Boolean)
+
+  Dim i As Integer
+
+  If Not $cClients.Exist(CStr(hClient.Win)) Then Return
+  $cClients.Remove(CStr(hClient.Win))
+  If $cIcons.Exist(CStr(hClient.Win)) Then $cIcons.Remove(CStr(hClient.Win))
+  $cBlended.Clear()
+  i = $aFocusOrder.Find(hClient)
+  If i >= 0 Then $aFocusOrder.Remove(i)
+  If $iMenuWin And If $hMenuClient = hClient Then CloseMenu()
+  If $bSwitching Then
+    i = $aSwitch.Find(hClient)
+    If i >= 0 Then
+      $aSwitch.Remove(i)
+      If $aSwitch.Count = 0 Then
+        EndSwitcher(False)
+      Else
+        If $iSwitch >= $aSwitch.Count Then $iSwitch = $aSwitch.Max
+        DrawSwitcher()
+      Endif
+    Endif
+  Endif
+  i = $aManaged.Find(hClient)
+  If i >= 0 Then $aManaged.Remove(i)
+  i = $aStack.Find(hClient)
+  If i >= 0 Then $aStack.Remove(i)
+  If hClient.Framed Then
+    $cFrames.Remove(CStr(hClient.Frame))
+    If Not bDestroyed Then
+      XReparentWindow($pDisplay, hClient.Win, $iRoot, hClient.X + hClient.L, hClient.Y + hClient.T)
+      XRemoveFromSaveSet($pDisplay, hClient.Win)
+      XSelectInput($pDisplay, hClient.Win, 0)
+      SetLongs(hClient.Win, Atom("WM_STATE"), Atom("WM_STATE"), [0, 0])   ' Withdrawn
+      XDeleteProperty($pDisplay, hClient.Win, Atom("_NET_WM_STATE"))
+      XDeleteProperty($pDisplay, hClient.Win, Atom("_NET_WM_DESKTOP"))
+    Endif
+    If hClient.Draw Then XftDrawDestroy(hClient.Draw)
+    hClient.Draw = Null
+    XDestroyWindow($pDisplay, hClient.Frame)
+    If $iHoverFrame = hClient.Frame Then $iHoverFrame = 0
+  Endif
+  If hClient.Strut Then WorkAreas()
+  ClientLists()
+  If hClient = $hActive Then
+    $hActive = Null
+    If hClient.Transient And If $cClients.Exist(CStr(hClient.Transient)) And If Shown($cClients[CStr(hClient.Transient)]) Then
+      Focus($cClients[CStr(hClient.Transient)])
+    Else
+      FocusTop()
+    Endif
+  Endif
+
+End
+
+'' The frame's extents: a title bar and borders, none for a window without decorations or in fullscreen
+Private Sub Extents(hClient As Client)
+
+  If hClient.Decorated And Not hClient.Fullscreen And hClient.Kind <> "splash" Then
+    hClient.L = Border
+    hClient.R = Border
+    hClient.T = $iTitleH
+    hClient.B = Border
+  Else
+    hClient.L = 0
+    hClient.R = 0
+    hClient.T = 0
+    hClient.B = 0
+  Endif
+
+End
+
+'' A new window's place, when it did not ask for one: over its parent (a dialog), else the middle of the screen with
+'' the pointer, inside the strips docks keep
+Private Sub PlaceNew(hClient As Client)
+
+  Dim aWork As Integer[]
+  Dim hParent As Client
+  Dim iFW, iFH As Integer
+  Dim pHints As Pointer
+  Dim bAsked As Boolean
+
+  pHints = Alloc(80)
+  If XGetWMNormalHints($pDisplay, hClient.Win, pHints, Alloc(8)) Then bAsked = (Long@(pHints) And 5) <> 0   ' USPosition, PPosition
+  Free(pHints)
+  iFW = hClient.W + hClient.L + hClient.R
+  iFH = hClient.H + hClient.T + hClient.B
+  If hClient.Transient And If $cClients.Exist(CStr(hClient.Transient)) Then
+    hParent = $cClients[CStr(hClient.Transient)]
+    hClient.X = hParent.X + (hParent.W + hParent.L + hParent.R - iFW) \ 2
+    hClient.Y = hParent.Y + (hParent.H + hParent.T + hParent.B - iFH) \ 2
+    aWork = $aWork[MonitorAt(hParent.X + hParent.W \ 2, hParent.Y + hParent.H \ 2)]
+  Else If bAsked And If (hClient.X <> 0 Or hClient.Y <> 0) Then
+    aWork = $aWork[MonitorAt(hClient.X + hClient.W \ 2, hClient.Y + hClient.H \ 2)]
+  Else
+    aWork = $aWork[PointerMonitor()]
+    hClient.X = aWork[0] + (aWork[2] - iFW) \ 2
+    hClient.Y = aWork[1] + (aWork[3] - iFH) \ 2
+  Endif
+  If iFW > aWork[2] Then hClient.W = Max(hClient.MinW, aWork[2] - hClient.L - hClient.R)
+  If iFH > aWork[3] Then hClient.H = Max(hClient.MinH, aWork[3] - hClient.T - hClient.B)
+  iFW = hClient.W + hClient.L + hClient.R
+  iFH = hClient.H + hClient.T + hClient.B
+  hClient.X = Max(aWork[0], Min(hClient.X, aWork[0] + aWork[2] - iFW))
+  hClient.Y = Max(aWork[1], Min(hClient.Y, aWork[1] + aWork[3] - iFH))
+
+End
+
+' ---------------------------------------------------------------- reading a window
+
+Private Sub ReadKind(hClient As Client)
+
+  Dim iType As Long
+  Dim aMotif As Long[]
+  Dim sType As String
+
+  hClient.Kind = "normal"
+  For Each iType In GetLongs(hClient.Win, Atom("_NET_WM_WINDOW_TYPE"))
+    sType = AtomName(iType)
+    If sType Begins "_NET_WM_WINDOW_TYPE_" Then
+      sType = LCase(Mid(sType, 21))
+      If ["normal", "dialog", "utility", "dock", "desktop", "splash", "toolbar", "menu", "notification"].Exist(sType) Then
+        hClient.Kind = sType
+        Break
+      Endif
+    Endif
+  Next
+  If hClient.Kind = "normal" And If XGetTransientForHint($pDisplay, hClient.Win, Alloc(8)) Then hClient.Kind = "dialog"
+  hClient.Decorated = True
+  aMotif = GetLongs(hClient.Win, Atom("_MOTIF_WM_HINTS"))   ' flags, functions, decorations...
+  If aMotif.Count >= 3 And If (aMotif[0] And 2) And If aMotif[2] = 0 Then hClient.Decorated = False
+  If hClient.Kind = "splash" Or hClient.Kind = "notification" Then hClient.Decorated = False
+
+End
+
+Private Sub ReadTitle(hClient As Client)
+
+  Dim sTitle As String
+
+  sTitle = GetText(hClient.Win, Atom("_NET_WM_NAME"))
+  If Not sTitle Then sTitle = GetText(hClient.Win, Atom("WM_NAME"))
+  hClient.Title = sTitle
+  If sTitle Then
+    SetText(hClient.Win, Atom("_NET_WM_VISIBLE_NAME"), sTitle)
+  Endif
+
+End
+
+Private Sub ReadSizeHints(hClient As Client)
+
+  Dim pHints As Pointer = Alloc(80)
+  Dim pSupplied As Pointer = Alloc(8)
+  Dim iFlags As Long
+
+  hClient.MinW = 1
+  hClient.MinH = 1
+  hClient.MaxW = 0
+  hClient.MaxHt = 0
+  hClient.IncW = 1
+  hClient.IncH = 1
+  hClient.BaseW = 0
+  hClient.BaseH = 0
+  hClient.Gravity = 1
+  If XGetWMNormalHints($pDisplay, hClient.Win, pHints, pSupplied) Then
+    iFlags = Long@(pHints)
+    If iFlags And 256 Then                              ' PBaseSize
+      hClient.BaseW = Int@(pHints + 64)
+      hClient.BaseH = Int@(pHints + 68)
+    Endif
+    If iFlags And 16 Then                               ' PMinSize
+      hClient.MinW = Max(1, Int@(pHints + 24))
+      hClient.MinH = Max(1, Int@(pHints + 28))
+    Else If iFlags And 256 Then
+      hClient.MinW = Max(1, hClient.BaseW)
+      hClient.MinH = Max(1, hClient.BaseH)
+    Endif
+    If iFlags And 32 Then                               ' PMaxSize
+      hClient.MaxW = Int@(pHints + 32)
+      hClient.MaxHt = Int@(pHints + 36)
+    Endif
+    If iFlags And 64 Then                               ' PResizeInc
+      hClient.IncW = Max(1, Int@(pHints + 40))
+      hClient.IncH = Max(1, Int@(pHints + 44))
+    Endif
+    If iFlags And 512 Then hClient.Gravity = Int@(pHints + 72)   ' PWinGravity
+  Endif
+  Free(pHints)
+  Free(pSupplied)
+
+End
+
+Private Sub ReadWmHints(hClient As Client)
+
+  Dim pHints As Pointer = XGetWMHints($pDisplay, hClient.Win)
+  Dim iFlags As Long
+
+  hClient.Input = True
+  If Not pHints Then Return
+  iFlags = Long@(pHints)
+  If iFlags And 1 Then hClient.Input = Int@(pHints + 8) <> 0   ' InputHint
+  If (iFlags And 256) And Not (hClient = $hActive) Then      ' XUrgencyHint
+    hClient.Attention = True
+    WriteState(hClient)
+  Endif
+  XFree(pHints)
+
+End
+
+Private Sub ReadProtocols(hClient As Client)
+
+  Dim iAtom As Long
+
+  hClient.TakeFocus = False
+  hClient.CanDelete = False
+  For Each iAtom In GetLongs(hClient.Win, Atom("WM_PROTOCOLS"))
+    If iAtom = Atom("WM_TAKE_FOCUS") Then hClient.TakeFocus = True
+    If iAtom = Atom("WM_DELETE_WINDOW") Then hClient.CanDelete = True
+  Next
+
+End
+
+Private Sub ReadTransient(hClient As Client)
+
+  Dim pParent As Pointer = Alloc(8)
+
+  hClient.Transient = 0
+  If XGetTransientForHint($pDisplay, hClient.Win, pParent) Then
+    If Long@(pParent) <> $iRoot And If Long@(pParent) <> hClient.Win Then hClient.Transient = Long@(pParent)
+  Endif
+  Free(pParent)
+
+End
+
+Private Sub ReadStrut(hClient As Client)
+
+  Dim aStrut As Long[]
+  Dim i As Integer
+
+  hClient.Strut = Null
+  aStrut = GetLongs(hClient.Win, Atom("_NET_WM_STRUT_PARTIAL"))
+  If aStrut.Count >= 12 Then
+    hClient.Strut = New Integer[12]
+    For i = 0 To 11
+      hClient.Strut[i] = aStrut[i]
+    Next
+  Else
+    aStrut = GetLongs(hClient.Win, Atom("_NET_WM_STRUT"))
+    If aStrut.Count >= 4 Then                           ' the whole side
+      hClient.Strut = [CInt(aStrut[0]), CInt(aStrut[1]), CInt(aStrut[2]), CInt(aStrut[3]), 0, 2147483647, 0, 2147483647, 0, 2147483647, 0, 2147483647]
+    Endif
+  Endif
+  If hClient.Strut Then
+    If hClient.Strut[0] + hClient.Strut[1] + hClient.Strut[2] + hClient.Strut[3] = 0 Then hClient.Strut = Null
+  Endif
+
+End
+
+' ---------------------------------------------------------------- geometry
+
+'' The frame to a place and the client to a size (within its size hints); the client is told
+Private Sub Place(hClient As Client, iX As Integer, iY As Integer, iW As Integer, iH As Integer)
+
+  Constrain(hClient, ByRef iW, ByRef iH)
+  hClient.X = iX
+  hClient.Y = iY
+  hClient.W = iW
+  hClient.H = iH
+  If hClient.Framed Then
+    XMoveResizeWindow($pDisplay, hClient.Frame, iX, iY, iW + hClient.L + hClient.R, iH + hClient.T + hClient.B)
+    XMoveResizeWindow($pDisplay, hClient.Win, hClient.L, hClient.T, iW, iH)
+  Else
+    XMoveResizeWindow($pDisplay, hClient.Win, iX, iY, iW, iH)
+  Endif
+  SendConfigure(hClient)
+  DrawFrame(hClient)
+
+End
+
+'' A size within the window's minimum, maximum and steps (a terminal's character cells)
+Private Sub Constrain(hClient As Client, ByRef iW As Integer, ByRef iH As Integer)
+
+  iW = Max(iW, hClient.MinW)
+  iH = Max(iH, hClient.MinH)
+  If hClient.MaxW > 0 Then iW = Min(iW, hClient.MaxW)
+  If hClient.MaxHt > 0 Then iH = Min(iH, hClient.MaxHt)
+  If Not hClient.Fullscreen And Not (hClient.MaxH And hClient.MaxV) Then
+    If hClient.IncW > 1 Then iW = hClient.BaseW + ((iW - hClient.BaseW) \ hClient.IncW) * hClient.IncW
+    If hClient.IncH > 1 Then iH = hClient.BaseH + ((iH - hClient.BaseH) \ hClient.IncH) * hClient.IncH
+  Endif
+  iW = Max(1, iW)
+  iH = Max(1, iH)
+
+End
+
+'' The synthetic ConfigureNotify ICCCM wants: the client's place on the root and its size
+Private Sub SendConfigure(hClient As Client)
+
+  Dim sEvent As String
+  Dim pEvent As Pointer
+
+  sEvent = Card32(22) & Card32(0) & Card64(0) & Card32(1) & Card32(0) & Card64(0) & Card64(hClient.Win) & Card64(hClient.Win)
+  sEvent &= Card32(hClient.X + hClient.L) & Card32(hClient.Y + hClient.T) & Card32(hClient.W) & Card32(hClient.H) & Card32(0) & Card32(0) & Card64(0) & Card32(0) & Card32(0)
+  sEvent &= String$(192 - Len(sEvent), Chr$(0))
+  pEvent = Alloc(sEvent)
+  XSendEvent($pDisplay, hClient.Win, 0, StructureNotifyMask, pEvent)
+  Free(pEvent)
+
+End
+
+Private Sub Maximize(hClient As Client, bH As Boolean, bV As Boolean, Optional bKeepSave As Boolean)
+
+  Dim aWork As Integer[]
+  Dim iX, iY, iW, iH As Integer
+
+  If Not hClient.Framed Or hClient.Fullscreen Then Return
+  If (bH Or bV) And Not (hClient.MaxH Or hClient.MaxV) And Not bKeepSave Then
+    hClient.SaveX = hClient.X
+    hClient.SaveY = hClient.Y
+    hClient.SaveW = hClient.W
+    hClient.SaveH = hClient.H
+  Endif
+  hClient.MaxH = bH
+  hClient.MaxV = bV
+  aWork = $aWork[MonitorAt(hClient.X + (hClient.W + hClient.L + hClient.R) \ 2, hClient.Y + (hClient.H + hClient.T + hClient.B) \ 2)]
+  iX = hClient.SaveX
+  iW = hClient.SaveW
+  iY = hClient.SaveY
+  iH = hClient.SaveH
+  If bH Then
+    iX = aWork[0]
+    iW = aWork[2] - hClient.L - hClient.R
+  Endif
+  If bV Then
+    iY = aWork[1]
+    iH = aWork[3] - hClient.T - hClient.B
+  Endif
+  Place(hClient, iX, iY, iW, iH)
+  WriteState(hClient)
+
+End
+
+Private Sub SetFullscreen(hClient As Client, bOn As Boolean)
+
+  Dim aMon As Integer[]
+
+  If Not hClient.Framed Or hClient.Fullscreen = bOn Then Return
+  If bOn Then
+    If Not (hClient.MaxH Or hClient.MaxV) Then
+      hClient.SaveX = hClient.X
+      hClient.SaveY = hClient.Y
+      hClient.SaveW = hClient.W
+      hClient.SaveH = hClient.H
+    Endif
+    aMon = $aMonitors[MonitorAt(hClient.X + (hClient.W + hClient.L + hClient.R) \ 2, hClient.Y + (hClient.H + hClient.T + hClient.B) \ 2)]
+    hClient.Fullscreen = True
+    Extents(hClient)
+    Place(hClient, aMon[0], aMon[1], aMon[2], aMon[3])
+  Else
+    hClient.Fullscreen = False
+    Extents(hClient)
+    If hClient.MaxH Or hClient.MaxV Then
+      Maximize(hClient, hClient.MaxH, hClient.MaxV, True)
+    Else
+      Place(hClient, hClient.SaveX, hClient.SaveY, hClient.SaveW, hClient.SaveH)
+    Endif
+  Endif
+  SetLongs(hClient.Win, Atom("_NET_FRAME_EXTENTS"), Atom("CARDINAL"), [CLong(hClient.L), hClient.R, hClient.T, hClient.B])
+  WriteState(hClient)
+  Raise(hClient)
+  Restack()
+
+End
+
+Private Sub Minimize(hClient As Client)
+
+  If Not hClient.Framed Or hClient.Iconic Then Return
+  hClient.Iconic = True
+  SetLongs(hClient.Win, Atom("WM_STATE"), Atom("WM_STATE"), [3, 0])
+  WriteState(hClient)
+  Visibility(hClient)
+  If hClient = $hActive Then FocusTop()
+
+End
+
+Private Sub Restore(hClient As Client)
+
+  If hClient.Iconic Then
+    hClient.Iconic = False
+    SetLongs(hClient.Win, Atom("WM_STATE"), Atom("WM_STATE"), [1, 0])
+    WriteState(hClient)
+  Endif
+  If hClient.Desktop <> Sticky And If hClient.Desktop <> $iCurrent Then SetDesktop(hClient.Desktop)
+  If $bShowingDesktop Then ShowDesktop(False)
+  Visibility(hClient)
+  Raise(hClient)
+  Restack()
+  Focus(hClient)
+
+End
+
+Private Sub CloseWindow(hClient As Client)
+
+  If hClient.CanDelete Then
+    SendProtocol(hClient.Win, Atom("WM_DELETE_WINDOW"), $iTime)
+  Else
+    XKillClient($pDisplay, hClient.Win)
+  Endif
+
+End
+
+' ---------------------------------------------------------------- screens and strips
+
+Private Sub ReadMonitors()
+
+  Dim pCount As Pointer = Alloc(8)
+  Dim pMons As Pointer
+  Dim i, iCount As Integer
+  Dim pMon As Pointer
+
+  $iRootW = XDisplayWidth($pDisplay, $iScreen)
+  $iRootH = XDisplayHeight($pDisplay, $iScreen)
+  $aMonitors.Clear()
+  pMons = XRRGetMonitors($pDisplay, $iRoot, 1, pCount)
+  If pMons Then
+    iCount = Int@(pCount)
+    For i = 0 To iCount - 1
+      pMon = pMons + i * 56                             ' XRRMonitorInfo: name, primary, automatic, noutput, x, y, w, h...
+      $aMonitors.Add([Int@(pMon + 20), Int@(pMon + 24), Int@(pMon + 28), Int@(pMon + 32), Int@(pMon + 8)])
+    Next
+    XRRFreeMonitors(pMons)
+  Endif
+  Free(pCount)
+  If $aMonitors.Count = 0 Then $aMonitors.Add([0, 0, $iRootW, $iRootH, 1])
+  SetLongs($iRoot, Atom("_NET_DESKTOP_GEOMETRY"), Atom("CARDINAL"), [CLong($iRootW), $iRootH])
+  Viewports()
+  WorkAreas()
+
+End
+
+'' Each screen less the strips the docks keep; _NET_WORKAREA; maximized windows fitted again
+Private Sub WorkAreas()
+
+  Dim aMon, aStrut, aWork As Integer[]
+  Dim hClient As Client
+  Dim iL, iR, iT, iB As Integer
+  Dim aArea As New Long[]
+  Dim i As Integer
+  Dim iTop, iBottom, iLeft, iRight As Integer
+
+  $aWork.Clear()
+  For Each aMon In $aMonitors
+    iLeft = aMon[0]
+    iTop = aMon[1]
+    iRight = aMon[0] + aMon[2]
+    iBottom = aMon[1] + aMon[3]
+    For Each hClient In $aManaged
+      aStrut = hClient.Strut
+      If Not aStrut Then Continue
+      If aStrut[0] > 0 And If Overlap(aStrut[4], aStrut[5], aMon[1], aMon[1] + aMon[3] - 1) And If aStrut[0] > iLeft Then iLeft = Min(aStrut[0], iRight - 1)
+      If aStrut[1] > 0 And If Overlap(aStrut[6], aStrut[7], aMon[1], aMon[1] + aMon[3] - 1) And If $iRootW - aStrut[1] < iRight Then iRight = Max($iRootW - aStrut[1], iLeft + 1)
+      If aStrut[2] > 0 And If Overlap(aStrut[8], aStrut[9], aMon[0], aMon[0] + aMon[2] - 1) And If aStrut[2] > iTop Then iTop = Min(aStrut[2], iBottom - 1)
+      If aStrut[3] > 0 And If Overlap(aStrut[10], aStrut[11], aMon[0], aMon[0] + aMon[2] - 1) And If $iRootH - aStrut[3] < iBottom Then iBottom = Max($iRootH - aStrut[3], iTop + 1)
+    Next
+    $aWork.Add([iLeft, iTop, iRight - iLeft, iBottom - iTop])
+  Next
+  For Each hClient In $aManaged                         ' the root's work area: the root less the widest strip each side
+    aStrut = hClient.Strut
+    If Not aStrut Then Continue
+    iL = Max(iL, aStrut[0])
+    iR = Max(iR, aStrut[1])
+    iT = Max(iT, aStrut[2])
+    iB = Max(iB, aStrut[3])
+  Next
+  For i = 1 To $iDesktops
+    aArea.Add(iL)
+    aArea.Add(iT)
+    aArea.Add($iRootW - iL - iR)
+    aArea.Add($iRootH - iT - iB)
+  Next
+  SetLongs($iRoot, Atom("_NET_WORKAREA"), Atom("CARDINAL"), aArea)
+  For Each hClient In $aManaged
+    If hClient.Fullscreen Then
+      aWork = $aMonitors[MonitorAt(hClient.X + hClient.W \ 2, hClient.Y + hClient.H \ 2)]
+      Place(hClient, aWork[0], aWork[1], aWork[2], aWork[3])
+    Else If hClient.MaxH Or hClient.MaxV Then
+      Maximize(hClient, hClient.MaxH, hClient.MaxV, True)
+    Endif
+  Next
+
+End
+
+'' _NET_DESKTOP_VIEWPORT: 0, 0 for each workspace
+Private Sub Viewports()
+
+  Dim aView As New Long[$iDesktops * 2]
+
+  SetLongs($iRoot, Atom("_NET_DESKTOP_VIEWPORT"), Atom("CARDINAL"), aView)
+
+End
+
+Private Sub Overlap(iA1 As Integer, iA2 As Integer, iB1 As Integer, iB2 As Integer) As Boolean
+
+  Return iA1 <= iB2 And iB1 <= iA2
+
+End
+
+'' The screen holding a point, else the nearest
+Private Sub MonitorAt(iX As Integer, iY As Integer) As Integer
+
+  Dim i, iBest As Integer
+  Dim iDist, iBestDist As Long
+  Dim aMon As Integer[]
+
+  iBestDist = 9223372036854775807
+  For i = 0 To $aMonitors.Max
+    aMon = $aMonitors[i]
+    If iX >= aMon[0] And iX < aMon[0] + aMon[2] And iY >= aMon[1] And iY < aMon[1] + aMon[3] Then Return i
+    iDist = CLong(Max(0, Max(aMon[0] - iX, iX - aMon[0] - aMon[2]))) ^ 2 + CLong(Max(0, Max(aMon[1] - iY, iY - aMon[1] - aMon[3]))) ^ 2
+    If iDist < iBestDist Then
+      iBestDist = iDist
+      iBest = i
+    Endif
+  Next
+  Return iBest
+
+End
+
+Private Sub PointerMonitor() As Integer
+
+  Dim aPos As Integer[] = PointerPos()
+
+  Return MonitorAt(aPos[0], aPos[1])
+
+End
+
+'' The pointer on the root: [x, y, buttons and modifiers]
+Private Sub PointerPos() As Integer[]
+
+  Dim pA, pB, pX, pY, pWX, pWY, pMask As Pointer
+  Dim aPos As Integer[]
+
+  pA = Alloc(8)
+  pB = Alloc(8)
+  pX = Alloc(8)
+  pY = Alloc(8)
+  pWX = Alloc(8)
+  pWY = Alloc(8)
+  pMask = Alloc(8)
+  XQueryPointer($pDisplay, $iRoot, pA, pB, pX, pY, pWX, pWY, pMask)
+  aPos = [Int@(pX), Int@(pY), Int@(pMask)]
+  Free(pA)
+  Free(pB)
+  Free(pX)
+  Free(pY)
+  Free(pWX)
+  Free(pWY)
+  Free(pMask)
+  Return aPos
+
+End
+
+'' Screens plugged in or out: everything measured again; windows now off every screen brought onto the nearest
+Public Sub Screens_Timer()
+
+  $hScreens.Stop()
+  ScreensChanged()
+
+
+Catch
+  Note("error: " & Error.Text & " in Screens_Timer")
+End
+
+Private Sub ScreensChanged()
+
+  Dim hClient As Client
+  Dim aWork As Integer[]
+  Dim iCX, iCY As Integer
+
+  ReadMonitors()
+  For Each hClient In $aManaged
+    If Not hClient.Framed Or hClient.Fullscreen Or hClient.MaxH Or hClient.MaxV Then Continue
+    iCX = hClient.X + (hClient.W + hClient.L + hClient.R) \ 2
+    iCY = hClient.Y + hClient.T \ 2
+    aWork = $aWork[MonitorAt(iCX, iCY)]
+    If iCX < aWork[0] Or iCX >= aWork[0] + aWork[2] Or iCY < aWork[1] Or iCY >= aWork[1] + aWork[3] Then
+      Place(hClient, Max(aWork[0], Min(hClient.X, aWork[0] + aWork[2] - hClient.W - hClient.L - hClient.R)), Max(aWork[1], Min(hClient.Y, aWork[1] + aWork[3] - hClient.H - hClient.T - hClient.B)), hClient.W, hClient.H)
+    Endif
+  Next
+  Note("screens: " & CStr($aMonitors.Count))
+
+End
+
+' ---------------------------------------------------------------- stacking, focus, workspaces
+
+'' To the top of its layer, its dialogs above it
+Private Sub Raise(hClient As Client)
+
+  Dim i As Integer
+  Dim hOther As Client
+  Dim aDialogs As New Object[]
+
+  i = $aStack.Find(hClient)
+  If i >= 0 Then $aStack.Remove(i)
+  $aStack.Add(hClient)
+  For Each hOther In $aStack
+    If hOther.Transient = hClient.Win Then aDialogs.Add(hOther)
+  Next
+  For Each hOther In aDialogs
+    $aStack.Remove($aStack.Find(hOther))
+    $aStack.Add(hOther)
+  Next
+
+End
+
+Private Sub Layer(hClient As Client) As Integer
+
+  If hClient.Kind = "desktop" Then Return 0
+  If hClient.Below Then Return 1
+  If hClient.Kind = "dock" Then Return 4
+  If hClient.Fullscreen And hClient = $hActive Then Return 5
+  If hClient.Above Then Return 3
+  If hClient.Transient And If $cClients.Exist(CStr(hClient.Transient)) Then Return Layer($cClients[CStr(hClient.Transient)])
+  Return 2
+
+End
+
+'' The X stacking as $aStack and the layers say; _NET_CLIENT_LIST_STACKING
+Private Sub Restack()
+
+  Dim aOrder As New Object[]
+  Dim hClient As Client
+  Dim iLayer As Integer
+  Dim sWins As String
+  Dim pWins As Pointer
+  Dim aIds As New Long[]
+  Dim i As Integer
+
+  For iLayer = 0 To 5
+    For Each hClient In $aStack
+      If Layer(hClient) = iLayer Then aOrder.Add(hClient)
+    Next
+  Next
+  For i = aOrder.Max DownTo 0                           ' XRestackWindows: top first
+    sWins &= Card64(aOrder[i].Frame)
+  Next
+  If aOrder.Count Then
+    pWins = Alloc(sWins)
+    XRestackWindows($pDisplay, pWins, aOrder.Count)
+    Free(pWins)
+  Endif
+  For Each hClient In aOrder
+    aIds.Add(hClient.Win)
+  Next
+  SetLongs($iRoot, Atom("_NET_CLIENT_LIST_STACKING"), Atom("WINDOW"), aIds)
+
+End
+
+Private Sub ClientLists()
+
+  Dim aIds As New Long[]
+  Dim hClient As Client
+
+  For Each hClient In $aManaged
+    aIds.Add(hClient.Win)
+  Next
+  SetLongs($iRoot, Atom("_NET_CLIENT_LIST"), Atom("WINDOW"), aIds)
+
+End
+
+'' On the current workspace (or every one), not minimized, not hidden by Show Desktop
+Private Sub Shown(hClient As Client) As Boolean
+
+  If Not hClient.Framed Then Return True
+  If hClient.Iconic Then Return False
+  If $bShowingDesktop Then Return False
+  Return hClient.Desktop = Sticky Or hClient.Desktop = $iCurrent
+
+End
+
+Private Sub Visibility(hClient As Client)
+
+  If Not hClient.Framed Then Return
+  If Shown(hClient) Then
+    If Not hClient.FrameMapped Then XMapWindow($pDisplay, hClient.Frame)
+    hClient.FrameMapped = True
+  Else
+    If hClient.FrameMapped Then XUnmapWindow($pDisplay, hClient.Frame)
+    hClient.FrameMapped = False
+  Endif
+
+End
+
+Private Sub Focus(hClient As Client)
+
+  If Not hClient Then
+    XSetInputFocus($pDisplay, $iCheck, 1, $iTime)         ' nobody: our own window holds it, the keys go nowhere
+    SetActive(Null)
+    Return
+  Endif
+  If hClient.Input Or Not hClient.TakeFocus Then XSetInputFocus($pDisplay, hClient.Win, 1, $iTime)   ' RevertToPointerRoot
+  If hClient.TakeFocus Then SendProtocol(hClient.Win, Atom("WM_TAKE_FOCUS"), $iTime)
+  SetActive(hClient)
+
+End
+
+'' The active window: _NET_ACTIVE_WINDOW, the frames drawn, the click to focus grabbed where it is not active
+Private Sub SetActive(hClient As Object)
+
+  Dim hOld As Client = $hActive
+  Dim i As Integer
+
+  $hActive = hClient
+  If hOld And If Not (hOld = hClient) Then
+    GrabClick(hOld)
+    DrawFrame(hOld)
+  Endif
+  If hClient Then
+    If hClient.Attention Then
+      hClient.Attention = False
+      WriteState(hClient)
+    Endif
+    GrabClick(hClient)
+    DrawFrame(hClient)
+    SetLongs($iRoot, Atom("_NET_ACTIVE_WINDOW"), Atom("WINDOW"), [hClient.Win])
+    If hClient.Framed Then
+      i = $aFocusOrder.Find(hClient)
+      If i >= 0 Then $aFocusOrder.Remove(i)
+      $aFocusOrder.Add(hClient, 0)
+    Endif
+  Else
+    SetLongs($iRoot, Atom("_NET_ACTIVE_WINDOW"), Atom("WINDOW"), [0])
+  Endif
+  If hOld Then
+    If hOld.Fullscreen Then Restack()                   ' a fullscreen window is above the docks only while active
+  Endif
+  If hClient Then
+    If hClient.Fullscreen Then Restack()
+  Endif
+
+End
+
+'' A window not active: any click on it comes to us first (it is focused, raised, then the click goes on)
+Private Sub GrabClick(hClient As Client)
+
+  If Not hClient.Framed Then Return
+  If hClient = $hActive Then
+    XUngrabButton($pDisplay, 0, AnyModifier, hClient.Win)
+  Else
+    XGrabButton($pDisplay, 0, AnyModifier, hClient.Win, 0, ButtonPressMask, 0, 1, 0, 0)   ' sync pointer
+  Endif
+
+End
+
+'' The top window shown on this workspace gets the focus
+Private Sub FocusTop()
+
+  Dim i As Integer
+  Dim hClient As Client
+
+  For i = $aStack.Max DownTo 0
+    hClient = $aStack[i]
+    If hClient.Framed And Shown(hClient) And hClient.Kind <> "dock" And hClient.Kind <> "desktop" Then
+      Focus(hClient)
+      Return
+    Endif
+  Next
+  Focus(Null)
+
+End
+
+Private Sub SetDesktop(iDesktop As Integer)
+
+  Dim hClient As Client
+
+  If iDesktop < 0 Or iDesktop >= $iDesktops Or iDesktop = $iCurrent Then Return
+  $iPrevious = $iCurrent
+  $iCurrent = iDesktop
+  SetLongs($iRoot, Atom("_NET_CURRENT_DESKTOP"), Atom("CARDINAL"), [CLong($iCurrent)])
+  For Each hClient In $aManaged                         ' the new ones first, so nothing shows the root between
+    If Shown(hClient) Then Visibility(hClient)
+  Next
+  For Each hClient In $aManaged
+    If Not Shown(hClient) Then Visibility(hClient)
+  Next
+  If $hActive And If Shown($hActive) Then Return
+  FocusTop()
+
+End
+
+Private Sub MoveToDesktop(hClient As Client, iDesktop As Integer)
+
+  If iDesktop <> Sticky And (iDesktop < 0 Or iDesktop >= $iDesktops) Then Return
+  hClient.Desktop = iDesktop
+  WriteDesktop(hClient)
+  WriteState(hClient)
+  Visibility(hClient)
+  If hClient = $hActive And If Not Shown(hClient) Then FocusTop()
+
+End
+
+Private Sub SetDesktopCount(iCount As Integer)
+
+  Dim hClient As Client
+
+  If iCount < 1 Or iCount > 36 Then Return
+  $iDesktops = iCount
+  For Each hClient In $aManaged
+    If hClient.Desktop >= iCount Then MoveToDesktop(hClient, iCount - 1)
+  Next
+  If $iCurrent >= iCount Then SetDesktop(iCount - 1)
+  SetLongs($iRoot, Atom("_NET_NUMBER_OF_DESKTOPS"), Atom("CARDINAL"), [CLong($iDesktops)])
+  Viewports()
+  WorkAreas()
+
+End
+
+Private Sub ShowDesktop(bOn As Boolean)
+
+  Dim hClient As Client
+
+  $bShowingDesktop = bOn
+  SetLongs($iRoot, Atom("_NET_SHOWING_DESKTOP"), Atom("CARDINAL"), [If(bOn, 1, 0)])
+  For Each hClient In $aManaged
+    Visibility(hClient)
+  Next
+  If bOn Then
+    Focus(Null)
+  Else
+    FocusTop()
+  Endif
+
+End
+
+Private Sub WriteDesktop(hClient As Client)
+
+  SetLongs(hClient.Win, Atom("_NET_WM_DESKTOP"), Atom("CARDINAL"), [If(hClient.Desktop = Sticky, 4294967295, CLong(hClient.Desktop))])
+
+End
+
+Private Sub WriteState(hClient As Client)
+
+  Dim aStates As New String[]
+
+  If hClient.MaxV Then aStates.Add("_NET_WM_STATE_MAXIMIZED_VERT")
+  If hClient.MaxH Then aStates.Add("_NET_WM_STATE_MAXIMIZED_HORZ")
+  If hClient.Iconic Then aStates.Add("_NET_WM_STATE_HIDDEN")
+  If hClient.Fullscreen Then aStates.Add("_NET_WM_STATE_FULLSCREEN")
+  If hClient.Above Then aStates.Add("_NET_WM_STATE_ABOVE")
+  If hClient.Below Then aStates.Add("_NET_WM_STATE_BELOW")
+  If hClient.Desktop = Sticky Then aStates.Add("_NET_WM_STATE_STICKY")
+  If hClient.SkipTaskbar Then aStates.Add("_NET_WM_STATE_SKIP_TASKBAR")
+  If hClient.SkipPager Then aStates.Add("_NET_WM_STATE_SKIP_PAGER")
+  If hClient.Attention Then aStates.Add("_NET_WM_STATE_DEMANDS_ATTENTION")
+  If hClient.Modal Then aStates.Add("_NET_WM_STATE_MODAL")
+  SetLongs(hClient.Win, Atom("_NET_WM_STATE"), Atom("ATOM"), Atoms(aStates))
+
+End
+
+' ---------------------------------------------------------------- client messages
+
+Private Sub ClientMessage(pEv As Pointer)
+
+  Dim iWin As Long = Long@(pEv + 32)
+  Dim sType As String = AtomName(Long@(pEv + 40))
+  Dim aData As New Long[5]
+  Dim hClient As Client
+  Dim i As Integer
+
+  For i = 0 To 4
+    aData[i] = Long@(pEv + 56 + i * 8)
+  Next
+  If $cClients.Exist(CStr(iWin)) Then hClient = $cClients[CStr(iWin)]
+  Select Case sType
+    Case "_NET_CURRENT_DESKTOP"
+      SetDesktop(aData[0])
+    Case "_NET_NUMBER_OF_DESKTOPS"
+      SetDesktopCount(aData[0])
+    Case "_NET_SHOWING_DESKTOP"
+      ShowDesktop(aData[0] <> 0)
+    Case "_NET_REQUEST_FRAME_EXTENTS"                   ' before it is mapped: what its frame will be
+      If Not hClient Then
+        hClient = New Client
+        hClient.Win = iWin
+        ReadKind(hClient)
+        hClient.Framed = hClient.Kind <> "dock" And hClient.Kind <> "desktop"
+        If hClient.Framed Then Extents(hClient)
+        SetLongs(iWin, Atom("_NET_FRAME_EXTENTS"), Atom("CARDINAL"), [CLong(hClient.L), hClient.R, hClient.T, hClient.B])
+      Endif
+  End Select
+  If Not hClient Then Return
+  Select Case sType
+    Case "_NET_ACTIVE_WINDOW"
+      Restore(hClient)
+    Case "_NET_CLOSE_WINDOW"
+      CloseWindow(hClient)
+    Case "WM_CHANGE_STATE"
+      If aData[0] = 3 Then Minimize(hClient)            ' IconicState
+    Case "_NET_WM_DESKTOP"
+      MoveToDesktop(hClient, If(aData[0] = 4294967295, Sticky, CInt(aData[0])))
+    Case "_NET_WM_STATE"
+      For i = 1 To 2
+        If aData[i] Then ChangeState(hClient, AtomName(aData[i]), aData[0])
+      Next
+    Case "_NET_MOVERESIZE_WINDOW"                       ' gravity and flags, x, y, w, h: a place asked for ends maximized and fullscreen
+      If hClient.Framed Then
+        If hClient.Fullscreen Then SetFullscreen(hClient, False)
+        If hClient.MaxH Or hClient.MaxV Then
+          hClient.MaxH = False
+          hClient.MaxV = False
+          WriteState(hClient)
+        Endif
+      Endif
+      If hClient.Framed Then Place(hClient, If(aData[0] And 256, CInt(aData[1]), hClient.X), If(aData[0] And 512, CInt(aData[2]), hClient.Y), If(aData[0] And 1024, CInt(aData[3]), hClient.W), If(aData[0] And 2048, CInt(aData[4]), hClient.H))
+    Case "_NET_WM_MOVERESIZE"                           ' x_root, y_root, direction, button
+      If hClient.Framed And aData[2] <= 8 Then
+        Raise(hClient)
+        Restack()
+        Focus(hClient)
+        Drag(hClient, aData[2], aData[0], aData[1])
+      Endif
+  End Select
+
+End
+
+'' One _NET_WM_STATE change: 0 remove, 1 add, 2 toggle
+Private Sub ChangeState(hClient As Client, sState As String, iAction As Long)
+
+  Dim bNow, bWant As Boolean
+
+  Select Case sState
+    Case "_NET_WM_STATE_MAXIMIZED_VERT"
+      bNow = hClient.MaxV
+    Case "_NET_WM_STATE_MAXIMIZED_HORZ"
+      bNow = hClient.MaxH
+    Case "_NET_WM_STATE_FULLSCREEN"
+      bNow = hClient.Fullscreen
+    Case "_NET_WM_STATE_HIDDEN"
+      bNow = hClient.Iconic
+    Case "_NET_WM_STATE_ABOVE"
+      bNow = hClient.Above
+    Case "_NET_WM_STATE_BELOW"
+      bNow = hClient.Below
+    Case "_NET_WM_STATE_STICKY"
+      bNow = hClient.Desktop = Sticky
+    Case "_NET_WM_STATE_SKIP_TASKBAR"
+      bNow = hClient.SkipTaskbar
+    Case "_NET_WM_STATE_SKIP_PAGER"
+      bNow = hClient.SkipPager
+    Case "_NET_WM_STATE_DEMANDS_ATTENTION"
+      bNow = hClient.Attention
+    Case "_NET_WM_STATE_MODAL"
+      bNow = hClient.Modal
+    Case Else
+      Return
+  End Select
+  bWant = If(iAction = 2, Not bNow, iAction = 1)
+  If bWant = bNow Then Return
+  Select Case sState
+    Case "_NET_WM_STATE_MAXIMIZED_VERT"
+      Maximize(hClient, hClient.MaxH, bWant)
+    Case "_NET_WM_STATE_MAXIMIZED_HORZ"
+      Maximize(hClient, bWant, hClient.MaxV)
+    Case "_NET_WM_STATE_FULLSCREEN"
+      SetFullscreen(hClient, bWant)
+    Case "_NET_WM_STATE_HIDDEN"
+      If bWant Then
+        Minimize(hClient)
+      Else
+        Restore(hClient)
+      Endif
+    Case "_NET_WM_STATE_ABOVE"
+      hClient.Above = bWant
+      If bWant Then hClient.Below = False
+      Restack()
+    Case "_NET_WM_STATE_BELOW"
+      hClient.Below = bWant
+      If bWant Then hClient.Above = False
+      Restack()
+    Case "_NET_WM_STATE_STICKY"
+      MoveToDesktop(hClient, If(bWant, Sticky, $iCurrent))
+    Case "_NET_WM_STATE_SKIP_TASKBAR"
+      hClient.SkipTaskbar = bWant
+    Case "_NET_WM_STATE_SKIP_PAGER"
+      hClient.SkipPager = bWant
+    Case "_NET_WM_STATE_DEMANDS_ATTENTION"
+      hClient.Attention = bWant And Not (hClient = $hActive)
+    Case "_NET_WM_STATE_MODAL"
+      hClient.Modal = bWant
+  End Select
+  WriteState(hClient)
+
+End
+
+' ---------------------------------------------------------------- the mouse
+
+Private Sub ButtonPress(pEv As Pointer)
+
+  Dim iWin As Long = Long@(pEv + 32)
+  Dim iX As Integer = Int@(pEv + 64)
+  Dim iY As Integer = Int@(pEv + 68)
+  Dim iRX As Integer = Int@(pEv + 72)
+  Dim iRY As Integer = Int@(pEv + 76)
+  Dim iState As Integer = Int@(pEv + 80)
+  Dim iButton As Integer = Int@(pEv + 84)
+  Dim hClient As Client
+  Dim sRegion As String
+  Dim iDir As Integer
+
+  If $cClients.Exist(CStr(iWin)) Then                   ' a click on a window not active: focused, raised, then passed on
+    hClient = $cClients[CStr(iWin)]
+    Raise(hClient)
+    Restack()
+    Focus(hClient)
+    XAllowEvents($pDisplay, 2, $iTime)                  ' ReplayPointer
+    Return
+  Endif
+  If Not $cFrames.Exist(CStr(iWin)) Then Return
+  hClient = $cFrames[CStr(iWin)]
+  Raise(hClient)
+  Restack()
+  If Not (hClient = $hActive) Then Focus(hClient)
+  If $iMoveMods And If (iState And $iMoveMods) = $iMoveMods Then   ' Alt: moved or sized from anywhere
+    If iButton = 1 Then
+      Drag(hClient, 8, iRX, iRY)
+    Else If iButton = If($bRightResize, 3, 2) Then
+      iDir = If(iY < (hClient.H + hClient.T + hClient.B) \ 2, If(iX < (hClient.W + hClient.L + hClient.R) \ 2, 0, 2), If(iX < (hClient.W + hClient.L + hClient.R) \ 2, 6, 4))
+      Drag(hClient, iDir, iRX, iRY)
+    Endif
+    Return
+  Endif
+  sRegion = Region(hClient, iX, iY)
+  If sRegion = "close" Or sRegion = "max" Or sRegion = "min" Then
+    If iButton = 1 Then                                 ' acted on at the release, if still over it
+      $iPressFrame = hClient.Frame
+      $sPress = sRegion
+      DrawFrame(hClient)
+    Endif
+    Return
+  Endif
+  If IsDigit(sRegion) Then
+    If iButton = 1 Then Drag(hClient, CInt(sRegion), iRX, iRY)
+    Return
+  Endif
+  If sRegion = "title" Then
+    If iButton = 1 Then
+      If $iLastClickFrame = hClient.Frame And If $iTime - $iLastClick < 400 Then
+        $iLastClickFrame = 0
+        TitleDoubleClick(hClient)
+        Return
+      Endif
+      $iLastClick = $iTime
+      $iLastClickFrame = hClient.Frame
+      Drag(hClient, 8, iRX, iRY)
+    Else If iButton = 2 Then
+      Lower(hClient)
+    Else If iButton = 3 Then
+      WindowMenu(hClient, iRX, iRY)
+    Endif
+  Endif
+
+End
+
+Private Sub ButtonRelease(pEv As Pointer)
+
+  Dim hClient As Client
+  Dim sPress As String = $sPress
+
+  If Not $iPressFrame Then Return
+  If Not $cFrames.Exist(CStr($iPressFrame)) Then
+    $iPressFrame = 0
+    Return
+  Endif
+  hClient = $cFrames[CStr($iPressFrame)]
+  $iPressFrame = 0
+  $sPress = ""
+  DrawFrame(hClient)
+  If Long@(pEv + 32) <> hClient.Frame Or Region(hClient, Int@(pEv + 64), Int@(pEv + 68)) <> sPress Then Return
+  Select Case sPress
+    Case "close"
+      CloseWindow(hClient)
+    Case "max"
+      If hClient.MaxH And hClient.MaxV Then
+        Maximize(hClient, False, False)
+      Else
+        Maximize(hClient, True, True)
+      Endif
+    Case "min"
+      Minimize(hClient)
+  End Select
+
+End
+
+'' What a double click on the title bar does: MATE's setting
+Private Sub TitleDoubleClick(hClient As Client)
+
+  Select Case Gs("org.mate.Marco.general", "action-double-click-titlebar")
+    Case "toggle_maximize_horizontally"
+      Maximize(hClient, Not hClient.MaxH, hClient.MaxV)
+    Case "toggle_maximize_vertically"
+      Maximize(hClient, hClient.MaxH, Not hClient.MaxV)
+    Case "minimize"
+      Minimize(hClient)
+    Case "lower"
+      Lower(hClient)
+    Case "none"
+    Case Else
+      Maximize(hClient, Not (hClient.MaxH And hClient.MaxV), Not (hClient.MaxH And hClient.MaxV))
+  End Select
+
+End
+
+Private Sub Lower(hClient As Client)
+
+  Dim i As Integer = $aStack.Find(hClient)
+
+  If i < 0 Then Return
+  $aStack.Remove(i)
+  $aStack.Add(hClient, 0)
+  Restack()
+
+End
+
+'' Where in the frame a point is: close, max, min, title, or a sizing direction "0".."7" (top left, top, top
+'' right, right, bottom right, bottom, bottom left, left: the EWMH numbers)
+Private Sub Region(hClient As Client, iX As Integer, iY As Integer) As String
+
+  Dim iFW As Integer = hClient.W + hClient.L + hClient.R
+  Dim iFH As Integer = hClient.H + hClient.T + hClient.B
+  Dim bResize As Boolean = CanResize(hClient) And Not (hClient.MaxH And hClient.MaxV)
+  Dim iRight As Integer
+
+  If bResize Then
+    If iY < Edge Then
+      If iX < Corner Then Return "0"
+      If iX >= iFW - Corner Then Return "2"
+      Return "1"
+    Endif
+    If iY >= iFH - Edge Then
+      If iX < Corner Then Return "6"
+      If iX >= iFW - Corner Then Return "4"
+      Return "5"
+    Endif
+    If iX < Edge Then
+      If iY < Corner Then Return "0"
+      If iY >= iFH - Corner Then Return "6"
+      Return "7"
+    Endif
+    If iX >= iFW - Edge Then
+      If iY < Corner Then Return "2"
+      If iY >= iFH - Corner Then Return "4"
+      Return "3"
+    Endif
+  Endif
+  If iY < hClient.T Then
+    iRight = iFW - hClient.R
+    If iX >= iRight - ButtonW Then Return "close"
+    If CanMaximize(hClient) Then
+      iRight -= ButtonW
+      If iX >= iRight - ButtonW Then Return "max"
+    Endif
+    If CanMinimize(hClient) Then
+      iRight -= ButtonW
+      If iX >= iRight - ButtonW Then Return "min"
+    Endif
+    Return "title"
+  Endif
+  Return ""
+
+End
+
+Private Sub CanResize(hClient As Client) As Boolean
+
+  Return Not (hClient.MaxW > 0 And hClient.MaxW = hClient.MinW And hClient.MaxHt = hClient.MinH)
+
+End
+
+Private Sub CanMaximize(hClient As Client) As Boolean
+
+  Return CanResize(hClient) And hClient.Kind = "normal"
+
+End
+
+Private Sub CanMinimize(hClient As Client) As Boolean
+
+  Return hClient.Kind = "normal"
+
+End
+
+'' The pointer over a frame: its buttons lit, the cursor showing which way it sizes
+Private Sub Hover(iFrame As Long, iX As Integer, iY As Integer)
+
+  Dim hClient As Client
+  Dim sRegion As String
+  Dim iOld As Long = $iHoverFrame
+
+  If iFrame And If $cFrames.Exist(CStr(iFrame)) Then
+    hClient = $cFrames[CStr(iFrame)]
+    sRegion = Region(hClient, iX, iY)
+  Endif
+  If iFrame = iOld And sRegion = $sHover Then Return
+  $iHoverFrame = If(hClient, iFrame, 0)
+  $sHover = sRegion
+  If iOld And If iOld <> iFrame And If $cFrames.Exist(CStr(iOld)) Then DrawFrame($cFrames[CStr(iOld)])
+  If hClient Then
+    XDefineCursor($pDisplay, iFrame, If(IsDigit(sRegion), $cCursors[sRegion], $cCursors["arrow"]))
+    DrawFrame(hClient)
+  Endif
+
+End
+
+'' Moving (8) or sizing (0..7) with the pointer, until the button is let go: events read here meanwhile. From the
+'' keyboard (bKeys: Alt+F7, Alt+F8, the window menu) only the arrows move it or size it (its right and bottom edges),
+'' 10 pixels each (Ctrl: one); the pointer is left alone; Enter, Space or a click end it. Escape puts the window back,
+'' both ways.
+Private Sub Drag(hClient As Client, iDir As Integer, iStartX As Integer, iStartY As Integer, Optional bKeys As Boolean)
+
+  Dim iX0, iY0, iW0, iH0, iXS, iYS, iWS, iHS As Integer
+  Dim iX, iY, iW, iH, iDX, iDY, iType, iStep As Integer
+  Dim aPos As Integer[]
+  Dim fRatio As Float
+  Dim sCursor As String = If(iDir = 8, "move", CStr(iDir))
+  Dim iKeysym As Long
+  Dim bMaxH, bMaxV As Boolean
+  Dim iKX, iKY As Integer                               ' how far the arrows went
+
+  If XGrabPointer($pDisplay, $iRoot, 0, ButtonPressMask Or ButtonReleaseMask Or PointerMotionMask, 1, 1, 0, $cCursors[sCursor], $iTime) <> 0 Then Return
+  XGrabKeyboard($pDisplay, $iRoot, 0, 1, 1, $iTime)
+  aPos = PointerPos()
+  If Not bKeys And If (aPos[2] And ButtonsMask) = 0 Then   ' let go already
+    XUngrabKeyboard($pDisplay, $iTime)
+    XUngrabPointer($pDisplay, $iTime)
+    Return
+  Endif
+  iXS = hClient.X                                       ' for Escape
+  iYS = hClient.Y
+  iWS = hClient.W
+  iHS = hClient.H
+  bMaxH = hClient.MaxH
+  bMaxV = hClient.MaxV
+  If iDir = 8 And (hClient.MaxH Or hClient.MaxV) Then   ' a maximized window dragged: its own size again, under the pointer
+    fRatio = (iStartX - hClient.X) / Max(1, hClient.W + hClient.L + hClient.R)
+    hClient.MaxH = False
+    hClient.MaxV = False
+    Place(hClient, iStartX - CInt(fRatio * (hClient.SaveW + hClient.L + hClient.R)), hClient.Y, hClient.SaveW, hClient.SaveH)
+    WriteState(hClient)
+  Endif
+  iX0 = hClient.X
+  iY0 = hClient.Y
+  iW0 = hClient.W
+  iH0 = hClient.H
+  Repeat
+    XNextEvent($pDisplay, $pDrag)
+    iType = Int@($pDrag)
+    If iType = 6 Then                                   ' MotionNotify: only the last one
+      While XCheckTypedEvent($pDisplay, 6, $pDrag)
+      Wend
+      If bKeys Then Continue                            ' from the keyboard: the pointer does nothing
+      If (Int@($pDrag + 80) And ButtonsMask) = 0 Then Break
+      DragTo(hClient, iDir, iX0, iY0, iW0, iH0, Int@($pDrag + 72) - iStartX, Int@($pDrag + 76) - iStartY)
+    Else If iType = 5 Then                              ' ButtonRelease
+      If Not bKeys Then Break
+    Else If iType = 4 Then                              ' ButtonPress: the end of a move from the keyboard
+      If bKeys Then Break
+    Else If iType = 2 Then                              ' KeyPress
+      iKeysym = XLookupKeysym($pDrag, 0)
+      iStep = If(Int@($pDrag + 80) And 4, 1, 10)
+      Select Case iKeysym
+        Case &HFF1B&                                    ' Escape: as it was
+          hClient.MaxH = bMaxH
+          hClient.MaxV = bMaxV
+          Place(hClient, iXS, iYS, iWS, iHS)
+          WriteState(hClient)
+          Break
+        Case &HFF0D&, &HFF8D&, &H20&                    ' Return, KP_Enter, space
+          If bKeys Then Break
+        Case &HFF51&                                    ' Left, Up, Right, Down
+          If bKeys Then iKX -= iStep
+        Case &HFF52&
+          If bKeys Then iKY -= iStep
+        Case &HFF53&
+          If bKeys Then iKX += iStep
+        Case &HFF54&
+          If bKeys Then iKY += iStep
+      End Select
+      If bKeys And If iKeysym >= &HFF51& And If iKeysym <= &HFF54& Then DragTo(hClient, iDir, iX0, iY0, iW0, iH0, iKX, iKY)
+    Else If iType <> 3 Then
+      Try Dispatch($pDrag)
+    Endif
+  Until Not $cClients.Exist(CStr(hClient.Win))
+  XUngrabKeyboard($pDisplay, $iTime)
+  XUngrabPointer($pDisplay, $iTime)
+
+End
+
+'' One step of a drag: the window as it was at the start, moved (8) or sized that way (0..7) by iDX, iDY
+Private Sub DragTo(hClient As Client, iDir As Integer, iX0 As Integer, iY0 As Integer, iW0 As Integer, iH0 As Integer, iDX As Integer, iDY As Integer)
+
+  Dim iX As Integer = iX0
+  Dim iY As Integer = iY0
+  Dim iW As Integer = iW0
+  Dim iH As Integer = iH0
+
+  If iDir = 8 Then
+    iX = iX0 + iDX
+    iY = iY0 + iDY
+    Snap(hClient, ByRef iX, ByRef iY)
+    hClient.X = iX
+    hClient.Y = iY
+    XMoveWindow($pDisplay, hClient.Frame, iX, iY)
+    SendConfigure(hClient)
+  Else
+    If iDir = 0 Or iDir = 6 Or iDir = 7 Then iW = iW0 - iDX
+    If iDir = 2 Or iDir = 3 Or iDir = 4 Then iW = iW0 + iDX
+    If iDir = 0 Or iDir = 1 Or iDir = 2 Then iH = iH0 - iDY
+    If iDir = 4 Or iDir = 5 Or iDir = 6 Then iH = iH0 + iDY
+    Constrain(hClient, ByRef iW, ByRef iH)
+    If iDir = 0 Or iDir = 6 Or iDir = 7 Then iX = iX0 + iW0 - iW   ' the far edge stays
+    If iDir = 0 Or iDir = 1 Or iDir = 2 Then iY = iY0 + iH0 - iH
+    Place(hClient, iX, iY, iW, iH)
+  Endif
+  XFlush($pDisplay)
+
+End
+
+'' A moved frame sticks to a screen's edges (and the docks' strips) within 10 pixels
+Private Sub Snap(hClient As Client, ByRef iX As Integer, ByRef iY As Integer)
+
+  Dim aWork As Integer[]
+  Dim iFW As Integer = hClient.W + hClient.L + hClient.R
+  Dim iFH As Integer = hClient.H + hClient.T + hClient.B
+
+  aWork = $aWork[MonitorAt(iX + iFW \ 2, iY + iFH \ 2)]
+  If Abs(iX - aWork[0]) < 10 Then iX = aWork[0]
+  If Abs(iX + iFW - aWork[0] - aWork[2]) < 10 Then iX = aWork[0] + aWork[2] - iFW
+  If Abs(iY - aWork[1]) < 10 Then iY = aWork[1]
+  If Abs(iY + iFH - aWork[1] - aWork[3]) < 10 Then iY = aWork[1] + aWork[3] - iFH
+
+End
+
+' ---------------------------------------------------------------- keys
+
+'' marco's keys (org.mate.Marco global-keybindings and window-keybindings) grabbed on the root, with and without Num
+'' Lock and Caps Lock; the mouse modifier (mouse-button-modifier) on every frame
+Private Sub GrabKeys()
+
+  Dim aSetting As String[]
+  Dim aKey As Integer[]
+  Dim iExtra As Integer
+  Dim hClient As Client
+  Dim sSchema As String
+
+  UngrabKeys()
+  $iNumLock = XkbKeysymToModifiers($pDisplay, &HFF7F&)
+  aKey = KeyOf(Gs("org.mate.Marco.general", "mouse-button-modifier"), True)
+  $iMoveMods = If(aKey, aKey[1], 0)
+  $bRightResize = Gs("org.mate.Marco.general", "resize-with-right-button") <> "false"
+  $bWrap = Gs("org.mate.Marco.general", "wrap-style") <> "no wrap"
+  For Each hClient In $aManaged
+    If hClient.Framed Then GrabMoveButtons(hClient)
+  Next
+  For Each sSchema In ["org.mate.Marco.global-keybindings", "org.mate.Marco.window-keybindings"]
+    For Each aSetting In Settings(sSchema)
+      If Not aSetting[1] Or If aSetting[1] = "disabled" Then Continue
+      aKey = KeyOf(aSetting[1])
+      If Not aKey Then
+        Note(aSetting[0] & ": " & aSetting[1] & " is not a key this keyboard has")
+        Continue
+      Endif
+      For Each iExtra In [0, LockMask, $iNumLock, LockMask Or $iNumLock]
+        XGrabKey($pDisplay, aKey[0], aKey[1] Or iExtra, $iRoot, 0, 1, 1)   ' GrabModeAsync
+      Next
+      $aKeys.Add(CStr(aKey[0]) & " " & CStr(aKey[1]) & " " & aSetting[0])
+      $cBindings[aSetting[0]] = aSetting[1]
+    Next
+  Next
+  XSync($pDisplay, 0)
+  Note("keys: " & CStr($aKeys.Count) & " grabbed")
+
+End
+
+Private Sub UngrabKeys()
+
+  Dim sKey As String
+  Dim aKey As String[]
+  Dim iExtra As Integer
+
+  For Each sKey In $aKeys
+    aKey = Split(sKey, " ")
+    For Each iExtra In [0, LockMask, $iNumLock, LockMask Or $iNumLock]
+      XUngrabKey($pDisplay, CInt(aKey[0]), CInt(aKey[1]) Or iExtra, $iRoot)
+    Next
+  Next
+  $aKeys.Clear()
+  $cBindings.Clear()
+
+End
+
+'' The mouse modifier with button 1 (move) and button 3 or 2 (size) on a frame
+Private Sub GrabMoveButtons(hClient As Client)
+
+  Dim iExtra As Integer
+
+  XUngrabButton($pDisplay, 0, AnyModifier, hClient.Frame)
+  If Not $iMoveMods Then Return
+  For Each iExtra In [0, LockMask, $iNumLock, LockMask Or $iNumLock]
+    XGrabButton($pDisplay, 1, $iMoveMods Or iExtra, hClient.Frame, 0, ButtonPressMask Or ButtonReleaseMask Or PointerMotionMask, 1, 1, 0, 0)
+    XGrabButton($pDisplay, If($bRightResize, 3, 2), $iMoveMods Or iExtra, hClient.Frame, 0, ButtonPressMask Or ButtonReleaseMask Or PointerMotionMask, 1, 1, 0, 0)
+  Next
+
+End
+
+'' A key as MATE writes it, "<Primary><Alt>t", as [keycode, modifiers]; Null when it is no key here. bMods: only the
+'' modifiers ("<Alt>"), the keycode 0
+Private Sub KeyOf(sBinding As String, Optional bMods As Boolean) As Integer[]
+
+  Dim iMods, iCode, iEnd As Integer
+  Dim sName As String
+  Dim iKeysym As Long
+
+  While sBinding Begins "<"
+    iEnd = InStr(sBinding, ">")
+    If iEnd = 0 Then Return
+    sName = LCase(Mid(sBinding, 2, iEnd - 2))
+    sBinding = Mid(sBinding, iEnd + 1)
+    Select Case sName
+      Case "shift"
+        iMods = iMods Or ShiftMask
+      Case "control", "ctrl", "primary", "ctl"
+        iMods = iMods Or 4
+      Case "alt", "mod1"
+        iMods = iMods Or XkbKeysymToModifiers($pDisplay, &HFFE9&)   ' Alt_L
+      Case "super", "mod4"
+        iMods = iMods Or XkbKeysymToModifiers($pDisplay, &HFFEB&)   ' Super_L
+      Case "hyper"
+        iMods = iMods Or XkbKeysymToModifiers($pDisplay, &HFFED&)
+      Case "meta"
+        iMods = iMods Or XkbKeysymToModifiers($pDisplay, &HFFE7&)
+      Case "mod2"
+        iMods = iMods Or 16
+      Case "mod3"
+        iMods = iMods Or 32
+      Case "mod5"
+        iMods = iMods Or 128
+      Case Else
+        Return
+    End Select
+  Wend
+  If bMods Then
+    If iMods = 0 Then Return
+    Return [0, iMods]
+  Endif
+  If Not sBinding Then Return
+  iKeysym = XStringToKeysym(sBinding)
+  If iKeysym = 0 Then Return
+  iCode = XKeysymToKeycode($pDisplay, iKeysym)
+  If iCode = 0 Then Return
+  Return [iCode, iMods]
+
+End
+
+'' A schema's keys and values: [key, value] each
+Private Sub Settings(sSchema As String) As String[][]
+
+  Dim sOut, sLine, sValue As String
+  Dim aWords As String[]
+  Dim aList As New String[][]
+
+  Try Exec ["gsettings", "list-recursively", sSchema] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    aWords = Split(sLine, " ")
+    If aWords.Count < 3 Then Continue
+    sValue = Trim(Mid(sLine, Len(aWords[0]) + Len(aWords[1]) + 3))
+    If Len(sValue) >= 2 And If Left(sValue) = "'" And If Right(sValue) = "'" Then sValue = Mid(sValue, 2, Len(sValue) - 2)
+    aList.Add([aWords[1], sValue])
+  Next
+  Return aList
+
+End
+
+'' marco's settings changed: the keys grabbed again, once the changes stop
+Public Sub Watch_Read()
+
+  Dim sText As String
+
+  Try sText = Read #Last, Lof(Last)
+  $hRegrab.Restart()
+
+
+Catch
+  Note("error: " & Error.Text & " in Watch_Read")
+End
+
+Public Sub Watch_Kill()
+
+  $hWatch = Null
+
+End
+
+Public Sub Regrab_Timer()
+
+  $hRegrab.Stop()
+  GrabKeys()
+
+
+Catch
+  Note("error: " & Error.Text & " in Regrab_Timer")
+End
+
+Private Sub KeyPress(pEv As Pointer)
+
+  Dim iState As Integer = Int@(pEv + 80) And &HFF And Not (LockMask Or $iNumLock)
+  Dim iCode As Integer = Int@(pEv + 84)
+  Dim sKey As String
+  Dim aKey As String[]
+
+  For Each sKey In $aKeys
+    aKey = Split(sKey, " ")
+    If CInt(aKey[0]) <> iCode Or If CInt(aKey[1]) <> iState Then Continue
+    $iKeyCode = iCode
+    $iKeyMods = iState
+    Note("key: " & aKey[2] & If($hActive, " (" & $hActive.Title & ")", ""))
+    DoAction(aKey[2], $hActive)
+    Return
+  Next
+
+End
+
+'' One of marco's actions; the window ones act on hClient (the active window, or the window menu's)
+Private Sub DoAction(sAction As String, hClient As Object)
+
+  Dim aWords As String[] = Split(sAction, "-")
+  Dim sLast As String = aWords[aWords.Max]
+  Dim bBack As Boolean = sLast = "backward"
+
+  ' the desktop's
+  Select Case sAction
+    Case "switch-windows", "switch-windows-backward"
+      StartSwitcher("windows", bBack)
+      Return
+    Case "switch-windows-all", "switch-windows-all-backward"
+      StartSwitcher("all", bBack)
+      Return
+    Case "switch-group", "switch-group-backward"
+      StartSwitcher("group", bBack)
+      Return
+    Case "cycle-windows", "cycle-windows-backward"
+      Cycle("windows", bBack)
+      Return
+    Case "cycle-group", "cycle-group-backward"
+      Cycle("group", bBack)
+      Return
+    Case "switch-panels", "switch-panels-backward", "cycle-panels", "cycle-panels-backward"
+      FocusPanel(bBack)
+      Return
+    Case "panel-main-menu"
+      Ask("deskmenu")
+      Return
+    Case "panel-run-dialog"
+      Ask("desklaunch")
+      Return
+    Case "run-command-terminal"
+      RunCommand(Gs("org.mate.applications-terminal", "exec"))
+      Return
+    Case "run-command-screenshot"
+      RunCommand(Gs("org.mate.Marco.keybinding-commands", "command-screenshot"))
+      Return
+    Case "run-command-window-screenshot"
+      RunCommand(Gs("org.mate.Marco.keybinding-commands", "command-window-screenshot"))
+      Return
+    Case "show-desktop"
+      ShowDesktop(Not $bShowingDesktop)
+      Return
+    Case "switch-to-workspace-prev"
+      SetDesktop($iPrevious)
+      Return
+  End Select
+  If sAction Begins "run-command-" Then
+    RunCommand(Gs("org.mate.Marco.keybinding-commands", "command-" & sLast))
+    Return
+  Endif
+  If sAction Begins "switch-to-workspace-" Then
+    SetDesktop(WorkspaceTo(sLast))
+    Return
+  Endif
+  ' the window's
+  If Not hClient Then Return
+  If Not hClient.Framed Then Return
+  If sAction Begins "move-to-workspace-" Then           ' moved there, and the desktop goes with it
+    If hClient.Desktop = Sticky Then Return
+    MoveToDesktop(hClient, WorkspaceTo(sLast, hClient.Desktop))
+    SetDesktop(hClient.Desktop)
+    Focus(hClient)
+    Return
+  Endif
+  If sAction Begins "move-to-monitor-" Then
+    MoveToMonitor(hClient, sLast)
+    Return
+  Endif
+  If sAction Begins "move-to-side-" Or sAction Begins "move-to-corner-" Or sAction = "move-to-center" Then
+    PlaceIn(hClient, If(sAction = "move-to-center", "center", sLast), False)
+    Return
+  Endif
+  If sAction Begins "tile-to-" Then
+    PlaceIn(hClient, sLast, True)
+    Return
+  Endif
+  Select Case sAction
+    Case "activate-window-menu"
+      WindowMenu(hClient, hClient.X + hClient.L, hClient.Y + hClient.T, True)
+    Case "begin-move"
+      If Not hClient.Fullscreen Then Drag(hClient, 8, 0, 0, True)
+    Case "begin-resize"
+      If CanResize(hClient) And Not hClient.Fullscreen Then Drag(hClient, 4, 0, 0, True)
+    Case "close"
+      CloseWindow(hClient)
+    Case "minimize"
+      If CanMinimize(hClient) Then Minimize(hClient)
+    Case "maximize"
+      If CanMaximize(hClient) Then Maximize(hClient, True, True)
+    Case "unmaximize"
+      Maximize(hClient, False, False)
+    Case "toggle-maximized"
+      If CanMaximize(hClient) Then Maximize(hClient, Not (hClient.MaxH And hClient.MaxV), Not (hClient.MaxH And hClient.MaxV))
+    Case "maximize-horizontally"
+      If CanMaximize(hClient) Then Maximize(hClient, Not hClient.MaxH, hClient.MaxV)
+    Case "maximize-vertically"
+      If CanMaximize(hClient) Then Maximize(hClient, hClient.MaxH, Not hClient.MaxV)
+    Case "toggle-fullscreen"
+      SetFullscreen(hClient, Not hClient.Fullscreen)
+    Case "toggle-above"
+      ChangeState(hClient, "_NET_WM_STATE_ABOVE", 2)
+    Case "toggle-on-all-workspaces"
+      ChangeState(hClient, "_NET_WM_STATE_STICKY", 2)
+    Case "raise"
+      Raise(hClient)
+      Restack()
+    Case "lower"
+      Lower(hClient)
+      FocusTop()
+    Case "raise-or-lower"
+      If TopShown() = hClient Then
+        Lower(hClient)
+        FocusTop()
+      Else
+        Raise(hClient)
+        Restack()
+      Endif
+  End Select
+
+End
+
+'' The window at the top of the stack among those shown
+Private Sub TopShown() As Object
+
+  Dim i As Integer
+  Dim hClient As Client
+
+  For i = $aStack.Max DownTo 0
+    hClient = $aStack[i]
+    If hClient.Framed And Shown(hClient) Then Return hClient
+  Next
+
+End
+
+'' A workspace from a key's last word: its number (1..12), or left, right, up, down of iFrom (the current one) in the
+'' pagers' layout (_NET_DESKTOP_LAYOUT; one row when no pager sets it); past the edge only when wrap-style says so
+Private Sub WorkspaceTo(sWhere As String, Optional iFrom As Integer = -1) As Integer
+
+  Dim aLayout As Long[]
+  Dim iCols, iRows, iRow, iCol As Integer
+  Dim bVertical As Boolean
+  Dim iTo As Integer
+
+  If iFrom < 0 Then iFrom = $iCurrent
+  If IsDigit(sWhere) Then
+    iTo = CInt(sWhere) - 1
+    If iTo >= $iDesktops Then Return iFrom
+    Return iTo
+  Endif
+  iCols = $iDesktops
+  iRows = 1
+  aLayout = GetLongs($iRoot, Atom("_NET_DESKTOP_LAYOUT"))   ' orientation, columns, rows, starting corner
+  If aLayout.Count >= 3 Then
+    bVertical = aLayout[0] = 1
+    iCols = aLayout[1]
+    iRows = aLayout[2]
+    If iCols <= 0 And iRows > 0 Then iCols = ($iDesktops + iRows - 1) \ iRows
+    If iRows <= 0 And iCols > 0 Then iRows = ($iDesktops + iCols - 1) \ iCols
+    If iCols <= 0 Or iRows <= 0 Then
+      iCols = $iDesktops
+      iRows = 1
+      bVertical = False
+    Endif
+  Endif
+  If bVertical Then
+    iCol = iFrom \ iRows
+    iRow = iFrom Mod iRows
+  Else
+    iRow = iFrom \ iCols
+    iCol = iFrom Mod iCols
+  Endif
+  Select Case sWhere
+    Case "left"
+      Dec iCol
+    Case "right"
+      Inc iCol
+    Case "up"
+      Dec iRow
+    Case "down"
+      Inc iRow
+    Case Else
+      Return iFrom
+  End Select
+  If $bWrap Then
+    iCol = (iCol + iCols) Mod iCols
+    iRow = (iRow + iRows) Mod iRows
+  Endif
+  If iCol < 0 Or iCol >= iCols Or iRow < 0 Or iRow >= iRows Then Return iFrom
+  iTo = If(bVertical, iCol * iRows + iRow, iRow * iCols + iCol)
+  If iTo >= $iDesktops Then Return iFrom
+  Return iTo
+
+End
+
+'' To a side, corner or the middle of its screen's free area; tiled: half of it (e, w) or a quarter (corners)
+Private Sub PlaceIn(hClient As Client, sWhere As String, bTile As Boolean)
+
+  Dim aWork As Integer[]
+  Dim iX, iY, iW, iH, iFW, iFH As Integer
+
+  If hClient.Fullscreen Then Return
+  aWork = $aWork[MonitorAt(hClient.X + (hClient.W + hClient.L + hClient.R) \ 2, hClient.Y + (hClient.H + hClient.T + hClient.B) \ 2)]
+  If bTile Then
+    If Not CanResize(hClient) Then Return
+    If Not (hClient.MaxH Or hClient.MaxV) Then
+      hClient.SaveX = hClient.X
+      hClient.SaveY = hClient.Y
+      hClient.SaveW = hClient.W
+      hClient.SaveH = hClient.H
+    Endif
+    hClient.MaxH = False
+    hClient.MaxV = False
+    iFW = aWork[2] \ 2
+    iFH = If(Len(sWhere) = 2, aWork[3] \ 2, aWork[3])
+    iX = If(InStr(sWhere, "e"), aWork[0] + aWork[2] - iFW, aWork[0])
+    iY = If(InStr(sWhere, "s"), aWork[1] + aWork[3] - iFH, aWork[1])
+    Place(hClient, iX, iY, iFW - hClient.L - hClient.R, iFH - hClient.T - hClient.B)
+    WriteState(hClient)
+    Return
+  Endif
+  If hClient.MaxH And hClient.MaxV Then Return
+  iW = hClient.W
+  iH = hClient.H
+  iFW = iW + hClient.L + hClient.R
+  iFH = iH + hClient.T + hClient.B
+  iX = hClient.X
+  iY = hClient.Y
+  If sWhere = "center" Then
+    iX = aWork[0] + (aWork[2] - iFW) \ 2
+    iY = aWork[1] + (aWork[3] - iFH) \ 2
+  Else
+    If InStr(sWhere, "w") Then iX = aWork[0]
+    If InStr(sWhere, "e") Then iX = aWork[0] + aWork[2] - iFW
+    If InStr(sWhere, "n") Then iY = aWork[1]
+    If InStr(sWhere, "s") Then iY = aWork[1] + aWork[3] - iFH
+  Endif
+  Place(hClient, iX, iY, iW, iH)
+
+End
+
+'' To the next screen that way (e, w, n, s), at the same place in it; maximized and fullscreen stay so
+Private Sub MoveToMonitor(hClient As Client, sDir As String)
+
+  Dim iFrom, iTo, i As Integer
+  Dim aFrom, aTo, aMon As Integer[]
+  Dim iCX, iCY, iDX, iDY As Integer
+  Dim iDist, iBest As Long
+  Dim bFull As Boolean = hClient.Fullscreen
+
+  iFrom = MonitorAt(hClient.X + (hClient.W + hClient.L + hClient.R) \ 2, hClient.Y + (hClient.H + hClient.T + hClient.B) \ 2)
+  aFrom = $aMonitors[iFrom]
+  iCX = aFrom[0] + aFrom[2] \ 2
+  iCY = aFrom[1] + aFrom[3] \ 2
+  iTo = -1
+  iBest = 9223372036854775807
+  For i = 0 To $aMonitors.Max
+    If i = iFrom Then Continue
+    aMon = $aMonitors[i]
+    iDX = aMon[0] + aMon[2] \ 2 - iCX
+    iDY = aMon[1] + aMon[3] \ 2 - iCY
+    Select Case sDir
+      Case "e"
+        If iDX <= 0 Or Abs(iDY) > iDX Then Continue
+      Case "w"
+        If iDX >= 0 Or Abs(iDY) > - iDX Then Continue
+      Case "s"
+        If iDY <= 0 Or Abs(iDX) > iDY Then Continue
+      Case "n"
+        If iDY >= 0 Or Abs(iDX) > - iDY Then Continue
+    End Select
+    iDist = CLong(iDX) * iDX + CLong(iDY) * iDY
+    If iDist < iBest Then
+      iBest = iDist
+      iTo = i
+    Endif
+  Next
+  If iTo < 0 Then Return
+  aFrom = $aWork[iFrom]
+  aTo = $aWork[iTo]
+  If bFull Then SetFullscreen(hClient, False)
+  If hClient.MaxH Or hClient.MaxV Then                  ' its own place moves along, then maximized there
+    hClient.SaveX = aTo[0] + Max(0, Min(hClient.SaveX - aFrom[0], aTo[2] - hClient.SaveW - hClient.L - hClient.R))
+    hClient.SaveY = aTo[1] + Max(0, Min(hClient.SaveY - aFrom[1], aTo[3] - hClient.SaveH - hClient.T - hClient.B))
+    hClient.X = hClient.SaveX
+    hClient.Y = hClient.SaveY
+    hClient.W = hClient.SaveW
+    hClient.H = hClient.SaveH
+    Maximize(hClient, hClient.MaxH, hClient.MaxV, True)
+  Else
+    Place(hClient, aTo[0] + Max(0, Min(hClient.X - aFrom[0], aTo[2] - hClient.W - hClient.L - hClient.R)), aTo[1] + Max(0, Min(hClient.Y - aFrom[1], aTo[3] - hClient.H - hClient.T - hClient.B)), hClient.W, hClient.H)
+  Endif
+  If bFull Then SetFullscreen(hClient, True)
+
+End
+
+'' The next panel (dock) gets the keyboard
+Private Sub FocusPanel(bBack As Boolean)
+
+  Dim aDocks As New Object[]
+  Dim hClient As Client
+  Dim i As Integer
+
+  For Each hClient In $aManaged
+    If hClient.Kind = "dock" Then aDocks.Add(hClient)
+  Next
+  If aDocks.Count = 0 Then Return
+  i = aDocks.Find($hActive)
+  If i < 0 Then
+    i = If(bBack, aDocks.Max, 0)
+  Else
+    i = (i + If(bBack, -1, 1) + aDocks.Count) Mod aDocks.Count
+  Endif
+  XSetInputFocus($pDisplay, aDocks[i].Win, 1, $iTime)
+  SetActive(aDocks[i])
+
+End
+
+'' A desktop program that runs is asked to show itself (SIGUSR1: deskmenu at the pointer, desklaunch); else started
+Private Sub Ask(sProgram As String)
+
+  Dim sPid As String
+
+  Try sPid = Trim(File.Load(RunDir() &/ sProgram & "-" & $sSegment & ".pid"))
+  If sPid And If Exist("/proc" &/ sPid) And If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), sProgram) Then
+    Exec ["kill", "-USR1", sPid]
+    Return
+  Endif
+  RunCommand(Shell$(ProgramPath(sProgram)))
+
+End
+
+Private Sub ProgramPath(sName As String) As String
+
+  Dim sDir As String
+
+  For Each sDir In [Application.Path, File.Dir(Application.Path), User.Home &/ ".local/bin"]
+    If Exist(sDir &/ sName) And If Not IsDir(sDir &/ sName) Then Return sDir &/ sName
+  Next
+  Return sName
+
+End
+
+'' A command, as MATE's settings give it: in the home folder, a session of its own
+Private Sub RunCommand(sCommand As String)
+
+  sCommand = Trim(sCommand)
+  If Not sCommand Then Return
+  Try Exec ["setsid", "-f", "env", "-C", User.Home, "sh", "-c", sCommand]
+  If Error Then Note("cannot run " & sCommand & ": " & Error.Text)
+
+End
+
+' ---------------------------------------------------------------- the window switcher
+
+'' The windows Alt+Tab offers, the last used first: windows, this workspace's; all, every workspace's; group, this
+'' workspace's of the active window's program
+Private Sub SwitchList(sKind As String, Optional bStacked As Boolean) As Object[]
+
+  Dim aList As New Object[]
+  Dim aAll As New Object[]
+  Dim hClient As Client
+  Dim i As Integer
+  Dim sClass As String
+
+  If bStacked Then
+    aAll = $aManaged.Copy()
+  Else
+    aAll = $aFocusOrder.Copy()
+    For i = $aStack.Max DownTo 0
+      If aAll.Find($aStack[i]) < 0 Then aAll.Add($aStack[i])
+    Next
+  Endif
+  If sKind = "group" Then
+    If Not $hActive Then Return aList
+    sClass = WindowClass($hActive.Win)
+  Endif
+  For Each hClient In aAll
+    If Not hClient.Framed Or hClient.SkipTaskbar Then Continue
+    If hClient.Kind <> "normal" And hClient.Kind <> "dialog" Then Continue
+    If sKind <> "all" And hClient.Desktop <> Sticky And hClient.Desktop <> $iCurrent Then Continue
+    If sKind = "group" And If WindowClass(hClient.Win) <> sClass Then Continue
+    aList.Add(hClient)
+  Next
+  Return aList
+
+End
+
+'' WM_CLASS's class (the second of its two strings)
+Private Sub WindowClass(iWin As Long) As String
+
+  Dim pType, pFormat, pCount, pAfter, pData As Pointer
+  Dim sClass As String
+  Dim i, iCount As Integer
+
+  pType = Alloc(8)
+  pFormat = Alloc(8)
+  pCount = Alloc(8)
+  pAfter = Alloc(8)
+  pData = Alloc(8)
+  If XGetWindowProperty($pDisplay, iWin, Atom("WM_CLASS"), 0, 256, 0, 31, pType, pFormat, pCount, pAfter, pData) = 0 Then
+    If Pointer@(pData) Then
+      iCount = Int@(pCount)
+      For i = 0 To iCount - 1                           ' past the first string's end
+        If Byte@(Pointer@(pData) + i) = 0 Then Break
+      Next
+      If i < iCount - 1 Then sClass = "" & String@(Pointer@(pData) + i + 1)
+      XFree(Pointer@(pData))
+    Endif
+  Endif
+  Free(pType)
+  Free(pFormat)
+  Free(pCount)
+  Free(pAfter)
+  Free(pData)
+  Return sClass
+
+End
+
+'' Alt+Esc, Alt+F6: the next window at once, in a fixed order, no pop-up
+Private Sub Cycle(sKind As String, bBack As Boolean)
+
+  Dim aList As Object[] = SwitchList(sKind, True)
+  Dim i As Integer
+
+  If aList.Count = 0 Then Return
+  i = aList.Find($hActive)
+  If i < 0 Then
+    i = 0
+  Else
+    i = (i + If(bBack, -1, 1) + aList.Count) Mod aList.Count
+  Endif
+  Restore(aList[i])
+
+End
+
+Private Sub StartSwitcher(sKind As String, bBack As Boolean)
+
+  Dim aPos As Integer[]
+
+  If $bSwitching Then Return
+  $aSwitch = SwitchList(sKind)
+  If $aSwitch.Count = 0 Then Return
+  $iSwitch = 0
+  If $aSwitch.Count > 1 Then
+    If bBack Then
+      $iSwitch = $aSwitch.Max
+    Else If $aSwitch[0] = $hActive Then
+      $iSwitch = 1
+    Endif
+  Endif
+  $iSwitchMods = $iKeyMods And Not ShiftMask
+  $iSwitchCode = $iKeyCode
+  If XGrabKeyboard($pDisplay, $iRoot, 0, 1, 1, $iTime) <> 0 Then   ' the keyboard is someone else's: switched at once
+    Restore($aSwitch[$iSwitch])
+    Return
+  Endif
+  $bSwitching = True
+  aPos = PointerPos()
+  If $iSwitchMods = 0 Or If (aPos[2] And $iSwitchMods) <> $iSwitchMods Then   ' let go already
+    EndSwitcher(True)
+    Return
+  Endif
+  $hSwitchShow.Start()
+
+End
+
+Public Sub SwitchShow_Timer()
+
+  $hSwitchShow.Stop()
+  If $bSwitching Then ShowSwitcher()
+
+
+Catch
+  Note("error: " & Error.Text & " in SwitchShow_Timer")
+End
+
+Private Sub ShowSwitcher()
+
+  Dim aMon As Integer[]
+  Dim hClient As Client
+  Dim iWidest, iH As Integer
+
+  aMon = $aMonitors[PointerMonitor()]
+  For Each hClient In $aSwitch
+    iWidest = Max(iWidest, TextWidth(SwitchTitle(hClient)))
+  Next
+  $iSwitchW = Min(Max(360, iWidest + IconSize + 48), Min(760, aMon[2] - 40))
+  $iSwitchRows = Min($aSwitch.Count, Max(1, (aMon[3] * 7 \ 10 - 16) \ SwitchRow))
+  iH = $iSwitchRows * SwitchRow + 16
+  $iSwitchFirst = 0
+  SwitchVisible()
+  $iSwitchWin = NewPopup(aMon[0] + (aMon[2] - $iSwitchW) \ 2, aMon[1] + (aMon[3] - iH) \ 2, $iSwitchW, iH)
+  $pSwitchDraw = XftDrawCreate($pDisplay, $iSwitchWin, $pVisual, $iColormap)
+  XMapRaised($pDisplay, $iSwitchWin)
+  DrawSwitcher()
+
+End
+
+Private Sub SwitchTitle(hClient As Client) As String
+
+  Dim sTitle As String = hClient.Title
+
+  If Not sTitle Then sTitle = "(no title)"
+  If hClient.Iconic Then sTitle = "[" & sTitle & "]"
+  Return sTitle
+
+End
+
+'' The chosen row in the rows shown
+Private Sub SwitchVisible()
+
+  If $iSwitch < $iSwitchFirst Then $iSwitchFirst = $iSwitch
+  If $iSwitch >= $iSwitchFirst + $iSwitchRows Then $iSwitchFirst = $iSwitch - $iSwitchRows + 1
+
+End
+
+Private Sub SwitcherKey(pEv As Pointer)
+
+  Dim iType As Integer = Int@(pEv)
+  Dim iState As Integer = Int@(pEv + 80)
+  Dim iKeysym As Long = XLookupKeysym(pEv, 0)
+  Dim iStep As Integer
+
+  $iTime = Long@(pEv + 56)
+  If iType = 3 Then                                     ' KeyRelease: the modifiers let go, it switches
+    If (iState And Not XkbKeysymToModifiers($pDisplay, iKeysym) And $iSwitchMods) <> $iSwitchMods Then EndSwitcher(True)
+    Return
+  Endif
+  Select Case iKeysym
+    Case &HFF1B&                                        ' Escape
+      EndSwitcher(False)
+      Return
+    Case &HFF0D&, &HFF8D&                               ' Return, KP_Enter
+      EndSwitcher(True)
+      Return
+    Case &HFF51&, &HFF52&                               ' Left, Up
+      iStep = -1
+    Case &HFF53&, &HFF54&                               ' Right, Down
+      iStep = 1
+    Case &HFE20&                                        ' ISO_Left_Tab (Shift+Tab)
+      iStep = -1
+    Case Else
+      If Int@(pEv + 84) = $iSwitchCode Then iStep = If(iState And ShiftMask, -1, 1)
+  End Select
+  If iStep = 0 Then Return
+  $iSwitch = ($iSwitch + iStep + $aSwitch.Count) Mod $aSwitch.Count
+  SwitchVisible()
+  DrawSwitcher()
+
+End
+
+Private Sub EndSwitcher(bSwitch As Boolean)
+
+  Dim hClient As Client
+
+  $bSwitching = False
+  $hSwitchShow.Stop()
+  XUngrabKeyboard($pDisplay, $iTime)
+  If $iSwitchWin Then
+    XftDrawDestroy($pSwitchDraw)
+    XDestroyWindow($pDisplay, $iSwitchWin)
+    $iSwitchWin = 0
+  Endif
+  If bSwitch And If $iSwitch < $aSwitch.Count Then hClient = $aSwitch[$iSwitch]
+  $aSwitch.Clear()
+  If hClient Then Restore(hClient)
+
+End
+
+Private Sub DrawSwitcher()
+
+  Dim i, iRow, iY As Integer
+  Dim hClient As Client
+  Dim bChosen As Boolean
+  Dim iH As Integer = $iSwitchRows * SwitchRow + 16
+
+  If Not $iSwitchWin Then Return
+  XSetForeground($pDisplay, $pGC, Pixel("BACKGROUND"))
+  XFillRectangle($pDisplay, $iSwitchWin, $pGC, 0, 0, $iSwitchW, iH)
+  XSetForeground($pDisplay, $pGC, Pixel("HIGHLIGHT"))
+  XDrawRectangle($pDisplay, $iSwitchWin, $pGC, 1, 1, $iSwitchW - 2, iH - 2)
+  For iRow = 0 To $iSwitchRows - 1
+    i = $iSwitchFirst + iRow
+    If i >= $aSwitch.Count Then Break
+    hClient = $aSwitch[i]
+    bChosen = i = $iSwitch
+    iY = 8 + iRow * SwitchRow
+    If bChosen Then
+      XSetForeground($pDisplay, $pGC, Pixel("SELECT_BACKGROUND"))
+      XFillRectangle($pDisplay, $iSwitchWin, $pGC, 6, iY, $iSwitchW - 12, SwitchRow)
+    Endif
+    DrawIcon($iSwitchWin, hClient, 16, iY + (SwitchRow - IconSize) \ 2, If(bChosen, "SELECT_BACKGROUND", "BACKGROUND"))
+    DrawText($pSwitchDraw, If(bChosen, "SELECT_FOREGROUND", If(hClient.Iconic, "INACTIVE_FOREGROUND", "FOREGROUND")), 16 + IconSize + 12, iY, SwitchRow, Fit(SwitchTitle(hClient), $iSwitchW - IconSize - 52))
+  Next
+
+End
+
+' ---------------------------------------------------------------- the window menu
+
+'' What applies to the window, each with its key; opened at x, y (the pointer, or the window's corner from the keys)
+Private Sub WindowMenu(hClient As Client, iX As Integer, iY As Integer, Optional bKeys As Boolean)
+
+  Dim aMon As Integer[]
+  Dim i, iWidest, iKeyW As Integer
+
+  If $iMenuWin Then CloseMenu()
+  If $bSwitching Then Return
+  $hMenuClient = hClient
+  $aMenuLabels.Clear()
+  $aMenuActions.Clear()
+  $aMenuChecks.Clear()
+  $aMenuKeys.Clear()
+  If CanMinimize(hClient) And Not hClient.Iconic Then MenuItem("Minimize", "minimize")
+  If CanMaximize(hClient) And Not hClient.Fullscreen Then
+    If hClient.MaxH And hClient.MaxV Then
+      MenuItem("Unmaximize", "toggle-maximized")
+    Else
+      MenuItem("Maximize", "toggle-maximized")
+    Endif
+  Endif
+  If hClient.Fullscreen Then MenuItem("Leave Fullscreen", "toggle-fullscreen")
+  If Not hClient.Fullscreen Then MenuItem("Move", "begin-move")
+  If CanResize(hClient) And Not hClient.Fullscreen And Not (hClient.MaxH And hClient.MaxV) Then MenuItem("Resize", "begin-resize")
+  MenuItem("", "")
+  MenuItem("Always on Top", "toggle-above", hClient.Above)
+  If $iDesktops > 1 Then
+    MenuItem("Always on Visible Workspace", "toggle-on-all-workspaces", hClient.Desktop = Sticky)
+    If hClient.Desktop <> Sticky Then
+      For i = 0 To $iDesktops - 1
+        If i <> hClient.Desktop Then MenuItem("Move to Workspace " & CStr(i + 1), "move-to-workspace-" & CStr(i + 1))
+      Next
+    Endif
+  Endif
+  MenuItem("", "")
+  MenuItem("Close", "close")
+  For i = 0 To $aMenuLabels.Max
+    iWidest = Max(iWidest, TextWidth($aMenuLabels[i]))
+    iKeyW = Max(iKeyW, TextWidth($aMenuKeys[i]))
+  Next
+  $iMenuW = iWidest + If(iKeyW, iKeyW + 32, 0) + 48
+  $iMenuH = 8
+  For i = 0 To $aMenuLabels.Max
+    $iMenuH += If($aMenuLabels[i], MenuRow, MenuGap)
+  Next
+  aMon = $aMonitors[MonitorAt(iX, iY)]
+  iX = Max(aMon[0], Min(iX, aMon[0] + aMon[2] - $iMenuW))
+  iY = Max(aMon[1], Min(iY, aMon[1] + aMon[3] - $iMenuH))
+  $iMenuWin = NewPopup(iX, iY, $iMenuW, $iMenuH)
+  $pMenuDraw = XftDrawCreate($pDisplay, $iMenuWin, $pVisual, $iColormap)
+  XMapRaised($pDisplay, $iMenuWin)
+  XSync($pDisplay, 0)
+  If XGrabPointer($pDisplay, $iMenuWin, 0, ButtonPressMask Or ButtonReleaseMask Or PointerMotionMask, 1, 1, 0, $cCursors["arrow"], $iTime) <> 0 Or XGrabKeyboard($pDisplay, $iMenuWin, 0, 1, 1, $iTime) <> 0 Then
+    CloseMenu()
+    Return
+  Endif
+  $iMenuSel = If(bKeys, 0, -1)
+  $fMenuOpened = Timer
+  DrawMenu()
+
+End
+
+Private Sub MenuItem(sLabel As String, sAction As String, Optional bChecked As Boolean)
+
+  $aMenuLabels.Add(sLabel)
+  $aMenuActions.Add(sAction)
+  $aMenuChecks.Add(bChecked)
+  $aMenuKeys.Add(KeyText(sAction))
+
+End
+
+'' "<Control><Alt>Left" -> "Ctrl+Alt+Left"
+Private Sub KeyText(sAction As String) As String
+
+  Dim sKey As String
+
+  If Not sAction Or If Not $cBindings.Exist(sAction) Then Return ""
+  sKey = $cBindings[sAction]
+  sKey = Replace(Replace(Replace(sKey, "<Primary>", "Ctrl+"), "<Control>", "Ctrl+"), "<Ctrl>", "Ctrl+")
+  sKey = Replace(Replace(Replace(sKey, "<Alt>", "Alt+"), "<Shift>", "Shift+"), "<Super>", "Super+")
+  sKey = Replace(Replace(sKey, "<Mod4>", "Super+"), "<Mod1>", "Alt+")
+  If InStr(sKey, "+") Then
+    sKey = Left(sKey, RInStr(sKey, "+")) & UCase(Mid(sKey, RInStr(sKey, "+") + 1, 1)) & Mid(sKey, RInStr(sKey, "+") + 2)
+  Endif
+  Return sKey
+
+End
+
+Private Sub MenuEvent(pEv As Pointer)
+
+  Dim iType As Integer = Int@(pEv)
+  Dim iX As Integer = Int@(pEv + 64)
+  Dim iY As Integer = Int@(pEv + 68)
+  Dim bInside As Boolean = iX >= 0 And iY >= 0 And iX < $iMenuW And iY < $iMenuH
+  Dim i As Integer
+
+  $iTime = Long@(pEv + 56)
+  Select Case iType
+    Case 6                                              ' MotionNotify: the row under the pointer
+      i = If(bInside, MenuItemAt(iY), -1)
+      If i <> $iMenuSel Then
+        $iMenuSel = i
+        DrawMenu()
+      Endif
+    Case 4                                              ' ButtonPress outside: closed
+      If Not bInside Then CloseMenu()
+    Case 5                                              ' ButtonRelease on a row: done (not the release of the click that opened it)
+      If Not bInside Or Timer - $fMenuOpened < 0.3 Then Return
+      i = MenuItemAt(iY)
+      If i >= 0 Then MenuChoose(i)
+    Case 2                                              ' KeyPress
+      Select Case XLookupKeysym(pEv, 0)
+        Case &HFF1B&                                    ' Escape
+          CloseMenu()
+        Case &HFF52&                                    ' Up
+          MenuStep(-1)
+        Case &HFF54&                                    ' Down
+          MenuStep(1)
+        Case &HFF0D&, &HFF8D&, &H20&                    ' Return, KP_Enter, space
+          If $iMenuSel >= 0 Then MenuChoose($iMenuSel)
+      End Select
+  End Select
+
+End
+
+Private Sub MenuItemAt(iY As Integer) As Integer
+
+  Dim i, iTop As Integer
+
+  iTop = 4
+  For i = 0 To $aMenuLabels.Max
+    If $aMenuLabels[i] Then
+      If iY >= iTop And iY < iTop + MenuRow Then Return i
+      iTop += MenuRow
+    Else
+      iTop += MenuGap
+    Endif
+  Next
+  Return -1
+
+End
+
+Private Sub MenuStep(iStep As Integer)
+
+  Dim i As Integer = $iMenuSel
+  Dim iTries As Integer
+
+  Repeat
+    i = (i + iStep + $aMenuLabels.Count) Mod $aMenuLabels.Count
+    Inc iTries
+  Until $aMenuLabels[i] Or iTries > $aMenuLabels.Count
+  $iMenuSel = i
+  DrawMenu()
+
+End
+
+Private Sub MenuChoose(i As Integer)
+
+  Dim sAction As String = $aMenuActions[i]
+  Dim hClient As Client = $hMenuClient
+
+  CloseMenu()
+  XSync($pDisplay, 0)
+  If Not sAction Or Not hClient Then Return
+  If Not $cClients.Exist(CStr(hClient.Win)) Then Return
+  DoAction(sAction, hClient)
+
+End
+
+Private Sub CloseMenu()
+
+  If Not $iMenuWin Then Return
+  XUngrabKeyboard($pDisplay, $iTime)
+  XUngrabPointer($pDisplay, $iTime)
+  XftDrawDestroy($pMenuDraw)
+  XDestroyWindow($pDisplay, $iMenuWin)
+  $iMenuWin = 0
+  $hMenuClient = Null
+  $iMenuSel = -1
+
+End
+
+Private Sub DrawMenu()
+
+  Dim i, iTop, iKeyW As Integer
+  Dim bChosen As Boolean
+
+  If Not $iMenuWin Then Return
+  XSetForeground($pDisplay, $pGC, Pixel("BACKGROUND"))
+  XFillRectangle($pDisplay, $iMenuWin, $pGC, 0, 0, $iMenuW, $iMenuH)
+  XSetForeground($pDisplay, $pGC, Pixel("HIGHLIGHT"))
+  XDrawRectangle($pDisplay, $iMenuWin, $pGC, 1, 1, $iMenuW - 2, $iMenuH - 2)
+  iTop = 4
+  For i = 0 To $aMenuLabels.Max
+    If Not $aMenuLabels[i] Then
+      XSetForeground($pDisplay, $pGC, Pixel("HIGHLIGHT"))
+      XDrawLine($pDisplay, $iMenuWin, $pGC, 10, iTop + MenuGap \ 2, $iMenuW - 10, iTop + MenuGap \ 2)
+      iTop += MenuGap
+      Continue
+    Endif
+    bChosen = i = $iMenuSel
+    If bChosen Then
+      XSetForeground($pDisplay, $pGC, Pixel("SELECT_BACKGROUND"))
+      XFillRectangle($pDisplay, $iMenuWin, $pGC, 4, iTop, $iMenuW - 8, MenuRow)
+    Endif
+    If $aMenuChecks[i] Then DrawText($pMenuDraw, If(bChosen, "SELECT_FOREGROUND", "FOREGROUND"), 10, iTop, MenuRow, "✓")
+    DrawText($pMenuDraw, If(bChosen, "SELECT_FOREGROUND", "FOREGROUND"), 30, iTop, MenuRow, $aMenuLabels[i])
+    If $aMenuKeys[i] Then
+      iKeyW = TextWidth($aMenuKeys[i])
+      DrawText($pMenuDraw, If(bChosen, "SELECT_FOREGROUND", "INACTIVE_FOREGROUND"), $iMenuW - 14 - iKeyW, iTop, MenuRow, $aMenuKeys[i])
+    Endif
+    iTop += MenuRow
+  Next
+
+End
+
+' ---------------------------------------------------------------- pop-ups, text, icons
+
+'' A window of our own over everything, not managed (override-redirect)
+Private Sub NewPopup(iX As Integer, iY As Integer, iW As Integer, iH As Integer) As Long
+
+  Dim iWin As Long
+  Dim pAttr As Pointer = Alloc(112)                     ' XSetWindowAttributes
+
+  iWin = XCreateSimpleWindow($pDisplay, $iRoot, iX, iY, iW, iH, 0, 0, Pixel("BACKGROUND"))
+  Int@(pAttr + 88) = 1
+  XChangeWindowAttributes($pDisplay, iWin, 512, pAttr)  ' CWOverrideRedirect
+  Free(pAttr)
+  XSelectInput($pDisplay, iWin, ExposureMask)
+  SetLongs(iWin, Atom("_NET_WM_WINDOW_TYPE"), Atom("ATOM"), [Atom("_NET_WM_WINDOW_TYPE_POPUP_MENU")])
+  Return iWin
+
+End
+
+Private Sub TextWidth(sText As String) As Integer
+
+  Dim pExt As Pointer
+  Dim iW As Integer
+
+  If Not $hFont Then Return 0                           ' (a Pointer cannot be part of an Or)
+  If Not sText Then Return 0
+  pExt = Alloc(16)
+  XftTextExtentsUtf8($pDisplay, $hFont, sText, Len(sText), pExt)
+  iW = Short@(pExt + 8)
+  Free(pExt)
+  Return iW
+
+End
+
+'' Text in a row: its top and height given, the font's baseline set in the middle
+Private Sub DrawText(pDraw As Pointer, sColour As String, iX As Integer, iTop As Integer, iRowH As Integer, sText As String)
+
+  If Not $hFont Then Return
+  If Not sText Then Return
+  XftDrawStringUtf8(pDraw, Colour(sColour), $hFont, iX, iTop + (iRowH - Int@($hFont + 8)) \ 2 + Int@($hFont), sText, Len(sText))
+
+End
+
+'' Cut with an ellipsis to fit
+Private Sub Fit(sText As String, iWidth As Integer) As String
+
+  Dim sCut As String = sText
+
+  If TextWidth(sText) <= iWidth Then Return sText
+  While String.Len(sCut) > 1
+    sCut = String.Left(sCut, String.Len(sCut) - 1)
+    If TextWidth(RTrim(sCut) & "…") <= iWidth Then Break
+  Wend
+  Return RTrim(sCut) & "…"
+
+End
+
+'' The window's icon (_NET_WM_ICON, the nearest size), on a background colour
+Private Sub DrawIcon(iDrawable As Long, hClient As Client, iX As Integer, iY As Integer, sBack As String)
+
+  Dim sIcon, sKey As String
+  Dim aRows As New String[]
+  Dim sRow As String
+  Dim iBack As Long = Pixel(sBack)
+  Dim iBR, iBG, iBB, iA, iR, iG, iB As Integer
+  Dim i, iPx As Integer
+  Dim pData, pImage As Pointer
+
+  If XDefaultDepth($pDisplay, $iScreen) < 24 Then Return
+  sKey = CStr(hClient.Win) & ":" & CStr(iBack)
+  If $cBlended.Exist(sKey) Then
+    sRow = $cBlended[sKey]
+  Else
+    sIcon = IconOf(hClient)
+    If sIcon = "-" Then Return
+    iBR = Shr(iBack, 16) And 255
+    iBG = Shr(iBack, 8) And 255
+    iBB = iBack And 255
+    For i = 0 To IconSize - 1
+      sRow = ""
+      For iPx = 0 To IconSize - 1
+        iA = Asc(sIcon, (i * IconSize + iPx) * 4 + 4)
+        iB = (Asc(sIcon, (i * IconSize + iPx) * 4 + 1) * iA + iBB * (255 - iA)) \ 255
+        iG = (Asc(sIcon, (i * IconSize + iPx) * 4 + 2) * iA + iBG * (255 - iA)) \ 255
+        iR = (Asc(sIcon, (i * IconSize + iPx) * 4 + 3) * iA + iBR * (255 - iA)) \ 255
+        sRow &= Chr$(iB) & Chr$(iG) & Chr$(iR) & Chr$(0)
+      Next
+      aRows.Add(sRow)
+    Next
+    sRow = aRows.Join("")
+    $cBlended[sKey] = sRow
+  Endif
+  pData = Alloc(sRow)
+  pImage = XCreateImage($pDisplay, $pVisual, XDefaultDepth($pDisplay, $iScreen), 2, 0, pData, IconSize, IconSize, 32, IconSize * 4)   ' ZPixmap
+  If pImage Then
+    XPutImage($pDisplay, iDrawable, $pGC, pImage, 0, 0, iX, iY, IconSize, IconSize)
+    XFree(pImage)                                       ' the structure only: the pixels are ours
+  Endif
+  Free(pData)
+
+End
+
+'' IconSize² pixels, 4 bytes each (blue, green, red, alpha), from the icon size nearest at or above IconSize; "-" none
+Private Sub IconOf(hClient As Client) As String
+
+  Dim pType, pFormat, pCount, pAfter, pData, pIcon As Pointer
+  Dim iCount, iAt, iW, iH, iBest, iBestW, iBestH, iX, iY As Integer
+  Dim iPixel As Long
+  Dim aRows As New String[]
+  Dim sRow As String
+  Dim sIcon As String = "-"
+
+  If $cIcons.Exist(CStr(hClient.Win)) Then Return $cIcons[CStr(hClient.Win)]
+  pType = Alloc(8)
+  pFormat = Alloc(8)
+  pCount = Alloc(8)
+  pAfter = Alloc(8)
+  pData = Alloc(8)
+  If XGetWindowProperty($pDisplay, hClient.Win, Atom("_NET_WM_ICON"), 0, 4194304, 0, 6, pType, pFormat, pCount, pAfter, pData) = 0 Then
+    pIcon = Pointer@(pData)
+    If pIcon Then iCount = Int@(pCount)                 ' (a Pointer cannot be part of an And)
+    If Int@(pFormat) <> 32 Then iCount = 0
+    If iCount > 0 Then
+      iBest = -1
+      iAt = 0
+      While iAt + 2 <= iCount                           ' width, height, then the pixels; the next size after
+        iW = Long@(pIcon + iAt * 8) And &HFFFFFFFF&
+        iH = Long@(pIcon + (iAt + 1) * 8) And &HFFFFFFFF&
+        If iW <= 0 Or iH <= 0 Or iAt + 2 + iW * iH > iCount Then Break
+        If iBest < 0 Or (iBestW < IconSize And iW > iBestW) Or (iW >= IconSize And iW < iBestW) Then
+          iBest = iAt
+          iBestW = iW
+          iBestH = iH
+        Endif
+        iAt += 2 + iW * iH
+      Wend
+      If iBest >= 0 Then
+        For iY = 0 To IconSize - 1
+          sRow = ""
+          For iX = 0 To IconSize - 1
+            iPixel = Long@(pIcon + (iBest + 2 + (iY * iBestH \ IconSize) * iBestW + iX * iBestW \ IconSize) * 8)
+            sRow &= Chr$(CInt(iPixel And 255)) & Chr$(CInt(Shr(iPixel, 8) And 255)) & Chr$(CInt(Shr(iPixel, 16) And 255)) & Chr$(CInt(Shr(iPixel, 24) And 255))
+          Next
+          aRows.Add(sRow)
+        Next
+        sIcon = aRows.Join("")
+      Endif
+    Endif
+    If pIcon Then XFree(pIcon)
+  Endif
+  Free(pType)
+  Free(pFormat)
+  Free(pCount)
+  Free(pAfter)
+  Free(pData)
+  $cIcons[CStr(hClient.Win)] = sIcon                    ' (never "": a Collection drops an empty string)
+  Return sIcon
+
+End
+
+' ---------------------------------------------------------------- drawing
+
+Private Sub DrawFrame(hClient As Client)
+
+  Dim bActive As Boolean
+  Dim iFW, iBX, iCX, iCY, iRight, iAvail As Integer
+  Dim sTitle, sText As String
+  Dim aButtons As New String[]
+  Dim sButton As String
+  Dim pExt As Pointer
+  Dim iBack As Long
+
+  If Not hClient.Framed Or hClient.T = 0 Then Return
+  If Not hClient.Draw Then Return                      ' (a Pointer cannot be part of an Or)
+  bActive = hClient = $hActive
+  iFW = hClient.W + hClient.L + hClient.R
+  iBack = Pixel(If(bActive, "BACKGROUND", "WINDOW_BACKGROUND"))
+  XSetWindowBackground($pDisplay, hClient.Frame, iBack)
+  XSetForeground($pDisplay, $pGC, iBack)
+  XFillRectangle($pDisplay, hClient.Frame, $pGC, 0, 0, iFW, hClient.H + hClient.T + hClient.B)
+  ' the buttons, right to left
+  aButtons.Add("close")
+  If CanMaximize(hClient) Then aButtons.Add("max")
+  If CanMinimize(hClient) Then aButtons.Add("min")
+  iRight = iFW - hClient.R
+  For Each sButton In aButtons
+    iBX = iRight - ButtonW
+    If ($iHoverFrame = hClient.Frame And $sHover = sButton) Or ($iPressFrame = hClient.Frame And $sPress = sButton) Then
+      XSetForeground($pDisplay, $pGC, If(sButton = "close", Pixel("CLOSE"), Pixel("HIGHLIGHT")))
+      XFillRectangle($pDisplay, hClient.Frame, $pGC, iBX + 2, 3, ButtonW - 4, hClient.T - 6)
+    Endif
+    XSetForeground($pDisplay, $pGC, Pixel(If(bActive, "FOREGROUND", "INACTIVE_FOREGROUND")))
+    iCX = iBX + ButtonW \ 2
+    iCY = hClient.T \ 2
+    Select Case sButton
+      Case "close"
+        XDrawLine($pDisplay, hClient.Frame, $pGC, iCX - 5, iCY - 5, iCX + 5, iCY + 5)
+        XDrawLine($pDisplay, hClient.Frame, $pGC, iCX + 5, iCY - 5, iCX - 5, iCY + 5)
+      Case "max"
+        If hClient.MaxH And hClient.MaxV Then
+          XDrawRectangle($pDisplay, hClient.Frame, $pGC, iCX - 5, iCY - 2, 7, 7)
+          XDrawLine($pDisplay, hClient.Frame, $pGC, iCX - 2, iCY - 5, iCX + 5, iCY - 5)
+          XDrawLine($pDisplay, hClient.Frame, $pGC, iCX + 5, iCY - 5, iCX + 5, iCY + 2)
+        Else
+          XDrawRectangle($pDisplay, hClient.Frame, $pGC, iCX - 5, iCY - 5, 10, 10)
+        Endif
+      Case "min"
+        XDrawLine($pDisplay, hClient.Frame, $pGC, iCX - 5, iCY + 4, iCX + 5, iCY + 4)
+    End Select
+    iRight = iBX
+  Next
+  ' the title, cut with an ellipsis to fit
+  If Not $hFont Then Return
+  If Not hClient.Title Then Return
+  iAvail = iRight - 10 - 6
+  If iAvail < 10 Then Return
+  pExt = Alloc(16)
+  sTitle = hClient.Title
+  sText = sTitle
+  XftTextExtentsUtf8($pDisplay, $hFont, sText, Len(sText), pExt)
+  While Short@(pExt + 8) > iAvail And String.Len(sTitle) > 1
+    sTitle = String.Left(sTitle, String.Len(sTitle) - 1)
+    sText = RTrim(sTitle) & "…"
+    XftTextExtentsUtf8($pDisplay, $hFont, sText, Len(sText), pExt)
+  Wend
+  Free(pExt)
+  XftDrawStringUtf8(hClient.Draw, Colour(If(bActive, "FOREGROUND", "INACTIVE_FOREGROUND")), $hFont, 10, (hClient.T - Int@($hFont + 8)) \ 2 + Int@($hFont), sText, Len(sText))
+
+End
+
+'' The colours, "NAME #rrggbb" each, allocated
+Private Sub SetColours(aLines As String[])
+
+  Dim sLine As String
+  Dim aWords As String[]
+  Dim pColour As Pointer
+  Dim i As Integer
+
+  For Each sLine In aLines
+    aWords = Split(Trim(sLine), " ", "", True)
+    If aWords.Count < 2 Or If Not (aWords[1] Begins "#") Then Continue
+    pColour = Alloc(16)
+    If XftColorAllocName($pDisplay, $pVisual, $iColormap, aWords[1], pColour) Then
+      i = $aColourNames.Find(aWords[0])
+      If i >= 0 Then
+        Free($aColours[i])
+        $aColours[i] = pColour
+      Else
+        $aColourNames.Add(aWords[0])
+        $aColours.Add(pColour)
+      Endif
+    Else
+      Free(pColour)
+    Endif
+  Next
+  If $aColourNames.Find("CLOSE") < 0 Then SetColours(["CLOSE #c01c28"])
+
+End
+
+Private Sub Colour(sName As String) As Pointer
+
+  Dim i As Integer = $aColourNames.Find(sName)
+
+  If i < 0 Then i = $aColourNames.Find("FOREGROUND")
+  Return $aColours[i]
+
+End
+
+Private Sub Pixel(sName As String) As Long
+
+  Return Long@(Colour(sName))
+
+End
+
+'' The colour mode's colours from deskcolors (GTK itself asked), without waiting for it
+Private Sub FetchColours()
+
+  Dim sMode, sProgram As String
+  Dim aCmd As String[]
+
+  If $hColourProc Then Return
+  sProgram = File.Dir(Application.Path) &/ "deskcolors"
+  If Not Exist(Application.Path &/ "deskcolors") Then sProgram = System.Find("deskcolors")
+  If Exist(Application.Path &/ "deskcolors") Then sProgram = Application.Path &/ "deskcolors"
+  If Not sProgram Then Return
+  sMode = DeskMode()
+  If sMode = "system" Then
+    aCmd = ["env", "-u", "GTK_THEME", sProgram]
+  Else
+    aCmd = ["env", "GTK_THEME=" & If(sMode = "light", "Adwaita", "Adwaita:dark"), sProgram]
+  Endif
+  $sColourOut = ""
+  Try $hColourProc = Exec aCmd For Read As "Colours"
+
+End
+
+Public Sub Colours_Read()
+
+  $sColourOut &= Read #Last, Lof(Last)
+
+
+Catch
+  Note("error: " & Error.Text & " in Colours_Read")
+End
+
+Public Sub Colours_Kill()
+
+  Dim hClient As Client
+
+  $hColourProc = Null
+  If InStr($sColourOut, "BACKGROUND #") = 0 Then Return
+  SetColours(Split($sColourOut, "\n", "", True))
+  For Each hClient In $aManaged
+    DrawFrame(hClient)
+  Next
+
+
+Catch
+  Note("error: " & Error.Text & " in Colours_Kill")
+End
+
+'' Every 2 seconds: the colour mode changed (deskd's settings file)?
+Public Sub Look_Timer()
+
+  Dim sStamp As String
+
+  Try sStamp = CStr(Stat(User.Home &/ ".gshdesktop/config/desktop.conf").LastModified) & DeskMode()
+  If sStamp = $sModeStamp Then Return
+  If $sModeStamp Then FetchColours()
+  $sModeStamp = sStamp
+
+
+Catch
+  Note("error: " & Error.Text & " in Look_Timer")
+End
+
+Private Sub DeskMode() As String
+
+  Dim sText, sLine As String
+
+  Try sText = File.Load(User.Home &/ ".gshdesktop/config/desktop.conf")
+  For Each sLine In Split(sText, "\n", "", True)
+    If sLine Begins "Mode=" Then Return Replace(Mid(sLine, 6), "\"", "")
+  Next
+  Return "dark"
+
+End
+
+' ---------------------------------------------------------------- X helpers
+
+Private Sub Atom(sName As String) As Long
+
+  If Not $cAtoms.Exist(sName) Then $cAtoms[sName] = XInternAtom($pDisplay, sName, 0)
+  Return $cAtoms[sName]
+
+End
+
+Private Sub Atoms(aNames As String[]) As Long[]
+
+  Dim aAtoms As New Long[]
+  Dim sName As String
+
+  For Each sName In aNames
+    aAtoms.Add(Atom(sName))
+  Next
+  Return aAtoms
+
+End
+
+Private Sub AtomName(iAtom As Long) As String
+
+  Dim vName As Variant
+
+  For Each vName In $cAtoms
+    If vName = iAtom Then Return $cAtoms.Key
+  Next
+  Return AtomNameX(iAtom)
+
+End
+
+Private Sub AtomNameX(iAtom As Long) As String
+
+  Dim pName As Pointer
+  Dim sName As String
+
+  If iAtom = 0 Then Return ""
+  pName = XGetAtomName($pDisplay, iAtom)
+  If Not pName Then Return ""
+  sName = "" & String@(pName)                           ' a copy: the memory is freed next
+  XFree(pName)
+  $cAtoms[sName] = iAtom
+  Return sName
+
+End
+
+Private Sub GetLongs(iWin As Long, iProperty As Long) As Long[]
+
+  Dim pType, pFormat, pCount, pAfter, pData As Pointer
+  Dim aLongs As New Long[]
+  Dim i, iCount As Integer
+
+  pType = Alloc(8)
+  pFormat = Alloc(8)
+  pCount = Alloc(8)
+  pAfter = Alloc(8)
+  pData = Alloc(8)
+  If XGetWindowProperty($pDisplay, iWin, iProperty, 0, 1024, 0, 0, pType, pFormat, pCount, pAfter, pData) = 0 Then
+    If Int@(pFormat) = 32 Then
+      iCount = Int@(pCount)
+      For i = 0 To iCount - 1
+        aLongs.Add(Long@(Pointer@(pData) + i * 8) And &HFFFFFFFF&)
+      Next
+    Endif
+    If Pointer@(pData) Then XFree(Pointer@(pData))
+  Endif
+  Free(pType)
+  Free(pFormat)
+  Free(pCount)
+  Free(pAfter)
+  Free(pData)
+  Return aLongs
+
+End
+
+Private Sub GetText(iWin As Long, iProperty As Long) As String
+
+  Dim pType, pFormat, pCount, pAfter, pData As Pointer
+  Dim sText As String
+  Dim iType As Long
+
+  pType = Alloc(8)
+  pFormat = Alloc(8)
+  pCount = Alloc(8)
+  pAfter = Alloc(8)
+  pData = Alloc(8)
+  If XGetWindowProperty($pDisplay, iWin, iProperty, 0, 1024, 0, 0, pType, pFormat, pCount, pAfter, pData) = 0 Then
+    iType = Long@(pType)
+    If Int@(pFormat) = 8 And If Pointer@(pData) Then
+      sText = "" & String@(Pointer@(pData))
+      If iType = 31 Then Try sText = Conv$(sText, "ISO-8859-1", "UTF-8")   ' STRING: Latin-1
+    Endif
+    If Pointer@(pData) Then XFree(Pointer@(pData))
+  Endif
+  Free(pType)
+  Free(pFormat)
+  Free(pCount)
+  Free(pAfter)
+  Free(pData)
+  Return sText
+
+End
+
+Private Sub SetLongs(iWin As Long, iProperty As Long, iType As Long, aLongs As Array)
+
+  Dim sData As String
+  Dim vValue As Variant
+  Dim pData As Pointer
+
+  For Each vValue In aLongs
+    sData &= Card64(CLong(vValue))
+  Next
+  pData = Alloc(sData & Card64(0))
+  XChangeProperty($pDisplay, iWin, iProperty, iType, 32, 0, pData, aLongs.Count)
+  Free(pData)
+
+End
+
+Private Sub SetText(iWin As Long, iProperty As Long, sText As String)
+
+  Dim pData As Pointer = Alloc(sText & Chr$(0))
+
+  XChangeProperty($pDisplay, iWin, iProperty, Atom("UTF8_STRING"), 8, 0, pData, Len(sText))
+  Free(pData)
+
+End
+
+'' A WM_PROTOCOLS message (WM_DELETE_WINDOW, WM_TAKE_FOCUS)
+Private Sub SendProtocol(iWin As Long, iProtocol As Long, iTime As Long)
+
+  Dim sEvent As String
+  Dim pEvent As Pointer
+
+  sEvent = Card32(33) & Card32(0) & Card64(0) & Card32(1) & Card32(0) & Card64(0) & Card64(iWin) & Card64(Atom("WM_PROTOCOLS")) & Card32(32) & Card32(0)
+  sEvent &= Card64(iProtocol) & Card64(iTime) & Card64(0) & Card64(0) & Card64(0)
+  sEvent &= String$(192 - Len(sEvent), Chr$(0))
+  pEvent = Alloc(sEvent)
+  XSendEvent($pDisplay, iWin, 0, 0, pEvent)
+  Free(pEvent)
+
+End
+
+Private Sub SendRootMessage(iType As Long, aData As Array, iMask As Long)
+
+  Dim sEvent As String
+  Dim pEvent As Pointer
+  Dim i As Integer
+
+  sEvent = Card32(33) & Card32(0) & Card64(0) & Card32(1) & Card32(0) & Card64(0) & Card64($iRoot) & Card64(iType) & Card32(32) & Card32(0)
+  For i = 0 To 4
+    sEvent &= Card64(If(i < aData.Count, CLong(aData[i]), 0))
+  Next
+  sEvent &= String$(192 - Len(sEvent), Chr$(0))
+  pEvent = Alloc(sEvent)
+  XSendEvent($pDisplay, $iRoot, 0, iMask, pEvent)
+  XFlush($pDisplay)
+  Free(pEvent)
+
+End
+
+'' The server's time: a property change on our window, and its event's time
+Private Sub ServerTime() As Long
+
+  XChangeProperty($pDisplay, $iCheck, Atom("_DESKWM_TIME"), 31, 8, 2, Null, 0)
+  XSync($pDisplay, 0)
+  While XCheckTypedWindowEvent($pDisplay, $iCheck, 28, $pEvent)
+    If Long@($pEvent + 40) = Atom("_DESKWM_TIME") Then Return Long@($pEvent + 48)
+  Wend
+  Return 0
+
+End
+
+Private Sub Card32(iValue As Integer) As String
+
+  Return Chr$(iValue And 255) & Chr$(Shr(iValue, 8) And 255) & Chr$(Shr(iValue, 16) And 255) & Chr$(Shr(iValue, 24) And 255)
+
+End
+
+Private Sub Card64(iValue As Long) As String
+
+  Dim sOut As String
+  Dim i As Integer
+
+  For i = 0 To 7
+    sOut &= Chr$(CInt(Shr(iValue, 8 * i) And 255))
+  Next
+  Return sOut
+
+End
+
+' ---------------------------------------------------------------- the rest
+
+Private Sub Gs(sSchema As String, sKey As String) As String
+
+  Dim sOut As String
+
+  Try Exec ["gsettings", "get", sSchema, sKey] To sOut
+  sOut = Trim(sOut)
+  If Len(sOut) >= 2 And If Left(sOut) = "'" And If Right(sOut) = "'" Then sOut = Mid(sOut, 2, Len(sOut) - 2)
+  If sOut Begins "uint32 " Then sOut = Mid(sOut, 8)
+  Return sOut
+
+End
+
+Private Sub RunDir() As String
+
+  Dim sDir As String = Env["XDG_RUNTIME_DIR"]
+
+  If Not sDir Or If Not IsDir(sDir) Then sDir = "/tmp"
+  Return sDir
+
+End
+
+Private Sub SignalRunning(sSignal As String) As Boolean
+
+  Dim sPid As String
+
+  Try sPid = Trim(File.Load($sPidFile))
+  If Not sPid Or If sPid = CStr(Application.Id) Then Return False
+  If Not Exist("/proc" &/ sPid) Then Return False
+  If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "deskwm") = 0 Then Return False
+  If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
+  Return True
+
+End
+
+Private Sub Note(sText As String)
+
+  Dim hLog As File
+  Dim sDir As String = User.Home &/ ".gshdesktop"
+
+  Print Format(Now, "hh:nn:ss"); " deskwm: "; sText
+  If Not IsDir(sDir) Then Return
+  Try hLog = Open sDir &/ "deskwm.log" For Append
+  If Not Error Then
+    Print #hLog, Format(Now, "yyyy-mm-dd hh:nn:ss"); " "; sText
+    Close #hLog
+  Endif
+
+End
+
+Class Client
+  Public Win As Long
+  Public Frame As Long
+  Public Framed As Boolean
+  Public Decorated As Boolean = True
+  Public Kind As String = "normal"                      ' normal, dialog, utility, dock, desktop, splash, toolbar, menu
+  Public Title As String
+  Public X As Integer                                   ' the frame's place
+  Public Y As Integer
+  Public W As Integer                                   ' the client's size
+  Public H As Integer
+  Public L As Integer                                   ' the frame's extents
+  Public R As Integer
+  Public T As Integer
+  Public B As Integer
+  Public Desktop As Integer
+  Public Iconic As Boolean
+  Public FrameMapped As Boolean
+  Public MaxH As Boolean
+  Public MaxV As Boolean
+  Public Fullscreen As Boolean
+  Public Above As Boolean
+  Public Below As Boolean
+  Public SkipTaskbar As Boolean
+  Public SkipPager As Boolean
+  Public Attention As Boolean
+  Public Modal As Boolean
+  Public Transient As Long
+  Public Input As Boolean = True
+  Public TakeFocus As Boolean
+  Public CanDelete As Boolean
+  Public Gravity As Integer = 1
+  Public MinW As Integer = 1
+  Public MinH As Integer = 1
+  Public MaxW As Integer
+  Public MaxHt As Integer
+  Public IncW As Integer = 1
+  Public IncH As Integer = 1
+  Public BaseW As Integer
+  Public BaseH As Integer
+  Public SaveX As Integer                               ' before maximizing or fullscreen
+  Public SaveY As Integer
+  Public SaveW As Integer
+  Public SaveH As Integer
+  Public Strut As Integer[]                             ' left, right, top, bottom, then the spans (12)
+  Public Draw As Pointer
+End Class
