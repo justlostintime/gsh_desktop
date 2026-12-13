@@ -5,7 +5,9 @@
 A Linux desktop environment scripted with gsh, for X11. The login screen offers two desktops: **gsh desktop**, made
 only of these programs (its own window manager, panel, menu, desktop icons, settings daemon, screensaver,
 notifications, password box) and its own session manager, desksession, and **MATE**, MATE's own desktop as it
-was, on mate-session, with none of them. MATE's settings (theme, keys, mouse, screens) are shared by the two.
+was, on mate-session, with none of them. Each starts only its own programs: the gsh desktop's name is `GSH`
+(`XDG_CURRENT_DESKTOP`), and every startup entry says which desktops it is for (OnlyShowIn), so install.sh changes
+nothing of MATE's. MATE's settings (theme, keys, mouse, screens) are shared by the two.
 
 Needs [gsh](https://github.com/justlostintime/gsh) 1.8.5 (revision 15 or later) with the shmmem library,
 Gambas 3 with gb.gtk3, gb.desktop, gb.desktop.x11 and gb.dbus, libxcb, xrandr (x11-xserver-utils), and an X11
@@ -167,11 +169,11 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   it says so and ends. Log: `~/.gshdesktop/deskpolkit.log` (each request's action and program, how it ended).
 - `share/dbus/org.freedesktop.Notifications.service` - installed in `~/.local/share/dbus-1/services`, where D-Bus
   finds it before the system's: in the gsh desktop D-Bus starts desknotify, in MATE mate-notification-daemon
-  (through deskchoose).
+  (through deskchoose: D-Bus has one file for every session).
 - `bin/deskicons` - the desktop: one window under all others across every screen, with the background (MATE's
   background settings: colour, picture and how it is placed) and an icon for each file of your Desktop folder,
-  plus Computer, Home, Network and Trash. It replaces caja's desktop: in the gsh desktop caja runs without its
-  desktop (`--no-desktop`) and stays the file manager. Icons sit on a grid and never under a panel: the space docks reserve is kept free, and an icon that
+  plus Computer, Home, Network and Trash. It replaces caja's desktop (turned off in MATE's settings,
+  `show-desktop-icons`). Icons sit on a grid and never under a panel: the space docks reserve is kept free, and an icon that
   ends up there (a panel moved, a screen gone) moves to the nearest free place. A click selects (Ctrl adds), a
   drag on empty space selects a rectangle, a double click or Enter opens, a drag moves the icons (onto Trash: to
   the trash; onto a folder: into it); Delete, F2 (rename) and Ctrl+A work. Files dropped from other programs (caja...)
@@ -199,43 +201,50 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 - `bin/desksession` - the gsh desktop's session manager, in place of mate-session (the login screen's "gsh desktop").
   It starts the session's programs in mate-session's phases: Initialization (the keyring...), WindowManager (it waits
   until the window manager has registered, at most 10 s), Panel, Desktop, Application. The programs are the
-  autostart entries that apply (`~/.config/autostart` first, then `/etc/xdg/autostart`; OnlyShowIn and NotShowIn,
-  Hidden, TryExec, AutostartCondition) and the required components (`Session/Required` in
-  `config/desksession.conf`: the window manager and file manager entries below); each in the home folder, with its
+  startup entries for the desktop name `GSH` (`~/.config/autostart` first, then `/etc/xdg/autostart`; OnlyShowIn and
+  NotShowIn, Hidden, TryExec, AutostartCondition), less those in `Session/Skip` (`config/desksession.conf`, default
+  `nm-applet.desktop`: its entry is for every desktop but KDE and GNOME, and the panel's network button does its
+  work), and the required components (`Session/Required`: the window manager entry below); each in the home folder, with its
   delay and `DESKTOP_AUTOSTART_ID`; one marked AutoRestart is started again when it ends (3 times a minute at most).
-  On the session D-Bus it is `org.gnome.SessionManager`: programs register (the window manager, caja, the polkit
+  On the session D-Bus it is `org.gnome.SessionManager`: programs register (the window manager, the polkit
   agent, accessibility), hold the logout back or the idle (Inhibit: mintupdate while it checks, a video player;
-  deskscreen asks IsInhibited), set variables for later programs (Setenv: the keyring's `SSH_AUTH_SOCK`), and ask
+  deskscreen asks IsInhibited), set variables for later programs (Setenv), and ask
   for the end (Logout, RequestShutdown, RequestReboot; Logout 0, Shutdown and Reboot show deskmenu's Power box).
   At the end it asks the registered programs and tells them (QueryEndSession, EndSession), honours a refusal or a
   logout inhibitor (a notification names them and can end anyway), stops them, sends SIGTERM to every program it
   started, and ends: the login screen comes back (after a shutdown or restart logind is asked for it). Not done: the
-  old X session protocol (XSMP), saving the session, the Presence interface, suspend inhibitors. Log:
+  old X session protocol (XSMP), saving the session, the Presence interface, suspend inhibitors. The keyring's
+  answer when started (`SSH_AUTH_SOCK=...`) is read and set for the programs after it, so the SSH agent is known
+  also when the keyring still runs from the last login. Qt programs are told to take the GTK theme
+  (`QT_QPA_PLATFORMTHEME=gtk3`: they do so by themselves only in desktops they know). Log:
   `~/.gshdesktop/desksession.log`.
 - `bin/deskchoose` - runs a program in one kind of session only: `deskchoose --gsh PROG ARGS... [--mate PROG ARGS...]`.
   The login manager names the session (`DESKTOP_SESSION=gshdesktop` for ours); the program of this session's kind
-  takes deskchoose's place, with none it ends quietly. Every autostart entry of ours goes through it (`--gsh`), and
-  so do MATE's own programs that ours replace (`--mate`, below) and the notification service. (desksession reads
-  the same autostart folders as mate-session, so MATE's entries are there in both.)
-- `share/xsessions/gshdesktop.desktop` - the "gsh desktop" choice at the login screen (it starts desksession),
+  takes deskchoose's place, with none it ends quietly. Used by the notification service only.
+- `share/xsessions/gshdesktop.desktop` - the "gsh desktop" choice at the login screen (it starts desksession;
+  its desktop name `GSH`),
   installed by root to `/usr/share/xsessions`; `share/icons/gsh-desktop.svg` is its icon there, installed to
   `/usr/share/slick-greeter/badges/gshdesktop.svg`.
-- `share/applications/gsh-window-manager.desktop`, `gsh-file-manager.desktop` - the window manager (deskwm) and
-  file manager (caja, without its desktop) desksession starts as its required components.
+- `share/applications/gsh-window-manager.desktop` - the window manager (deskwm), desksession's required component.
+- `share/gsh-gnome-keyring-secrets.desktop`, `-ssh`, `-pkcs11`, `gsh-onboard.desktop`, `gsh-orca.desktop` - what the
+  gsh desktop needs of the programs the system starts for other desktops only: the keyring (passwords, SSH keys,
+  certificates), the on-screen keyboard and the screen reader (these two when turned on in the accessibility
+  settings). Each is the gsh desktop's own startup entry (OnlyShowIn=GSH) running the same program as the system's.
+- `share/xdg-desktop-portal/gsh-portals.conf` - which portals answer for the desktop name `GSH` (file dialogs,
+  settings, secrets): the same as MATE's. Installed to `~/.config/xdg-desktop-portal`.
+- Every startup entry of ours below says `OnlyShowIn=GSH`: it starts in the gsh desktop only.
 - `share/gsh-deskpolkit.desktop` - starts the password box at login, after 1 s.
 - `share/gsh-deskicons.desktop` - starts the desktop at login, after 3 s.
 - `share/gsh-deskpanel.desktop` - starts the panel at login, after 4 s.
 - `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
 - `share/gsh-deskd.desktop` - the autostart entry: deskd starts at login, 2 s after the session, once the window
-  manager runs. MATE's Startup Applications shows it and can turn it off.
+  manager runs.
 - `install.sh` - copies `bin/*` to `~/.local/bin`, the autostart entries to `~/.config/autostart`, the session
-  components to `~/.local/share/applications` and the D-Bus service file to `~/.local/share/dbus-1/services`. It
-  sets up the two sessions: MATE's own programs that ours replace (mate-settings-daemon, mate-screensaver,
-  mate-power-manager, the volume and network icons, MATE's password box) get user copies of their autostart entries
-  run through `deskchoose --mate`, so they start in MATE only. mate-session's own settings are left as they are. A
-  user copy of such an entry that was there before is kept in `~/.gshdesktop/autostart.before-gsh`;
-  `install.sh --uninstall` stops the programs, puts it back and removes the files, and prints the `sudo rm` for the
-  login screen's files. The installed programs are copies: install again after a change.
+  component to `~/.local/share/applications`, the D-Bus service file to `~/.local/share/dbus-1/services` and the
+  portal settings to `~/.config/xdg-desktop-portal`. It changes nothing of MATE's: MATE's own programs (settings
+  daemon, screensaver, power manager, volume and network icons, password box) say they are for MATE only, so they
+  never start in the gsh desktop. `install.sh --uninstall` stops the programs and removes the files, and prints the
+  `sudo rm` for the login screen's files. The installed programs are copies: install again after a change.
 
 ## Files
 
@@ -329,7 +338,8 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
   edge snapping, `--replace` and every key set in marco's settings here (27, including Alt+F1/F2, the screenshots,
   the workspace keys and Ctrl+Alt+Tab round the panel and the desktop) tried by the user.
 - Two sessions: logging in to each tested; the gsh desktop starts in about 5 s (deskwm registers with
-  desksession), with only our programs and caja without its desktop.
+  desksession), with only our programs. Under the name `GSH` (2026-12-13) the login was faster still: MATE's six
+  programs no longer start.
 - desksession: tested on a private D-Bus (phases, entry filtering, delays, restarts, registration, inhibitors taken,
   released and dropped with their program, logout asked, told and stopped, a refusal, a forced logout); the gsh
   desktop's session manager since 2026-12-13, logins and logouts from the menu by the user (everything up in 5 s,
