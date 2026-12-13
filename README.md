@@ -84,9 +84,45 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   Started 1 s after login.
 - `bin/deskcolors` - the colours of a GTK theme as GTK draws them (`GTK_THEME=Adwaita:dark deskcolors`), one
   `NAME #rrggbb` line each, with the names of the X resources templates; the xrdb plugin uses it.
-- `bin/deskprefs` - the gsh Settings window: a list of pages, each change taking effect at once. Its first page,
-  Drives: mount drives when they are plugged in, and open them in the default file manager; the same for the drives
-  already plugged in at login (the automount plugin's settings). gsh Settings in the menu.
+- `bin/deskprefs` - the gsh Settings window: a list of pages, each change taking effect at once, the gsh logo faint
+  over the whole window. Opened by Settings at the bottom of the menu, gsh Settings under Preferences, or
+  `deskprefs --page NAME` (also turns an open window to that page); `deskprefs --check NAME...` compiles pages and
+  prints their errors. Each page is a script of its own (`share/deskprefs/<name>-page`, installed in
+  `~/.local/share/gsh-desktop/deskprefs`; a page in `~/.gshdesktop/prefs` comes first), compiled with gb.scripter
+  when first shown; a page that fails says why on itself (and in `deskprefs.log`) and the others work. The pages:
+  - Drives: mount drives when plugged in (and open them in the default file manager), mount those plugged in at
+    login (and open them): the automount plugin's settings.
+  - Appearance: the colour mode, the programs' theme, window frames, icons, pointer and its size, the fonts and
+    their smoothing, hinting and DPI, the desktop background (picture, how it is placed, colour).
+  - Windows: the number of workspaces, the title bar's double click, the key for moving windows with the mouse.
+  - Mouse and Touchpad: left-handed, speed, acceleration, middle click, double click, drag threshold; the touchpad
+    section only when there is one.
+  - Keyboard: repeat (delay, rate, a box to try it), click, bell, Num Lock at login, the layouts (add, remove,
+    order), the key that switches them, the model.
+  - Shortcuts: the window manager's keys (only the actions deskwm does), the media keys, and your own shortcuts
+    (name, command, keys; add, change, remove). Click one and press the new keys: Escape keeps the old ones,
+    Backspace turns it off, keys another shortcut had are taken from it.
+  - Sound: the output and input device, volume, mute, a test sound, event sounds and their theme.
+  - Default Programs: web, mail, folders, text, pictures, music, videos, PDF, terminal.
+  - Startup Programs: a tick box for each startup entry the gsh desktop would start (unticked: in
+    desksession's `Session/Skip`), Add a program, Remove for your own copies.
+  - Panel: its screen, side, size, background, the clock's format (with seconds if wanted).
+  - Menu: its height, width, the programs' width, icon size, the hover delay; which session buttons show.
+  - Desktop Icons: the icon size, what dropping files does.
+  - Notifications: the corner, how long a message stays, a test message.
+  - Screensaver: what it shows (nothing, black, the clock, a slideshow of a folder), after how long, the displays
+    off, not over full screen windows, the lock on idle and before sleep, Preview, Lock Now.
+  - Power: what the suspend and hibernate keys do (the power button always asks).
+  - Displays: the screens to scale, dragged into place (they snap to each other's edges); for the screen picked: on
+    or off, resolution, refresh rate, rotation, mirror, primary, exact position. Apply sets the layout with xrandr
+    and asks to keep it: with no answer in 15 s the layout before comes back. Identify shows each screen's name on
+    it. desksettings' display plugin remembers what it sets. (Formerly the program deskdisplay.)
+  - System: the desktop's log level (off, problems only, everything), the low disk space warning, the thumbnail cache.
+
+  Pages write MATE's own settings (gsettings) or the desktop's config files at each change; the program concerned
+  reads them again at once: deskpanel, deskicons and deskscreen on SIGUSR2 (the panel restarts only when its place,
+  size or background changed), deskd, desknotify and desksettings when the file's date changed, deskmenu each time
+  it opens.
 - `bin/deskwin` - window actions, straight through X11 (deskd does not have to run):
   `list`, `activate`, `close`, `minimize|maximize|fullscreen|sticky|shade <window> [on|off|toggle]`,
   `move <window> x y [w h]`, `resize <window> w h`, `send <window> <workspace>`, `workspace [n]`,
@@ -119,10 +155,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   Entry (MATE's launcher editor; a system entry is copied to `~/.local/share/applications` first). Its own windows, not a Gambas Menu, which cannot tell a right click
   from a left one. It waits in the background (`deskmenu --hidden`, at login); the panel writes the logo's place to
   `$XDG_RUNTIME_DIR/deskmenu-<segment>.request` and sends SIGUSR1. `deskmenu` opens it at the pointer,
-  `deskmenu -q` stops it. A right click on the panel's logo (or on the session buttons, or `deskmenu --settings`)
-  opens Menu Settings: the menu's height (at least) and width, the programs window's width, the icon size, how long
-  the pointer rests on a category before it opens, which session buttons show; saved at once in
-  `config/deskmenu.conf` (`Menu/...`, `Session/...`), shown at the next open; Defaults resets the look.
+  `deskmenu -q` stops it. Settings, a row above the session buttons, opens the gsh Settings window. A right click on
+  the panel's logo (or on the session buttons, or `deskmenu --settings`) opens its Menu page: the menu's height (at
+  least) and width, the programs window's width, the icon size, how long the pointer rests on a category before it
+  opens, which session buttons show; in `config/deskmenu.conf` (`Menu/...`, `Session/...`), shown at the next open.
 - `bin/deskscreen` - the screensaver: after the idle time (MATE's session idle delay until set) it shows, on every
   screen above everything, nothing, a black screen, a dim clock that moves, or a slideshow of a folder of pictures; a
   key or the mouse ends it. Locking (on idle if set, `deskscreen --lock`, the menu's Lock, and before every sleep,
@@ -130,8 +166,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   xsecurelock's (`sudo apt install xsecurelock`): deskscreen starts it apart from itself, so the screen stays locked
   even if deskscreen ends. It serves `org.freedesktop.ScreenSaver` and `org.mate.ScreenSaver` on D-Bus (Lock, Inhibit,
   GetActive...) in place of mate-screensaver (which runs only in the MATE session); it waits while a program inhibits idle or a window is full
-  screen. `deskscreen --settings` (the panel's right click, or Screensaver under Preferences in the menu): what to
-  show, the pictures, when, the displays off, the lock, Preview, Lock Now. `config/deskscreen.conf`.
+  screen. `deskscreen --settings` (the panel's right click, or Screensaver under Preferences in the menu) opens the
+  gsh Settings window's Screensaver page. `config/deskscreen.conf`.
 - `bin/deskpanel` - the panel: a dark bar along the top of a screen with the gsh logo (`share/icons/gsh-desktop.svg`,
   installed as the icon `gsh-desktop`) that opens the applications menu (deskmenu), the launcher button, a show desktop button, a window list button (opens desklist), the pinned programs,
   a button for each window on the current workspace (click: to the front, or minimize when in front; right click:
@@ -143,11 +179,13 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   a connection comes up or goes down; while NetworkManager says the internet is not there, it is asked to look again
   every 30 s and the panel looks itself too (curl, not tied to one device), its answer winning, so two ports on one
   network no longer show "no internet" while it works: it replaces nm-applet, which runs only in the MATE session), a sound button (the default output's volume: a click opens a slider with mute
-  and the outputs to choose from, the wheel louder or softer, a middle click mutes; `pactl`, PipeWire or PulseAudio), the system tray (the XApp status icons from D-Bus, and the
+  and the outputs to choose from, the wheel louder or softer, a middle click mutes, Sound Settings opens the gsh
+  Settings window's Sound page; `pactl`, PipeWire or PulseAudio), the system tray (the XApp status icons from D-Bus, and the
   old X11 tray, taken over from any other tray) and a clock. At login it puts the pointer in the middle of its screen, the primary one. When the screens change (a layout set after it started, a screen plugged in, cables swapped) it looks again once they have held for 10 seconds: other places or sizes, or its own screen now another one, and it places itself again (a Problem line in `deskpanel.log`); the same screens in another order (as after a monitor woke up) only have which one is which read again. A sleeping monitor that drops off and comes back every few seconds no longer moves it. A dock window: on every workspace, above the
   others, and maximized windows stay clear of it. `deskpanel -q` stops it. A right click on an empty part: its
   screen, position (top, bottom, left, right: only sides at the desktop's edge), size, background (colour mode,
-  system theme or a colour) and the desktop's colour mode (dark, light, system). Settings in `config/deskpanel.conf`: `Panel/Screen` (a connector such as `HDMI-A-1`, made the system's primary screen; default the primary one), `Panel/Position`
+  system theme or a colour), the desktop's colour mode (dark, light, system), the screensaver's settings and
+  Displays (the gsh Settings window's pages). Settings in `config/deskpanel.conf`: `Panel/Screen` (a connector such as `HDMI-A-1`, made the system's primary screen; default the primary one), `Panel/Position`
   ("top"), `Panel/Height` (32), `Panel/Background` (-1), `Clock/Format` ("ddd d mmm  hh:nn").
 - `bin/desknotify` - the notification pop-ups: it owns the session D-Bus name `org.freedesktop.Notifications`
   (spec 1.2: actions, body markup, replacing and closing, the NotificationClosed and ActionInvoked signals), so
@@ -184,8 +222,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   are moved or copied there, as the right click menu's Drop Files Action says (`Drop/Action`, move by default),
   linked with Ctrl+Shift; onto Trash or a folder the same way. Right click on an icon: open, edit launcher (MATE's launcher editor, in the colour mode), rename,
   move to trash, empty trash; on empty space: new folder, new document, new launcher, the Desktop folder, a terminal there,
-  arrange by name, icon size (small, normal, large, extra large; Ctrl+wheel on the desktop too), the background
-  settings. Places, size and the drop action in `config/deskicons.conf`; the first time it takes caja's.
+  arrange by name, icon size (small, normal, large, extra large; Ctrl+wheel on the desktop too), Change the
+  Background and Displays (the gsh Settings window's Appearance and Displays pages). Places, size and the drop action in `config/deskicons.conf`; the first time it takes caja's.
   `deskicons -q` stops it.
 - `bin/deskwm` - the window manager, in place of marco: pure Xlib, Xft and Xrandr. It frames each window (title bar
   with minimize, maximize and close, borders to size it by), moves and sizes them (the title bar or the borders;
@@ -207,8 +245,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   until the window manager has registered, at most 10 s), Panel, Desktop, Application. The programs are the
   startup entries for the desktop name `GSH` (`~/.config/autostart` first, then `/etc/xdg/autostart`; OnlyShowIn and
   NotShowIn, Hidden, TryExec, AutostartCondition), less those in `Session/Skip` (`config/desksession.conf`, default
-  `nm-applet.desktop`: its entry is for every desktop but KDE and GNOME, and the panel's network button does its
-  work), and the required components (`Session/Required`: the window manager entry below); each in the home folder, with its
+  `nm-applet.desktop,picom.desktop`: nm-applet's entry is for every desktop but KDE and GNOME, and the panel's network
+  button does its work; picom's own entry is for every desktop, and `gsh-compositor.desktop` starts picom with the
+  desktop's options; the Startup Programs page of gsh Settings ticks them on and off), and the required components (`Session/Required`: the window manager entry below); each in the home folder, with its
   delay and `DESKTOP_AUTOSTART_ID`; one marked AutoRestart is started again when it ends (3 times a minute at most).
   On the session D-Bus it is `org.gnome.SessionManager`: programs register (the window manager, the polkit
   agent, accessibility), hold the logout back or the idle (Inhibit: mintupdate while it checks, a video player;
@@ -357,7 +396,9 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
   asked and accepted. A wrong password's second try not yet tried by the user.
 - automount: the stick in use here mounted at a restart (no notification) and when plugged in (opened, the
   notification's Eject unmounted and powered it off). gsh Settings: the Drives page tried by the user; a change
-  there reaches the running plugin (Open ticked, the stick plugged in: it opened).
+  there reaches the running plugin (Open ticked, the stick plugged in: it opened). Every page opened on the live
+  desktop and checked against the settings before and after (opening a page changes nothing); changes on the
+  other pages, the Shortcuts page's key capture and the menu's Settings row not yet tried by the user.
 - Not packaged yet, and not part of the gsh package.
 
 
