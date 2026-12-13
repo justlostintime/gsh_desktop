@@ -238,7 +238,11 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   manager (desksession, or mate-session) as the session's window manager, it registers with it (so the session does
   not wait for it) and lets logging out go on. A window that becomes a dock after it was shown (the panel sets its
   type and strip just after) is taken again as one. `deskwm --replace` takes over from the window manager running (marco or another deskwm: the old one gives
-  every window back and ends), `deskwm -q` stops it. Colours follow the colour mode. Log: `~/.gshdesktop/deskwm.log`
+  every window back and ends), `deskwm -q` stops it. The title bar's look is the window theme's (marco's theme setting, the Appearance page's
+  Window frames), followed as it changes: its colours (the GTK theme's `wm_bg`, `wm_title`...), the button pictures
+  its metacity frame styles draw (active and inactive, normal and maximized, under the pointer and pressed; else its
+  xfwm4 pictures), the title centred when the theme centres it, its line along the top. What a theme lacks follows
+  the colour mode, with buttons drawn as lines. Log: `~/.gshdesktop/deskwm.log`
   (every key used, every window taken and let go, errors with the event that caused them).
 - `bin/desksession` - the gsh desktop's session manager, in place of mate-session (the login screen's "gsh desktop").
   It starts the session's programs in mate-session's phases: Initialization (the keyring...), WindowManager (it waits
@@ -381,7 +385,8 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
   pop-ups and their buttons tried by the user.
 - deskicons: runs on the live desktop (4 screens, the panel at the bottom), caja's places taken over; the clicks
   and menus are not yet tried by the user.
-- deskwm: in daily use as the gsh desktop's window manager (4 screens); frames, mouse, Alt+Tab, the window menu,
+- deskwm: in daily use as the gsh desktop's window manager (4 screens); the theme's title bars (vimix-dark-amethyst:
+  its circles, colours, centred title) tried in Xephyr and confirmed by the user on the desktop; frames, mouse, Alt+Tab, the window menu,
   edge snapping, `--replace` and every key set in marco's settings here (27, including Alt+F1/F2, the screenshots,
   the workspace keys and Ctrl+Alt+Tab round the panel and the desktop) tried by the user.
 - Two sessions: logging in to each tested; the gsh desktop starts in about 5 s (deskwm registers with
