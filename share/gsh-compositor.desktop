@@ -1,0 +1,15 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+# The compositor of the gsh desktop: picom (the maintained successor of compton, which MATE uses through Linux Mint's
+# window manager launcher), drawing through OpenGL in step with the screen, so windows and videos do not tear.
+# Without a config file it adds no shadows or fading, as MATE's compton here; ~/.config/picom.conf can change that
+[Desktop Entry]
+Type=Application
+Name=gsh desktop compositor
+Comment=Draws the windows without tearing (picom)
+Exec=picom --backend glx --vsync
+TryExec=picom
+Icon=preferences-desktop
+Terminal=false
+NoDisplay=true
+OnlyShowIn=GSH;
+X-MATE-AutoRestart=true
