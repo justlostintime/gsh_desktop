@@ -5,13 +5,13 @@
 #   bin/*                        -> ~/.local/bin
 #   share/icons/gsh-desktop.svg  -> ~/.local/share/icons/hicolor/scalable/apps, the gsh logo as the icon gsh-desktop
 #   share/*.desktop              -> ~/.config/autostart, in the gsh desktop session only: the settings daemon
-#                                   desksettings starts at login after 1 s, deskd after 2 s, the desktop deskicons and
+#                                   desksettings and the password box deskpolkit start at login after 1 s, deskd after 2 s, the desktop deskicons and
 #                                   the screensaver deskscreen after 3 s, the panel deskpanel after 4 s, the launcher
 #                                   desklaunch and the menu deskmenu hidden after 5 s. The window list desklist is
 #                                   installed but not started: run it when you want it
 #   MATE's own                   -> ~/.config/autostart, in the MATE session only: copies of the system's entries of
 #                                   mate-settings-daemon, mate-screensaver, mate-power-manager, the volume and network
-#                                   icons (marked X-GshDesktop-MateOnly), and mate-panel (gsh-mate-panel.desktop,
+#                                   icons, MATE's password box (polkit agent) (marked X-GshDesktop-MateOnly), and mate-panel (gsh-mate-panel.desktop,
 #                                   taken out of mate-session's required components, which run in both)
 #   share/desksettings/*         -> ~/.local/share/gsh-desktop/desksettings: desksettings' plugins
 #   share/applications/*.desktop -> ~/.local/share/applications: menu entries (Screensaver, Displays), and the
@@ -49,13 +49,13 @@ PLUGINS="${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/desksettings"
 PLUGINFILES=$(cd share/desksettings && ls)
 KEEP="$HOME/.gshdesktop"                                # what was there before, for --uninstall
 COMPONENTS=org.mate.session.required-components
-MATEONLY="mate-settings-daemon mate-screensaver mate-power-manager mate-volume-control-status-icon nm-applet"
+MATEONLY="mate-settings-daemon mate-screensaver mate-power-manager mate-volume-control-status-icon nm-applet polkit-mate-authentication-agent-1"
 MATEPANEL="$AUTO/gsh-mate-panel.desktop"
 XSESSIONS=/usr/share/xsessions                          # the login screen's choices: gshdesktop.desktop, gshdesktop-session.desktop
 BADGES=/usr/share/slick-greeter/badges                 # the login screen's session icons (Linux Mint's slick-greeter)
 
 if [ "$1" = "--uninstall" ]; then
-    for p in deskd desklaunch deskpanel desknotify deskicons deskmenu deskscreen desksettings; do
+    for p in deskd desklaunch deskpanel desknotify deskicons deskmenu deskscreen desksettings deskpolkit; do
         [ -x "$BIN/$p" ] && "$BIN/$p" -q 2>/dev/null || true
     done
     [ -n "$XDG_RUNTIME_DIR" ] && [ -f "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid" ] && kill "$(cat "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid")" 2>/dev/null || true
