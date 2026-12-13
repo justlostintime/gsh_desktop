@@ -406,8 +406,8 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
 - automount: the stick in use here mounted at a restart (no notification) and when plugged in (opened, the
   notification's Eject unmounted and powered it off). gsh Settings: the Drives page tried by the user; a change
   there reaches the running plugin (Open ticked, the stick plugged in: it opened). Every page opened on the live
-  desktop and checked against the settings before and after (opening a page changes nothing); changes on the
-  other pages, the Shortcuts page's key capture and the menu's Settings row not yet tried by the user.
+  desktop and checked against the settings before and after (opening a page changes nothing); the Shortcuts
+  page's key capture, the menu's Settings row, the per-screen background and the colour pop-up tried by the user.
 - Not packaged yet, and not part of the gsh package.
 
 
