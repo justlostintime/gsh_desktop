@@ -107,6 +107,9 @@ Private $sSide As String                                ' top, bottom, left, rig
 Private $bVertical As Boolean                           ' at the left or right: icons only, one under the other
 Private $iBack As Integer                               ' -1 the colour mode's background, -2 the system theme's, or a colour
 Private $hScreen As Screen
+Private $hHome As Timer                                 ' the pointer to the panel's screen at login: later, and checked
+Private $iHomeTries As Integer
+Private $sHomeLog As String                             ' what happened, one line in deskpanel.log
 Private $iScreen As Integer
 Private $aOutputs As String[]                           ' the connector of each screen, by Screens index
 Private $sPrimary As String                             ' the system's primary screen, its connector
@@ -3650,7 +3653,9 @@ Private Sub ThemeDirs(aSubs As String[], Optional bNoPixmaps As Boolean) As Stri
 End
 
 '' Once a login: the pointer to the middle of the panel's screen, the primary one. A marker in $XDG_RUNTIME_DIR
-'' (emptied at logout) keeps restarts of the panel from moving it
+'' (emptied at logout, written at the first move) keeps restarts of the panel from moving it. Done 3 s after the panel starts (the screens are
+'' still being set up before), then checked a second later and done again if the pointer is not there (3 tries);
+'' one line in deskpanel.log says where it was, where it went and where it stayed
 Private Sub PointerHome()
 
   Dim sMark As String
@@ -3658,8 +3663,44 @@ Private Sub PointerHome()
   If Not Env["XDG_RUNTIME_DIR"] Then Return
   sMark = Env["XDG_RUNTIME_DIR"] &/ "deskpanel-pointer-" & $sSegment
   If Exist(sMark) Then Return
-  Try File.Save(sMark, "")
-  Try Mouse.Move($hScreen.X + $hScreen.Width \ 2, $hScreen.Y + $hScreen.Height \ 2)
+  $iHomeTries = 0
+  $sHomeLog = ""
+  $hHome = New Timer As "Home"
+  $hHome.Delay = 3000
+  $hHome.Start()
+
+End
+
+Public Sub Home_Timer()
+
+  Dim iX As Integer = Mouse.ScreenX
+  Dim iY As Integer = Mouse.ScreenY
+  Dim sScreen As String
+
+  $hHome.Stop()
+  If Not $hScreen Then Return
+  If $iScreen >= 0 And If $iScreen < $aOutputs.Count Then sScreen = $aOutputs[$iScreen]
+  If $iHomeTries = 0 Then
+    $sHomeLog = "pointer at login: at " & CStr(iX) & "," & CStr(iY)
+    Try File.Save(Env["XDG_RUNTIME_DIR"] &/ "deskpanel-pointer-" & $sSegment, "")   ' (marked only now: a panel restarted sooner still does it)
+  Endif
+  If $iHomeTries > 0 And If iX >= $hScreen.X And iX < $hScreen.X + $hScreen.Width And iY >= $hScreen.Y And iY < $hScreen.Y + $hScreen.Height Then
+    Problem($sHomeLog & "; stayed on " & sScreen & " (" & CStr(iX) & "," & CStr(iY) & ")")
+    Return
+  Endif
+  If $iHomeTries >= 3 Then
+    Problem($sHomeLog & "; not kept on " & sScreen & ": now at " & CStr(iX) & "," & CStr(iY))
+    Return
+  Endif
+  If $iHomeTries > 0 Then $sHomeLog &= "; moved away to " & CStr(iX) & "," & CStr(iY)
+  Inc $iHomeTries
+  Mouse.Move($hScreen.X + $hScreen.Width \ 2, $hScreen.Y + $hScreen.Height \ 2)
+  $sHomeLog &= "; to " & sScreen & " " & CStr($hScreen.X + $hScreen.Width \ 2) & "," & CStr($hScreen.Y + $hScreen.Height \ 2)
+  $hHome.Delay = 1000                                   ' checked a second later
+  $hHome.Start()
+
+Catch
+  Problem("pointer at login: " & Error.Text)
 
 End
 
