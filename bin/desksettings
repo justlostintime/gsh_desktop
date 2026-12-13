@@ -74,6 +74,9 @@ Private $aPlugins As New Object[]
 Private $cState As New Collection                       ' name -> "running", "failed: ...", "skipped: ..."
 Private $bEnded As Boolean
 
+Private $sLogLevel As String                            ' Log/Level as last read (LogLevel)
+Private $sLogStamp As String                            ' desktop.conf's date then
+
 Public Sub Main()
 
   Dim i As Integer
@@ -201,9 +204,9 @@ Private Sub Load(sName As String) As Object
   Endif
   Try hPlugin = ScripterPlugin(sPath)
   If Error Or If Not hPlugin Then
-    Note(sName & ": cannot load " & sPath & If(Error, ": " & Error.Text, ""))
+    Problem(sName & ": cannot load " & sPath & If(Error, ": " & Error.Text, ""))
     For Each hError In ScriptCompileErrors              ' the compiler's messages, gb.scripter keeps them
-      Note(sName & ": " & hError.Text)
+      Problem(sName & ": " & hError.Text)
     Next
     $cState[sName] = "failed: does not compile or load"
     Return Null
@@ -233,7 +236,7 @@ Private Sub StartAll()
     hHost = New PluginHost(sName)
     Try hPlugin.Start(hHost)
     If Error Then
-      Note(sName & ": cannot start: " & Error.Text)
+      Problem(sName & ": cannot start: " & Error.Text)
       $cState[sName] = "failed: " & Error.Text
       Try hPlugin.Stop()
       Continue
@@ -317,7 +320,7 @@ Private Sub StopAll()
 
   For i = $aPlugins.Max DownTo 0
     Try $aPlugins[i].Stop()
-    If Error Then Note($aNames[i] & ": stopping failed: " & Error.Text)
+    If Error Then Problem($aNames[i] & ": stopping failed: " & Error.Text)
   Next
   $aPlugins.Clear()
   $aNames.Clear()
@@ -357,7 +360,49 @@ Private Sub Finish()
 End
 
 '' A line in the log, ~/.gshdesktop/desksettings.log, and on the terminal when there is one
+'' An ordinary line of the log: written only when Log/Level is all
 Public Sub Note(sText As String)
+
+  If LogLevel() = "all" Then WriteLog(sText)
+
+End
+
+'' A problem (an error, a failure, a crash): written unless Log/Level is off
+Public Sub Problem(sText As String)
+
+  If LogLevel() <> "off" Then WriteLog(sText)
+
+End
+
+'' Log/Level in ~/.gshdesktop/config/desktop.conf: off, errors (the default) or all. Read again when the file changes
+Private Sub LogLevel() As String
+
+  Dim sFile As String = User.Home &/ ".gshdesktop/config/desktop.conf"
+  Dim sStamp, sLine, sSection, sValue As String
+
+  Try sStamp = CStr(Stat(sFile).LastModified)
+  If $sLogLevel And If sStamp = $sLogStamp Then Return $sLogLevel
+  $sLogStamp = sStamp
+  $sLogLevel = "errors"
+  If Not sStamp Then Return $sLogLevel
+  For Each sLine In Split(File.Load(sFile), "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      sSection = sLine
+    Else If sSection = "[Log]" And If sLine Begins "Level=" Then
+      sValue = LCase(Replace(Mid(sLine, 7), "\"", ""))
+      If sValue = "off" Or If sValue = "all" Then $sLogLevel = sValue
+    Endif
+  Next
+  Return $sLogLevel
+
+Catch
+  Return "errors"
+
+End
+
+'' The line itself, in the log (and on the terminal)
+Private Sub WriteLog(sText As String)
 
   Dim hLog As File
 
@@ -401,6 +446,10 @@ Class PluginHost
 
   Public Sub Log(sText As String)
     MMain.Note(Name & ": " & sText)
+  End
+
+  Public Sub Problem(sText As String)
+    MMain.Problem(Name & ": " & sText)
   End
 
   Public Function Setting(sKey As String, Optional vDefault As Variant) As Variant

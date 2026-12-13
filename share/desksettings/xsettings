@@ -233,7 +233,7 @@ Private Sub Take()
   iTime = ServerTime()
   XSetSelectionOwner($pDisplay, $iSelection, $iWindow, iTime)
   If XGetSelectionOwner($pDisplay, $iSelection) <> $iWindow Then
-    $hHost.Log("could not take the XSETTINGS selection")
+    $hHost.Problem("could not take the XSETTINGS selection")
     Return
   Endif
   $bOwner = True
@@ -481,7 +481,7 @@ Private Sub Resources()
   If $cValues.Exist("Gtk/CursorThemeSize") Then sText &= "Xcursor.size: " & CStr($cValues["Gtk/CursorThemeSize"][1]) & "\n"
   Try hProcess = Exec ["xrdb", "-nocpp", "-merge"] For Write
   If Error Then
-    $hHost.Log("xrdb failed: " & Error.Text)
+    $hHost.Problem("xrdb failed: " & Error.Text)
     Return
   Endif
   Print #hProcess, sText;

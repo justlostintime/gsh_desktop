@@ -272,7 +272,7 @@ Public Sub Owner_Timer()
   iTime = ServerTime()
   XSetSelectionOwner($pDisplay, $aManagerSel, $iWindow, iTime)
   If XGetSelectionOwner($pDisplay, $aManagerSel) <> $iWindow Then
-    $hHost.Log("could not take CLIPBOARD_MANAGER")
+    $hHost.Problem("could not take CLIPBOARD_MANAGER")
     Return
   Endif
   $bManager = True

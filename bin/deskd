@@ -141,6 +141,9 @@ Private $hKeys As Timer                                 ' reads the key presses
 Private $hKeyHold As Process                            ' systemd-inhibit: logind leaves the keys to us
 Private $fKeyLast As Float                              ' a held key repeats: one press in 2 seconds
 
+Private $sLogLevel As String                            ' Log/Level as last read (LogLevel)
+Private $sLogStamp As String                            ' desktop.conf's date then
+
 Public Sub Main()
 
   Dim bQuit, bPrint, bLogPath As Boolean
@@ -268,7 +271,7 @@ Private Sub LoadSettings()
   Endif
   $hModeWatch = New DeskModeWatch
   Try Shm.Notify("deskmode", $hModeWatch, "Changed")
-  If Error Then Note("cannot follow the colour mode: " & Error.Text)
+  If Error Then Problem("cannot follow the colour mode: " & Error.Text)
 
 End
 
@@ -492,7 +495,7 @@ Private Sub ReadDesktop(bEvents As Boolean)
     ' state or geometry change for it. Try: it may have closed already
     If Not $cWindows.Exist(sId) Then
       Try X11.WatchWindow(hWin.Id, True)
-      If Error And If $bVerbose Then Note("cannot watch " & sId & ": " & Error.Text)
+      If Error And If $bVerbose Then Problem("cannot watch " & sId & ": " & Error.Text)
     Endif
   Next
 
@@ -544,7 +547,7 @@ Private Sub ReadDesktop(bEvents As Boolean)
   $iWorkspaces = iWorkspaces
 
 Catch                                                   ' an X11 error: the next event scans again. Not caught, Gambas
-  Note("reading the desktop failed: " & Error.Text & " " & Error.Where & IIf(Error.Backtrace, ", called from " & Error.Backtrace.Join(" < "), ""))   ' shows an error box and deskd stops working
+  Problem("reading the desktop failed: " & Error.Text & " " & Error.Where & IIf(Error.Backtrace, ", called from " & Error.Backtrace.Join(" < "), ""))   ' shows an error box and deskd stops working
 
 End
 
@@ -632,7 +635,7 @@ Private Sub RunHandler(sName As String, aArgs As String[])
   aCommand = [sFile]
   aCommand.Insert(aArgs)
   Try Exec aCommand                        ' not waited for: a slow handler does not hold up the desktop
-  If Error Then Note("handler " & sFile & ": " & Error.Text)
+  If Error Then Problem("handler " & sFile & ": " & Error.Text)
 
 End
 
@@ -671,10 +674,10 @@ Private Sub PowerKeys()
   Dim iCode As Integer
 
   Try $hKeyHold = Exec ["setpriv", "--pdeathsig", "TERM", "systemd-inhibit", "--what=handle-power-key:handle-suspend-key:handle-hibernate-key", "--who=gsh desktop", "--why=The gsh desktop handles these keys", "--mode=block", "setpriv", "--pdeathsig", "TERM", "sleep", "infinity"]
-  If Error Then Note("cannot take the power keys from logind: " & Error.Text)
+  If Error Then Problem("cannot take the power keys from logind: " & Error.Text)
   $pKeys = XOpenDisplay(Null)
   If Not $pKeys Then
-    Note("cannot open the display for the power keys")
+    Problem("cannot open the display for the power keys")
     Return
   Endif
   $pEvent = Alloc(256)
@@ -766,7 +769,7 @@ Private Sub AskPower()
   Endif
 
 Catch
-  Note("the power box failed: " & Error.Text)
+  Problem("the power box failed: " & Error.Text)
 
 End
 
@@ -856,7 +859,7 @@ Private Sub KeepRestart(sProgram As String, sPid As String)
   Endif
   If aKept.Count >= KeepTries Then
     $cKeepGaveUp[sProgram] = sPid
-    Note(sProgram & " (pid " & sPid & ") ended again: it ended " & CStr(KeepTries + 1) & " times in a minute, not started again until it runs")
+    Problem(sProgram & " (pid " & sPid & ") ended again: it ended " & CStr(KeepTries + 1) & " times in a minute, not started again until it runs")
     Try Exec ["notify-send", "-u", "critical", "-i", "dialog-error", sProgram & " keeps crashing", "It was started again " & CStr(KeepTries) & " times in a minute and ended each time; deskd gives up. Its messages are in " & LogPath()]
     Return
   Endif
@@ -866,16 +869,16 @@ Private Sub KeepRestart(sProgram As String, sPid As String)
   sPath = Application.Path &/ sProgram                  ' next to deskd, as install.sh puts them
   If Not Exist(sPath) Then sPath = System.Find(sProgram)
   If Not sPath Then
-    Note(sProgram & " (pid " & sPid & ") ended, but it cannot be found to start again")
+    Problem(sProgram & " (pid " & sPid & ") ended, but it cannot be found to start again")
     Return
   Endif
   aCommand = ["setsid", "-f", "env", "-C", User.Home, sPath]
   If sProgram = "deskmenu" Or sProgram = "desklaunch" Then aCommand.Add("--hidden")   ' they wait unseen
   If $sSegment <> User.Name & "desk" Then aCommand.Add($sSegment)
-  Note(sProgram & " (pid " & sPid & ") ended without being stopped: started again (" & CStr(aKept.Count) & " in the last minute)")
+  Problem(sProgram & " (pid " & sPid & ") ended without being stopped: started again (" & CStr(aKept.Count) & " in the last minute)")
   $cKeepSeen[sProgram] = "start:" & CStr(Timer) & ":" & sPid
   Try Exec aCommand Wait
-  If Error Then Note("cannot start " & sProgram & ": " & Error.Text)
+  If Error Then Problem("cannot start " & sProgram & ": " & Error.Text)
 
 End
 
@@ -902,7 +905,7 @@ Private Sub Finish()
     If Shm.Exist(sName) Then Try Shm.Free(sName)
   Next
   Try Shm.Mem.SaveImage(ImagePath())           ' what is left: what other desktop programs keep here
-  If Error Then Note("cannot save the image: " & Error.Text)
+  If Error Then Problem("cannot save the image: " & Error.Text)
   Try Shm.End(False)                                    ' the last program out removes the segment
   If $sPidFile Then Try Kill $sPidFile
 
@@ -952,7 +955,49 @@ Private Sub StopRunning()
 
 End
 
+'' An ordinary line of the log: written only when Log/Level is all
 Private Sub Note(sText As String)
+
+  If LogLevel() = "all" Then WriteLog(sText)
+
+End
+
+'' A problem (an error, a failure, a crash): written unless Log/Level is off
+Private Sub Problem(sText As String)
+
+  If LogLevel() <> "off" Then WriteLog(sText)
+
+End
+
+'' Log/Level in ~/.gshdesktop/config/desktop.conf: off, errors (the default) or all. Read again when the file changes
+Private Sub LogLevel() As String
+
+  Dim sFile As String = User.Home &/ ".gshdesktop/config/desktop.conf"
+  Dim sStamp, sLine, sSection, sValue As String
+
+  Try sStamp = CStr(Stat(sFile).LastModified)
+  If $sLogLevel And If sStamp = $sLogStamp Then Return $sLogLevel
+  $sLogStamp = sStamp
+  $sLogLevel = "errors"
+  If Not sStamp Then Return $sLogLevel
+  For Each sLine In Split(File.Load(sFile), "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      sSection = sLine
+    Else If sSection = "[Log]" And If sLine Begins "Level=" Then
+      sValue = LCase(Replace(Mid(sLine, 7), "\"", ""))
+      If sValue = "off" Or If sValue = "all" Then $sLogLevel = sValue
+    Endif
+  Next
+  Return $sLogLevel
+
+Catch
+  Return "errors"
+
+End
+
+'' The line itself, in the log (and on the terminal)
+Private Sub WriteLog(sText As String)
 
   Dim sLine As String = Format(Now, "hh:nn:ss") & " deskd: " & sText
 
@@ -978,7 +1023,18 @@ End
 Private Sub OpenLog()
 
   Dim sPath As String = LogPath()
+  Dim hNull As File
 
+  If LogLevel() = "off" Then                            ' no log: without a terminal, the output goes nowhere
+    If isatty(1) Then Return
+    Try hNull = Open "/dev/null" For Write
+    If hNull Then
+      dup2(hNull.Handle, 1)
+      dup2(hNull.Handle, 2)
+      Close #hNull
+    Endif
+    Return
+  Endif
   If Exist(sPath) And If Stat(sPath).Size > LogMax Then
     Try Kill sPath & ".1"
     Try Move sPath To sPath & ".1"

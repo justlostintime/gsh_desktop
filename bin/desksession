@@ -77,6 +77,9 @@ Private $hAsk As Process
 Private $sAskOut As String
 Private $sAskAfter As String
 
+Private $sLogLevel As String                            ' Log/Level as last read (LogLevel)
+Private $sLogStamp As String                            ' desktop.conf's date then
+
 Public Sub Main()
 
   Dim i As Integer
@@ -157,7 +160,7 @@ Private Sub LoadApps()
   For Each sName In Split($hConf["Session/Required", "gsh-window-manager.desktop,gsh-file-manager.desktop"], ",", "", True)
     sFile = FindApplication(sName)
     If Not sFile Then
-      Note("required component not found: " & sName)
+      Problem("required component not found: " & sName)
       Continue
     Endif
     cEntry = ReadEntry(sFile)
@@ -309,7 +312,7 @@ Public Sub Phase_Timer()
   NextPhase()
 
 Catch
-  Note("error: " & Error.Text & " in Phase_Timer")
+  Problem("error: " & Error.Text & " in Phase_Timer")
 
 End
 
@@ -327,7 +330,7 @@ Public Sub Delay_Timer()
   If Not $bEnding Then Launch(hApp)
 
 Catch
-  Note("error: " & Error.Text & " in Delay_Timer")
+  Problem("error: " & Error.Text & " in Delay_Timer")
 
 End
 
@@ -341,7 +344,7 @@ Private Sub Launch(hApp As SmApp)
   aCmd.Insert(hApp.Args)
   Try hProcess = Exec aCmd As "App"
   If Error Then
-    Note("could not start " & hApp.Name & ": " & Error.Text)
+    Problem("could not start " & hApp.Name & ": " & Error.Text)
     Return
   Endif
   hApp.Process = hProcess
@@ -380,7 +383,7 @@ Public Sub App_Kill()
     If Timer - hApp.Restarts[i] > 60 Then hApp.Restarts.Remove(i)
   Next
   If hApp.Restarts.Count >= 3 Then
-    Note("not started again: " & hApp.Name & " ended 3 times in a minute")
+    Problem("not started again: " & hApp.Name & " ended 3 times in a minute")
     Return
   Endif
   hApp.Restarts.Add(Timer)
@@ -388,7 +391,7 @@ Public Sub App_Kill()
   Launch(hApp)
 
 Catch
-  Note("error: " & Error.Text & " in App_Kill")
+  Problem("error: " & Error.Text & " in App_Kill")
 
 End
 
@@ -429,7 +432,7 @@ Public Sub NameWatch_Message()
   Next
 
 Catch
-  Note("error: " & Error.Text & " in NameWatch_Message")
+  Problem("error: " & Error.Text & " in NameWatch_Message")
 
 End
 
@@ -577,7 +580,49 @@ Public Sub IsRunning() As Boolean
 
 End
 
+'' An ordinary line of the log: written only when Log/Level is all
 Public Sub Note(sText As String)
+
+  If LogLevel() = "all" Then WriteLog(sText)
+
+End
+
+'' A problem (an error, a failure, a crash): written unless Log/Level is off
+Public Sub Problem(sText As String)
+
+  If LogLevel() <> "off" Then WriteLog(sText)
+
+End
+
+'' Log/Level in ~/.gshdesktop/config/desktop.conf: off, errors (the default) or all. Read again when the file changes
+Private Sub LogLevel() As String
+
+  Dim sFile As String = User.Home &/ ".gshdesktop/config/desktop.conf"
+  Dim sStamp, sLine, sSection, sValue As String
+
+  Try sStamp = CStr(Stat(sFile).LastModified)
+  If $sLogLevel And If sStamp = $sLogStamp Then Return $sLogLevel
+  $sLogStamp = sStamp
+  $sLogLevel = "errors"
+  If Not sStamp Then Return $sLogLevel
+  For Each sLine In Split(File.Load(sFile), "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      sSection = sLine
+    Else If sSection = "[Log]" And If sLine Begins "Level=" Then
+      sValue = LCase(Replace(Mid(sLine, 7), "\"", ""))
+      If sValue = "off" Or If sValue = "all" Then $sLogLevel = sValue
+    Endif
+  Next
+  Return $sLogLevel
+
+Catch
+  Return "errors"
+
+End
+
+'' The line itself, in the log (and on the terminal)
+Private Sub WriteLog(sText As String)
 
   Dim hLog As File
   Dim sDir As String = User.Home &/ ".gshdesktop"
@@ -706,7 +751,7 @@ Public Sub EndTimer_Timer()
   EndCheck()
 
 Catch
-  Note("error: " & Error.Text & " in EndTimer_Timer")
+  Problem("error: " & Error.Text & " in EndTimer_Timer")
   Finish()
 
 End
@@ -829,7 +874,7 @@ Private Sub AskAnyway(sAfter As String, aWho As String[])
   $sAskAfter = sAfter
   Try $hAsk = Exec ["notify-send", "-u", "critical", "-a", "Session", "-i", "system-log-out", "-A", "anyway=" & sAction, "-A", "cancel=Cancel", "Programs are keeping the session open", aWho.Join("\n")] For Read As "Ask"
   If Error Then
-    Note("could not ask: " & Error.Text)
+    Problem("could not ask: " & Error.Text)
     $hAsk = Null
   Endif
 
@@ -855,14 +900,14 @@ Public Sub Ask_Kill()
   Endif
 
 Catch
-  Note("error: " & Error.Text & " in Ask_Kill")
+  Problem("error: " & Error.Text & " in Ask_Kill")
 
 End
 
 Private Sub Emit(sPath As String, sIface As String, sName As String, sSignature As String, aArgs As Variant[])
 
   Try DBus.Session._SendSignal(sPath, sIface, sName, sSignature, aArgs)
-  If Error Then Note("signal " & sName & " not sent: " & Error.Text)
+  If Error Then Problem("signal " & sName & " not sent: " & Error.Text)
 
 End
 
@@ -1068,7 +1113,7 @@ Inherits DBusObject
   End
 
   Public Sub org_gnome_SessionManager_InitializationError(Message As String, Fatal As Boolean)
-    MMain.Note("a program could not start: " & Message)
+    MMain.Problem("a program could not start: " & Message)
   End
 
   Public Function org_gnome_SessionManager_IsAutostartConditionHandled(Condition As String) As Boolean

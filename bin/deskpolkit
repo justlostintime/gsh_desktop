@@ -99,6 +99,9 @@ Private $bRegistered As Boolean
 Private $aQueue As New AuthRequest[]                    ' requests waiting, the first one is shown
 Private $hShown As AuthBox
 
+Private $sLogLevel As String                            ' Log/Level as last read (LogLevel)
+Private $sLogStamp As String                            ' desktop.conf's date then
+
 Public Sub Main()
 
   Dim bQuit As Boolean
@@ -180,12 +183,12 @@ Private Sub Connect() As Boolean
   dbus_error_init($pErr)
   $pConn = dbus_bus_get_private(1, $pErr)               ' 1: the system bus
   If Not $pConn Then
-    Note("no system bus: " & ErrorText())
+    Problem("no system bus: " & ErrorText())
     Return False
   Endif
   dbus_connection_set_exit_on_disconnect($pConn, 0)
   dbus_bus_add_match($pConn, "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='" & Authority & "'", $pErr)
-  If ErrorText() Then Note("polkit's restarts will not be followed: " & ErrorText())
+  If ErrorText() Then Problem("polkit's restarts will not be followed: " & ErrorText())
   Return Register()
 
 End
@@ -236,9 +239,9 @@ Private Sub Register() As Boolean
   If Not pReply Then
     sError = ErrorText()                                ' reading it clears it
     If InStr(sError, "already exists") Then
-      Note("another password box is the agent of this session already (" & sError & "): stop it first")
+      Problem("another password box is the agent of this session already (" & sError & "): stop it first")
     Else
-      Note("polkit refused the agent: " & sError)
+      Problem("polkit refused the agent: " & sError)
     Endif
     Return False
   Endif
@@ -338,7 +341,7 @@ Public Sub Poll_Timer()
 
   If Not $pConn Then Return
   If dbus_connection_read_write($pConn, 0) = 0 Then
-    Note("the system bus went away: connecting again in 5 s")
+    Problem("the system bus went away: connecting again in 5 s")
     Disconnect()
     Return
   Endif
@@ -357,7 +360,7 @@ Public Sub Poll_Timer()
   Loop
 
 Catch                                                   ' an error here must not end the agent (nor show a box)
-  Note("error: " & Error.Text & " (" & Error.Where & ")")
+  Problem("error: " & Error.Text & " (" & Error.Where & ")")
 
 End
 
@@ -557,7 +560,7 @@ Public Sub ShowNext()
   hReq = $aQueue[0]
   Try $hShown = New AuthBox(hReq, Colours())
   If Error Then
-    Note("the box failed: " & Error.Text & " (" & Error.Where & "): refused " & hReq.Action)
+    Problem("the box failed: " & Error.Text & " (" & Error.Where & "): refused " & hReq.Action)
     $hShown = Null
     Answer(hReq, False)
     ShowNext()
@@ -632,7 +635,49 @@ Private Sub Colours() As Integer[]
 
 End
 
+'' An ordinary line of the log: written only when Log/Level is all
 Public Sub Note(sText As String)
+
+  If LogLevel() = "all" Then WriteLog(sText)
+
+End
+
+'' A problem (an error, a failure, a crash): written unless Log/Level is off
+Public Sub Problem(sText As String)
+
+  If LogLevel() <> "off" Then WriteLog(sText)
+
+End
+
+'' Log/Level in ~/.gshdesktop/config/desktop.conf: off, errors (the default) or all. Read again when the file changes
+Private Sub LogLevel() As String
+
+  Dim sFile As String = User.Home &/ ".gshdesktop/config/desktop.conf"
+  Dim sStamp, sLine, sSection, sValue As String
+
+  Try sStamp = CStr(Stat(sFile).LastModified)
+  If $sLogLevel And If sStamp = $sLogStamp Then Return $sLogLevel
+  $sLogStamp = sStamp
+  $sLogLevel = "errors"
+  If Not sStamp Then Return $sLogLevel
+  For Each sLine In Split(File.Load(sFile), "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      sSection = sLine
+    Else If sSection = "[Log]" And If sLine Begins "Level=" Then
+      sValue = LCase(Replace(Mid(sLine, 7), "\"", ""))
+      If sValue = "off" Or If sValue = "all" Then $sLogLevel = sValue
+    Endif
+  Next
+  Return $sLogLevel
+
+Catch
+  Return "errors"
+
+End
+
+'' The line itself, in the log (and on the terminal)
+Private Sub WriteLog(sText As String)
 
   Dim hLog As File
 
@@ -994,7 +1039,7 @@ Class AuthBox
       $sBuffer = Mid($sBuffer, iEnd + 1)
     Loop
 Catch
-    MMain.Note("error in the box: " & Error.Text & " (" & Error.Where & ")")
+    MMain.Problem("error in the box: " & Error.Text & " (" & Error.Where & ")")
     Finish(False)
 
   End
@@ -1036,7 +1081,7 @@ Catch
     $hOk.Enabled = False
     ShowInfo("")
 Catch
-    MMain.Note("error in the box: " & Error.Text & " (" & Error.Where & ")")
+    MMain.Problem("error in the box: " & Error.Text & " (" & Error.Where & ")")
     Finish(False)
 
   End
@@ -1056,7 +1101,7 @@ Catch
     ShowInfo("")
     StartHelper()
 Catch
-    MMain.Note("error in the box: " & Error.Text & " (" & Error.Where & ")")
+    MMain.Problem("error in the box: " & Error.Text & " (" & Error.Where & ")")
     Finish(False)
 
   End

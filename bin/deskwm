@@ -256,6 +256,9 @@ Private $fMenuOpened As Float
 
 ' ---------------------------------------------------------------- start and end
 
+Private $sLogLevel As String                            ' Log/Level as last read (LogLevel)
+Private $sLogStamp As String                            ' desktop.conf's date then
+
 Public Sub Main()
 
   Dim i As Integer
@@ -347,7 +350,7 @@ Private Sub SessionRegister()
   Note("registered with the session manager (" & $sSmClient & ")")
 
 Catch
-  Note("the session manager did not take us: " & Error.Text)
+  Problem("the session manager did not take us: " & Error.Text)
 
 End
 
@@ -362,7 +365,7 @@ Public Sub SmWatch_Message()
   End Select
 
 Catch
-  Note("error: " & Error.Text & " in SmWatch_Message")
+  Problem("error: " & Error.Text & " in SmWatch_Message")
 
 End
 
@@ -376,7 +379,7 @@ Private Sub Run()
       XNextEvent($pDisplay, $pEvent)
       Try Dispatch($pEvent)
       If Error Then
-        Note("error: " & Error.Text & " at " & Error.Where & " (event " & CStr(Int@($pEvent)) & ", window " & Hex$(Long@($pEvent + 32)) & ", key " & CStr(Int@($pEvent + 84)) & ", state " & CStr(Int@($pEvent + 80)) & ", switching " & CStr($bSwitching) & ", menu " & Hex$($iMenuWin) & ", active " & If($hActive, "yes", "no") & ")")
+        Problem("error: " & Error.Text & " at " & Error.Where & " (event " & CStr(Int@($pEvent)) & ", window " & Hex$(Long@($pEvent + 32)) & ", key " & CStr(Int@($pEvent + 84)) & ", state " & CStr(Int@($pEvent + 80)) & ", switching " & CStr($bSwitching) & ", menu " & Hex$($iMenuWin) & ", active " & If($hActive, "yes", "no") & ")")
         ' the grabs are let go, the switcher and the menu ended, so a fault never keeps the keyboard
         XUngrabKeyboard($pDisplay, $iTime)
         XUngrabPointer($pDisplay, $iTime)
@@ -1549,7 +1552,7 @@ Public Sub Screens_Timer()
 
 
 Catch
-  Note("error: " & Error.Text & " in Screens_Timer")
+  Problem("error: " & Error.Text & " in Screens_Timer")
 End
 
 Private Sub ScreensChanged()
@@ -2563,7 +2566,7 @@ Public Sub Watch_Read()
 
 
 Catch
-  Note("error: " & Error.Text & " in Watch_Read")
+  Problem("error: " & Error.Text & " in Watch_Read")
 End
 
 Public Sub Watch_Kill()
@@ -2579,7 +2582,7 @@ Public Sub Regrab_Timer()
 
 
 Catch
-  Note("error: " & Error.Text & " in Regrab_Timer")
+  Problem("error: " & Error.Text & " in Regrab_Timer")
 End
 
 Private Sub KeyPress(pEv As Pointer)
@@ -2961,7 +2964,7 @@ Private Sub RunCommand(sCommand As String)
   sCommand = Trim(sCommand)
   If Not sCommand Then Return
   Try Exec ["setsid", "-f", "env", "-C", User.Home, "sh", "-c", sCommand]
-  If Error Then Note("cannot run " & sCommand & ": " & Error.Text)
+  If Error Then Problem("cannot run " & sCommand & ": " & Error.Text)
 
 End
 
@@ -3086,7 +3089,7 @@ Public Sub SwitchShow_Timer()
 
 
 Catch
-  Note("error: " & Error.Text & " in SwitchShow_Timer")
+  Problem("error: " & Error.Text & " in SwitchShow_Timer")
 End
 
 Private Sub ShowSwitcher()
@@ -3729,7 +3732,7 @@ Public Sub Colours_Read()
 
 
 Catch
-  Note("error: " & Error.Text & " in Colours_Read")
+  Problem("error: " & Error.Text & " in Colours_Read")
 End
 
 Public Sub Colours_Kill()
@@ -3745,7 +3748,7 @@ Public Sub Colours_Kill()
 
 
 Catch
-  Note("error: " & Error.Text & " in Colours_Kill")
+  Problem("error: " & Error.Text & " in Colours_Kill")
 End
 
 '' Every 2 seconds: the colour mode changed (deskd's settings file)?
@@ -3760,7 +3763,7 @@ Public Sub Look_Timer()
 
 
 Catch
-  Note("error: " & Error.Text & " in Look_Timer")
+  Problem("error: " & Error.Text & " in Look_Timer")
 End
 
 Private Sub DeskMode() As String
@@ -4002,7 +4005,49 @@ Private Sub SignalRunning(sSignal As String) As Boolean
 
 End
 
+'' An ordinary line of the log: written only when Log/Level is all
 Private Sub Note(sText As String)
+
+  If LogLevel() = "all" Then WriteLog(sText)
+
+End
+
+'' A problem (an error, a failure, a crash): written unless Log/Level is off
+Private Sub Problem(sText As String)
+
+  If LogLevel() <> "off" Then WriteLog(sText)
+
+End
+
+'' Log/Level in ~/.gshdesktop/config/desktop.conf: off, errors (the default) or all. Read again when the file changes
+Private Sub LogLevel() As String
+
+  Dim sFile As String = User.Home &/ ".gshdesktop/config/desktop.conf"
+  Dim sStamp, sLine, sSection, sValue As String
+
+  Try sStamp = CStr(Stat(sFile).LastModified)
+  If $sLogLevel And If sStamp = $sLogStamp Then Return $sLogLevel
+  $sLogStamp = sStamp
+  $sLogLevel = "errors"
+  If Not sStamp Then Return $sLogLevel
+  For Each sLine In Split(File.Load(sFile), "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      sSection = sLine
+    Else If sSection = "[Log]" And If sLine Begins "Level=" Then
+      sValue = LCase(Replace(Mid(sLine, 7), "\"", ""))
+      If sValue = "off" Or If sValue = "all" Then $sLogLevel = sValue
+    Endif
+  Next
+  Return $sLogLevel
+
+Catch
+  Return "errors"
+
+End
+
+'' The line itself, in the log (and on the terminal)
+Private Sub WriteLog(sText As String)
 
   Dim hLog As File
   Dim sDir As String = User.Home &/ ".gshdesktop"
