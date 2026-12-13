@@ -26,7 +26,7 @@
 ' Not done: the old X session protocol (XSMP: SESSION_MANAGER; programs run without it), saving the session, the
 ' Presence interface, inhibitors for suspend.
 '
-' Usage:  desksession            run the session (the login screen's "gsh desktop (desksession)")
+' Usage:  desksession            run the session (the login screen's "gsh desktop")
 '         desksession --help
 '
 ' Settings, ~/.gshdesktop/config/desksession.conf:

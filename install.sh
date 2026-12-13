@@ -1,6 +1,7 @@
 #!/bin/bash
-# Install the gsh desktop for this user. The login screen then offers two desktops: "gsh desktop" (ours) and "MATE"
-# (MATE's own, as it was). Both start mate-session; deskchoose runs each program in its own kind of session only.
+# Install the gsh desktop for this user. The login screen then offers two desktops: "gsh desktop" (ours, with its own
+# session manager desksession) and "MATE" (MATE's own, as it was, with mate-session); deskchoose runs each program in
+# its own kind of session only.
 #
 #   bin/*                        -> ~/.local/bin
 #   share/icons/gsh-desktop.svg  -> ~/.local/share/icons/hicolor/scalable/apps, the gsh logo as the icon gsh-desktop
@@ -20,8 +21,8 @@
 #                                   caja without its desktop, in the gsh desktop session; marco and caja in the MATE one
 #   share/dbus/*.service         -> ~/.local/share/dbus-1/services: D-Bus starts the notification pop-ups at the
 #                                   first notification: desknotify in the gsh desktop session, MATE's in the MATE one
-#   share/xsessions/*.desktop: the "gsh desktop" choices at the login screen (with mate-session; with desksession,
-#                                   while it is tried), and the gsh logo as their icon
+#   share/xsessions/*.desktop: the "gsh desktop" choice at the login screen (desksession, the gsh desktop's own
+#                                   session manager), and the gsh logo as its icon
 #                                   there (slick-greeter's badges). Only root may install them, so install.sh prints
 #                                   the sudo commands that do
 #
@@ -51,7 +52,7 @@ KEEP="$HOME/.gshdesktop"                                # what was there before,
 COMPONENTS=org.mate.session.required-components
 MATEONLY="mate-settings-daemon mate-screensaver mate-power-manager mate-volume-control-status-icon nm-applet polkit-mate-authentication-agent-1"
 MATEPANEL="$AUTO/gsh-mate-panel.desktop"
-XSESSIONS=/usr/share/xsessions                          # the login screen's choices: gshdesktop.desktop, gshdesktop-session.desktop
+XSESSIONS=/usr/share/xsessions                          # the login screen's choice: gshdesktop.desktop
 BADGES=/usr/share/slick-greeter/badges                 # the login screen's session icons (Linux Mint's slick-greeter)
 
 if [ "$1" = "--uninstall" ]; then
