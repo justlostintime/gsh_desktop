@@ -158,7 +158,7 @@ Private $pDisplay As Pointer
 Private $iScreen As Integer
 Private $iRoot As Long
 Private $aEdgeWins As New Long[]                        ' the outline of where a window dragged to a screen's edge goes
-Private $sSmClient As String                            ' our client of the session manager (mate-session), when it started us
+Private $sSmClient As String                            ' our client of the session manager (desksession or mate-session), when it started us
 Private $hSmWatch As DBusObserver                       ' its signals to us: QueryEndSession, EndSession, CancelEndSession, Stop
 Private $iCheck As Long                                 ' our own window: the WM_S0 owner, _NET_SUPPORTING_WM_CHECK
 Private $iNoFocus As Long                               ' shown off the screen: holds the focus when no window has it
@@ -331,7 +331,7 @@ Public Sub Application_Signal(iSignal As Integer)
 
 End
 
-'' Started by the session manager (mate-session: DESKTOP_AUTOSTART_ID): registered with it over D-Bus, as a window
+'' Started by the session manager (desksession or mate-session: DESKTOP_AUTOSTART_ID): registered with it over D-Bus, as a window
 '' manager must be: it waits for that before it starts the rest of the session (30 seconds, else). Logging out, it
 '' asks whether we may end: yes. The id is not passed on to the programs we start
 Private Sub SessionRegister()

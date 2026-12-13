@@ -5,10 +5,10 @@
 #   deskchoose --gsh PROGRAM [ARGS...] [--mate PROGRAM [ARGS...]]
 #   deskchoose --mate PROGRAM [ARGS...]
 #
-# The program of this session's kind takes deskchoose's process (exec), so mate-session or D-Bus sees the program
-# itself; with none for this kind it ends at once, quietly. Used by the autostart entries (ours: --gsh only; MATE's
-# panel, settings daemon, screensaver, power manager, volume and network icons: --mate only), the file manager of
-# the session and the notification service (both)
+# The program of this session's kind takes deskchoose's process (exec), so the session manager or D-Bus sees the
+# program itself; with none for this kind it ends at once, quietly. Used by the autostart entries (ours: --gsh only;
+# MATE's settings daemon, screensaver, power manager, volume and network icons, password box: --mate only) and the
+# notification service (both)
 #
 # Copyright (C) 2026 Brian G - part of gsh_desktop, GNU General Public License version 2 or later, see LICENSE
 # SPDX-License-Identifier: GPL-2.0-or-later
