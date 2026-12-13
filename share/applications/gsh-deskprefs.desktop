@@ -1,0 +1,12 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+[Desktop Entry]
+Type=Application
+Name=gsh Settings
+GenericName=Settings
+Comment=The gsh desktop's settings: drives plugged in, and more to come
+Exec=@BINDIR@/deskprefs
+Icon=preferences-system
+Terminal=false
+OnlyShowIn=GSH;
+Categories=Settings;
+Keywords=settings;preferences;drives;usb;mount;gsh;

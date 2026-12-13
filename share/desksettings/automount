@@ -5,11 +5,16 @@
 ' hot-plugged drives, never the internal disks) and does not mark to be ignored (HintIgnore: boot partitions...) is
 ' mounted when it appears, opened in the default file manager (gio open: Dolphin, caja...) and announced by a
 ' notification with an Eject button. Eject unmounts every file system of that drive and powers it off: then it may
-' be pulled out. At the start (login) the drives already plugged in are mounted silently: no window, no notification,
-' no password asked.
+' be pulled out. At the start (login) the drives already plugged in are mounted without a notification or a password
+' asked, and opened only when AtLoginOpen says so.
 '
-' MATE's settings, as caja follows them: org.mate.media-handling automount (mount them) and automount-open (open
-' them), read each time. An encrypted drive (LUKS) is not unlocked: the file manager asks for its passphrase.
+' Its settings, in ~/.gshdesktop/config/desksettings.conf, section [automount], read each time (the gsh Settings
+' window's Drives page sets them; MATE's own media-handling settings stay MATE's):
+'   Mount     True    mount drives when they are plugged in
+'   Open      False   and open each one in the default file manager; else the notification's Open button does
+'   AtLogin   True    mount the drives already plugged in at login (no notification)
+'   AtLoginOpen False and open each of those in the default file manager
+' An encrypted drive (LUKS) is not unlocked: the file manager asks for its passphrase.
 '
 ' udisks2 is watched through gb.dbus (its InterfacesAdded signal, its object list at the start); mounting, unmounting
 ' and powering off run udisksctl as a process, so a slow drive or a password box never holds up desksettings.
@@ -31,7 +36,6 @@ Private Const Service As String = "org.freedesktop.UDisks2"
 Private Const Root As String = "/org/freedesktop/UDisks2"
 Private Const BlockIface As String = "org.freedesktop.UDisks2.Block"
 Private Const FsIface As String = "org.freedesktop.UDisks2.Filesystem"
-Private Const Schema As String = "org.mate.media-handling"
 
 Private $hHost As Object
 Private $hWatch As Object                               ' DBusObserver: InterfacesAdded
@@ -83,7 +87,7 @@ Public Function Drives() As String
     If Not sWhy Then sWhy = "would be mounted"
     sText &= File.Name(cAll.Key) & "  " & Label(cIfaces) & "  (" & CStr(cIfaces[BlockIface]["IdType"]) & "): " & sWhy & "\n"
   Next
-  sText &= "automount " & Gs(Schema, "automount") & ", automount-open " & Gs(Schema, "automount-open") & "\n"
+  If $hHost Then sText &= "Mount " & CStr($hHost.Setting("Mount", True)) & ", Open " & CStr($hHost.Setting("Open", False)) & ", AtLogin " & CStr($hHost.Setting("AtLogin", True)) & ", AtLoginOpen " & CStr($hHost.Setting("AtLoginOpen", False)) & "\n"
   Return sText
 
 End
@@ -152,7 +156,7 @@ Private Sub MountPresent()
   Dim cAll, cIfaces As Collection
   Dim vObj As Variant
 
-  If Gs(Schema, "automount") <> "true" Then Return
+  If Not $hHost.Setting("AtLogin", True) Then Return
   cAll = Objects()
   If Not cAll Then Return
   For Each vObj In cAll
@@ -183,7 +187,7 @@ Public Sub Watch_Message()
     cIfaces = cAll[sPath]
   Endif
   If Excluded(cIfaces) Then Return
-  If Gs(Schema, "automount") <> "true" Then Return
+  If Not $hHost.Setting("Mount", True) Then Return
   Mount(sPath, cIfaces, False)
 
 Catch
@@ -234,8 +238,11 @@ Public Sub Mounted_Kill()
     Return
   Endif
   $hHost.Log("mounted " & aTag[1] & " at " & sMount)
-  If aTag[3] = "True" Then Return                       ' at the start: silently
-  If Gs(Schema, "automount-open") = "true" Then Exec ["setsid", "-f", "gio", "open", sMount]
+  If aTag[3] = "True" Then                              ' at the start: no notification
+    If $hHost.Setting("AtLoginOpen", False) Then Exec ["setsid", "-f", "gio", "open", sMount]
+    Return
+  Endif
+  If $hHost.Setting("Open", False) Then Exec ["setsid", "-f", "gio", "open", sMount]
   Announce(aTag[1], sMount, aTag[2])
 
 Catch
@@ -347,16 +354,5 @@ Public Sub Ejected_Kill()
 
 Catch
   $hHost.Problem("error: " & Error.Text & " in Ejected_Kill")
-
-End
-
-Private Sub Gs(sSchema As String, sKey As String) As String
-
-  Dim sOut As String
-
-  Try Exec ["gsettings", "get", sSchema, sKey] To sOut
-  sOut = Trim(sOut)
-  If Len(sOut) >= 2 And If Left(sOut) = "'" And If Right(sOut) = "'" Then sOut = Mid(sOut, 2, Len(sOut) - 2)
-  Return sOut
 
 End

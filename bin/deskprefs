@@ -1,0 +1,350 @@
+#!/usr/bin/env -S gsh -u --
+' deskprefs: the gsh Settings window of the gsh desktop. A list of pages on the left, the page picked on the right;
+' each change takes effect at once (no Apply). Its pages:
+'   Drives    drives plugged in: mount them, and open them in the default file manager; the same for those
+'             already plugged in at login
+'             (desksettings' automount plugin; ~/.gshdesktop/config/desksettings.conf, section [automount])
+'
+' Settings MATE's tools also change (mouse, keyboard, fonts...) will stay in MATE's settings store, shared by the two
+' desktops; the gsh desktop's own ones are in ~/.gshdesktop/config.
+'
+' Usage:  deskprefs [segment]     the window (a second start brings the open one forward)
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+ClassRef Shm
+ClassRef ShmMem
+Use "gb.gtk3", "gb.desktop", "gb.settings", "westwood.shmmem:2.4", "gb.signal"
+
+' X errors: GTK ends the program on one it did not expect. A handler of our own ignores them (libc's getpid has the
+' right form and does nothing); GTK puts its own back in place for the errors it checks
+Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
+Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+
+Private Const Modes As String = "dark,light,system"
+Private Const Pages As String = "Drives"
+Private Const ListWidth As Integer = 170
+Private Const Pad As Integer = 16
+
+Private $sSegment As String
+Private $sPidFile As String
+Private $bAttached As Boolean
+Private $hWin As Window
+Private $hList As ListBox
+Private $hPage As Panel                                 ' the page shown, rebuilt for each
+Private $bFilling As Boolean                            ' a CheckBox raises Click when its Value is set from here
+
+' the Drives page
+Private $hMount As CheckBox
+Private $hAtLogin As CheckBox
+Private $hOpen As CheckBox
+Private $hDrivesMore As Panel                           ' Open, shown only while Mount is on
+Private $hLoginOpen As CheckBox
+Private $hLoginMore As Panel                            ' its Open, shown only while AtLogin is on
+
+Public Sub Main()
+
+  Dim i As Integer
+
+  XSetErrorHandler(dlsym(Null, "getpid"))            ' a closed window's X error does not end us
+
+  $sSegment = User.Name & "desk"
+  If Env["DESKPREFS_MODE"] = "" Then Env["DESKPREFS_SYSTEM_THEME"] = Env["GTK_THEME"]
+  i = 1                                                 ' Args[0] is the program
+  While i < Args.Count
+    Select Case Args[i]
+      Case "-h", "--help"
+        Print "deskprefs [segment]     the gsh Settings window"
+        Quit 0
+      Case Else
+        If Args[i] Begins "-" Then Fail("unknown option " & Args[i])
+        $sSegment = Args[i]
+    End Select
+    Inc i
+  Wend
+  $sPidFile = RunDir() &/ "deskprefs-" & $sSegment & ".pid"
+  If SignalRunning("USR1") Then Quit 0                 ' the open one comes forward
+  If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+
+  Attach()
+  Themed(Mode())
+  File.Save($sPidFile, CStr(Application.Id) & "\n")
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGHUP].Catch
+  Signal[Signal.SIGUSR1].Catch
+
+  MakeWindow()
+  $hList.Index = 0
+  ShowPage(0)
+  $hWin.Show()
+  $hWin.Activate()
+
+End
+
+' ---------------------------------------------------------------- the window
+
+Private Sub MakeWindow()
+
+  Dim sPage As String
+
+  $hWin = New Window As "Win"
+  $hWin.Title = "gsh Settings"
+  $hWin.Arrangement = Arrange.Horizontal
+  $hWin.Resize(760, 460)
+
+  $hList = New ListBox($hWin) As "Pages"
+  $hList.Width = ListWidth
+  For Each sPage In Split(Pages)
+    $hList.Add(sPage)
+  Next
+
+  $hPage = New Panel($hWin)
+  $hPage.Expand = True
+  $hPage.Arrangement = Arrange.Vertical
+  $hPage.Padding = Pad
+  $hPage.Margin = True                                  ' Padding around the edges too, not only between the rows
+  $hPage.Spacing = True
+
+End
+
+Public Sub Pages_Click()
+
+  ShowPage($hList.Index)
+
+End
+
+Private Sub ShowPage(iPage As Integer)
+
+  $hPage.Children.Clear()
+  Select Case Split(Pages)[iPage]
+    Case "Drives"
+      DrivesPage()
+  End Select
+
+End
+
+'' A page's title and what it is about
+Private Sub Heading(sTitle As String, sAbout As String)
+
+  Dim hTitle As Label
+  Dim hAbout As TextLabel
+
+  hTitle = New Label($hPage)
+  hTitle.Text = sTitle
+  hTitle.Font = Font["+4,Bold"]
+  hTitle.Height = hTitle.Font.Height + 4
+  hAbout = New TextLabel($hPage)
+  hAbout.Text = Html$(sAbout)
+  hAbout.Wrap = True
+  hAbout.Height = hAbout.Font.RichTextHeight(hAbout.Text, $hWin.Width - ListWidth - 2 * Pad) + 4
+
+End
+
+Private Sub NewDriveCheck(hParent As Panel, sText As String) As CheckBox
+
+  Dim hCheck As CheckBox
+
+  hCheck = New CheckBox(hParent) As "DriveCheck"
+  hCheck.Text = sText
+  hCheck.Height = 28
+  If hParent.Arrangement = Arrange.Horizontal Then hCheck.Expand = True   ' (in a column, Expand would stretch it down)
+  Return hCheck
+
+End
+
+'' A row with a space in front: what goes in it is under the setting above
+Private Sub Indented(hParent As Panel) As Panel
+
+  Dim hRow, hSpace As Panel
+
+  hRow = New Panel(hParent)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Height = 28
+  hSpace = New Panel(hRow)
+  hSpace.Width = 24
+  Return hRow
+
+End
+
+' ---------------------------------------------------------------- Drives
+
+Private Sub DrivesPage()
+
+  Dim hConf As Settings = DriveSettings()
+
+  Heading("Drives", "USB sticks, SD cards and external disks, when they are plugged in. Every partition on the drive that can be mounted is mounted (not those the system marks to be left alone, such as boot partitions), each announced by a notification with Open and Eject: eject the drive there before you pull it out.")
+  $bFilling = True
+  $hMount = NewDriveCheck($hPage, "Mount drives when they are plugged in")
+  $hMount.Value = hConf["automount/Mount", True]
+  $hDrivesMore = Indented($hPage)
+  $hOpen = NewDriveCheck($hDrivesMore, "Open them in the default file manager")
+  $hOpen.Value = hConf["automount/Open", False]
+  $hDrivesMore.Visible = $hMount.Value
+  $hAtLogin = NewDriveCheck($hPage, "Mount the drives already plugged in at login")
+  $hAtLogin.Value = hConf["automount/AtLogin", True]
+  $hLoginMore = Indented($hPage)
+  $hLoginOpen = NewDriveCheck($hLoginMore, "Open them in the default file manager")
+  $hLoginOpen.Value = hConf["automount/AtLoginOpen", False]
+  $hLoginMore.Visible = $hAtLogin.Value
+  $bFilling = False
+
+End
+
+Public Sub DriveCheck_Click()
+
+  Dim hConf As Settings
+
+  If $bFilling Then Return
+  hConf = DriveSettings()
+  hConf["automount/Mount"] = $hMount.Value
+  hConf["automount/AtLogin"] = $hAtLogin.Value
+  hConf["automount/Open"] = $hOpen.Value
+  hConf["automount/AtLoginOpen"] = $hLoginOpen.Value
+  hConf.Save()
+  $hDrivesMore.Visible = $hMount.Value                  ' each Open only while its mounting is on
+  $hLoginMore.Visible = $hAtLogin.Value
+
+Catch
+  Message.Error("The drive settings could not be saved: " & Error.Text)
+
+End
+
+'' desksettings' settings file, where its automount plugin reads them
+Private Sub DriveSettings() As Settings
+
+  Dim sName As String = "desksettings.conf"
+
+  If $sSegment <> User.Name & "desk" Then sName = "desksettings-" & $sSegment & ".conf"
+  Return New Settings(User.Home &/ ".gshdesktop/config" &/ sName, "gsh desktop settings")
+
+End
+
+' ---------------------------------------------------------------- colours, the running copy, the end
+
+Private Sub RunDir() As String
+
+  If Env["XDG_RUNTIME_DIR"] Then Return Env["XDG_RUNTIME_DIR"]
+  Return File.Dir(Temp$())
+
+End
+
+Private Sub Attach() As Boolean
+
+  If $bAttached Then Return True
+  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Return False   ' attaching to a missing segment crashes the JIT
+  Try Shm.Begin($sSegment, 0, 0, "", True)
+  If Error Then Return False
+  $bAttached = True
+  Return True
+
+End
+
+Private Sub Mode() As String
+
+  Dim sMode As String
+
+  If $bAttached And If Shm.Exist("deskmode") Then Try sMode = Shm["deskmode"]
+  If Not Split(Modes).Exist(sMode) Then sMode = "dark"
+  Return sMode
+
+End
+
+'' The colours come from GTK_THEME, which GTK reads only at start: another mode starts the program again
+Private Sub Themed(sMode As String)
+
+  If Env["DESKPREFS_MODE"] = sMode Then Return
+  Env["DESKPREFS_MODE"] = sMode
+  Select Case sMode
+    Case "dark"
+      Env["GTK_THEME"] = "Adwaita:dark"
+    Case "light"
+      Env["GTK_THEME"] = "Adwaita"
+    Case Else
+      Env["GTK_THEME"] = Env["DESKPREFS_SYSTEM_THEME"]
+  End Select
+  Restart()
+
+End
+
+'' exec in the same pid, with the new environment
+Private Sub Restart()
+
+  Dim aArgs, aDirs As String[]
+  Dim sDir As String
+  Dim pArgv As Pointer
+  Dim i As Integer
+
+  If $bAttached Then Shm.End(False)
+  aDirs = [Application.TempDir]
+  If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))
+  For Each sDir In aDirs
+    If sDir Ends "/" & CStr(Application.Id) Then Try Exec ["rm", "-rf", sDir] Wait
+  Next
+  aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
+  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
+  For i = 0 To aArgs.Max
+    Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
+  Next
+  Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
+  execv("/proc/self/exe", pArgv)
+  Fail("cannot start again")
+
+End
+
+Private Sub SignalRunning(sSignal As String) As Boolean
+
+  Dim sPid As String
+
+  If Not Exist($sPidFile) Then Return False
+  sPid = Trim(File.Load($sPidFile))
+  If sPid = CStr(Application.Id) Then Return False      ' ourselves, started again with other colours
+  If Not Exist("/proc" &/ sPid) Then Return False
+  If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "deskprefs") = 0 Then Return False
+  If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
+  Return True
+
+End
+
+Public Sub Application_Signal(iSignal As Integer)
+
+  If iSignal = Signal.SIGUSR1 Then                      ' started again: this one comes forward
+    If $hWin Then
+      $hWin.Show()
+      $hWin.Activate()
+    Endif
+    Return
+  Endif
+  Finish()
+  Quit 0
+
+End
+
+Public Sub Win_Close()
+
+  Finish()
+
+End
+
+Private Sub Finish()
+
+  If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
+  If $bAttached Then
+    $bAttached = False
+    Try Shm.End(False)
+  Endif
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "deskprefs: "; sText
+  Quit 1
+
+End

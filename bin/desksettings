@@ -77,6 +77,8 @@ Private $bEnded As Boolean
 Private $sLogLevel As String                            ' Log/Level as last read (LogLevel)
 Private $sLogStamp As String                            ' desktop.conf's date then
 
+Private $sConfStamp As String                          ' the settings file's date when last read (Reread)
+
 Public Sub Main()
 
   Dim i As Integer
@@ -417,14 +419,29 @@ End
 
 Public Sub Setting(sKey As String, vDefault As Variant) As Variant
 
+  Reread()
   Return $hConf[sKey, vDefault]
 
 End
 
 Public Sub SaveSetting(sKey As String, vValue As Variant)
 
+  Reread()
   $hConf[sKey] = vValue
   $hConf.Save()
+  Try $sConfStamp = CStr(Stat($hConf.Path).LastModified)
+
+End
+
+'' The settings file changed (the gsh Settings window wrote it): read again, so it is followed and not overwritten
+Private Sub Reread()
+
+  Dim sStamp As String
+
+  Try sStamp = CStr(Stat($hConf.Path).LastModified)
+  If sStamp = $sConfStamp Then Return
+  If $sConfStamp Then $hConf.Reload()
+  $sConfStamp = sStamp
 
 End
 
