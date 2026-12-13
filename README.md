@@ -93,7 +93,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   - Drives: mount drives when plugged in (and open them in the default file manager), mount those plugged in at
     login (and open them): the automount plugin's settings.
   - Appearance: the colour mode, the programs' theme, window frames, icons, pointer and its size, the fonts and
-    their smoothing, hinting and DPI, the desktop background (picture, how it is placed, colour).
+    their smoothing, hinting and DPI, the desktop background: for all screens or one (a picture of its own), the
+    picture (None: a colour, a picture, Choose a picture...), how it is placed (a first picture stretched), the
+    background colour when there is no picture. Colours are chosen in a pop-up with a light frame.
   - Windows: the number of workspaces, the title bar's double click, the key for moving windows with the mouse.
   - Mouse and Touchpad: left-handed, speed, acceleration, middle click, double click, drag threshold; the touchpad
     section only when there is one.
@@ -213,7 +215,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   finds it before the system's: in the gsh desktop D-Bus starts desknotify, in MATE mate-notification-daemon
   (through deskchoose: D-Bus has one file for every session).
 - `bin/deskicons` - the desktop: one window under all others across every screen, with the background (MATE's
-  background settings: colour, picture and how it is placed) and an icon for each file of your Desktop folder,
+  background settings: colour, picture and how it is placed; any screen can have a picture of its own, by its
+  connector: `Picture/<connector>` (a file, or `none`: the colour) and `Placed/<connector>` (default stretched) in
+  `config/deskicons.conf`, set on gsh Settings' Appearance page) and an icon for each file of your Desktop folder,
   plus Computer, Home, Network and Trash. It replaces caja's desktop (turned off in MATE's settings,
   `show-desktop-icons`). Icons sit on a grid and never under a panel: the space docks reserve is kept free, and an icon that
   ends up there (a panel moved, a screen gone) moves to the nearest free place. A click selects (Ctrl adds), a
