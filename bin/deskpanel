@@ -183,6 +183,10 @@ Private $sDeskdGaveUp As String                         ' the pid it died with w
 Private $hTick As Timer
 Private $sLayout As String                              ' the screens' places and sizes when the panel was placed
 Private $sLayoutSeen As String                          ' a different layout seen at the last tick
+Private $fLayoutSince As Float                          ' since when (Timer)
+Private Const LayoutHold As Integer = 10                ' seconds a new layout must hold before the panel is placed again
+Private $sLogLevel As String                            ' Log/Level as last read (LogLevel)
+Private $sLogStamp As String                            ' desktop.conf's date then
 Private $sDrawn As String                               ' what the buttons show now: redraw only when it changes
 Private $bFilling As Boolean                            ' setting a toggle button's Value raises Click: not a user's click
 Private $bMenuOpen As Boolean                           ' a window button's menu is open: no redraw deletes that button
@@ -1322,13 +1326,20 @@ Public Sub Tick_Timer()
 
   Dim sLayout As String = Layout()
 
-  If sLayout <> $sLayout Then                           ' the screens changed (a layout set after the panel started,
-    If sLayout = $sLayoutSeen Then                      ' a screen plugged in): placed again, once it held for a second
-      Error "deskpanel: the screens changed (" & sLayout & "): placed again"
+  ' The screens changed (a layout set after the panel started, a screen plugged in): placed again once the new layout
+  ' held for LayoutHold seconds. A sleeping monitor can drop off and come back every few seconds (HDMI-A-0 here,
+  ' 2026-12-13): placed again each time, the panel restarted all night
+  If sLayout <> $sLayout Then
+    If sLayout <> $sLayoutSeen Then
+      $sLayoutSeen = sLayout
+      $fLayoutSince = Timer
+    Else If Timer - $fLayoutSince >= LayoutHold Then
+      Problem("the screens changed from " & $sLayout & " to " & sLayout & ": placed again")
       Restart()
       Return
     Endif
-    $sLayoutSeen = sLayout
+  Else
+    $sLayoutSeen = ""                                   ' back as it was: a flicker
   Endif
   If $bVertical Then
     $hClock.Text = Format(Now, "hh") & "\n" & Format(Now, "nn")   ' narrow: the time in two lines
@@ -3572,6 +3583,48 @@ Private Sub PointerHome()
 End
 
 '' The notifications of the desktop's segment call a method of an object: this one passes them on
+
+'' A problem, in ~/.gshdesktop/deskpanel.log: written unless Log/Level is off
+Private Sub Problem(sText As String)
+
+  Dim hLog As File
+
+  If LogLevel() = "off" Then Return
+  Try hLog = Open User.Home &/ ".gshdesktop/deskpanel.log" For Append
+  If hLog Then
+    Print #hLog, Format(Now, "yyyy-mm-dd hh:nn:ss"); " "; sText
+    Close #hLog
+  Endif
+
+End
+
+'' Log/Level in ~/.gshdesktop/config/desktop.conf: off, errors (the default) or all. Read again when the file changes
+Private Sub LogLevel() As String
+
+  Dim sFile As String = User.Home &/ ".gshdesktop/config/desktop.conf"
+  Dim sStamp, sLine, sSection, sValue As String
+
+  Try sStamp = CStr(Stat(sFile).LastModified)
+  If $sLogLevel And If sStamp = $sLogStamp Then Return $sLogLevel
+  $sLogStamp = sStamp
+  $sLogLevel = "errors"
+  If Not sStamp Then Return $sLogLevel
+  For Each sLine In Split(File.Load(sFile), "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      sSection = sLine
+    Else If sSection = "[Log]" And If sLine Begins "Level=" Then
+      sValue = LCase(Replace(Mid(sLine, 7), "\"", ""))
+      If sValue = "off" Or If sValue = "all" Then $sLogLevel = sValue
+    Endif
+  Next
+  Return $sLogLevel
+
+Catch
+  Return "errors"
+
+End
+
 Class PanelWatch
 
   Public Sub Changed(Name As String, Value As Variant, TimedOut As Boolean)
