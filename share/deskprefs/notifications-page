@@ -1,0 +1,62 @@
+' notifications-page - a page of the gsh Settings window (deskprefs): the notification pop-ups (desknotify): which
+' corner of the primary screen, how long they stay. Its settings file, ~/.gshdesktop/config/desknotify.conf, which
+' desknotify reads again when it changed. "Show a test" sends a notification through notify-send.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Private Const LabelWidth As Integer = 230
+
+Private $hHost As Object
+
+Public Sub PageName() As String
+
+  Return "Notifications"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+  Dim hButton As Button
+  Dim hSpin As SpinBox
+
+  $hHost = hHost
+  hHost.Heading("Notifications", "The messages programs show in a corner of the primary screen.")
+  hRow = hHost.Row(hHost.Page, "Corner", LabelWidth)
+  hHost.Combo(hRow, "Top right,Top left,Bottom right,Bottom left", "top-right,top-left,bottom-right,bottom-left", "conf", "desknotify", "Notify/Corner", "s", "top-right")
+  hRow = hHost.Row(hHost.Page, "A message stays", LabelWidth)
+  hSpin = hHost.Spin(hRow, 1, 120, "conf", "desknotify", "Notify/Seconds", "i", "seconds", 6)
+  hHost.Quietly(hSpin, Max(1, CInt(hHost.Conf("desknotify")["Notify/Timeout", 6000]) \ 1000))
+  hHost.Note(hHost.Page, "When the program does not say how long itself. Urgent messages stay until they are closed.")
+  hRow = hHost.Row(hHost.Page, "", LabelWidth)
+  hButton = New Button(hRow) As "Test"
+  hButton.Text = "Show a test message"
+  hButton.Width = 200
+  hButton.Foreground = Color.ButtonForeground           ' gb.gtk3 draws a button's own text dark under the pointer
+
+End
+
+'' The time is kept in milliseconds (Notify/Timeout): the page shows seconds
+Public Sub Changed(sKey As String)
+
+  Dim hConf As Settings
+
+  If sKey <> "Notify/Seconds" Then Return
+  hConf = $hHost.Conf("desknotify")
+  hConf["Notify/Timeout"] = CInt(hConf["Notify/Seconds", 6]) * 1000
+  hConf.Clear("Notify/Seconds")
+  hConf.Save()
+
+End
+
+Public Sub Test_Click()
+
+  $hHost.Start(["notify-send", "-i", "preferences-desktop", "A test message", "From the gsh Settings window"])
+
+End

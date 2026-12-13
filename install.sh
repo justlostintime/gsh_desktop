@@ -15,7 +15,7 @@
 #                                   (these two when turned on in the accessibility settings)
 #   share/desksettings/*         -> ~/.local/share/gsh-desktop/desksettings: desksettings' plugins
 #   share/deskprefs/*            -> ~/.local/share/gsh-desktop/deskprefs: the gsh Settings window's pages
-#   share/applications/*.desktop -> ~/.local/share/applications: menu entries (Screensaver, Displays), and the
+#   share/applications/*.desktop -> ~/.local/share/applications: menu entries (Screensaver, Displays: pages of gsh Settings), and the
 #                                   window manager desksession starts (its Session/Required): deskwm
 #   share/dbus/*.service         -> ~/.local/share/dbus-1/services: D-Bus starts the notification pop-ups at the
 #                                   first notification: desknotify in the gsh desktop session, MATE's in the MATE one
@@ -40,6 +40,7 @@ cd "$(dirname "$(readlink -f "$0")")"
 BIN="${XDG_BIN_HOME:-$HOME/.local/bin}"
 AUTO="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
 PROGRAMS=$(ls bin)
+GONEPROGRAMS="deskdisplay"                              # programs of earlier versions, now pages of gsh Settings
 ENTRIES=$(cd share && ls *.desktop)
 ICONS="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 SERVICES="${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services"
@@ -61,7 +62,7 @@ if [ "$1" = "--uninstall" ]; then
         [ -x "$BIN/$p" ] && "$BIN/$p" -q 2>/dev/null || true
     done
     [ -n "$XDG_RUNTIME_DIR" ] && [ -f "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid" ] && kill "$(cat "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid")" 2>/dev/null || true
-    for p in $PROGRAMS; do rm -f "$BIN/$p"; done
+    for p in $PROGRAMS $GONEPROGRAMS; do rm -f "$BIN/$p"; done
     for e in $ENTRIES; do rm -f "$AUTO/$e"; done
     for d in $DBUSFILES; do rm -f "$SERVICES/$d"; done
     for a in $APPFILES; do rm -f "$APPS/$a"; done
@@ -86,6 +87,7 @@ fi
 mkdir -p "$BIN" "$AUTO" "$SERVICES" "$APPS" "$PLUGINS" "$PAGES" "$KEEP" "$PORTALS"
 MATENOTIFY=$(grep -h '^Exec=' $(grep -l '^Name=org.freedesktop.Notifications' /usr/share/dbus-1/services/*.service 2>/dev/null) 2>/dev/null | head -1 | cut -d= -f2-)
 for p in $PROGRAMS; do install -m 755 "bin/$p" "$BIN/$p"; done
+for p in $GONEPROGRAMS; do rm -f "$BIN/$p"; done
 for e in $ENTRIES; do sed "s#@BINDIR@#$BIN#g" "share/$e" > "$AUTO/$e"; done
 for d in $DBUSFILES; do sed "s#@BINDIR@#$BIN#g; s#@MATENOTIFY@#$MATENOTIFY#g; s# --mate \$##" "share/dbus/$d" > "$SERVICES/$d"; done
 for a in $APPFILES; do sed "s#@BINDIR@#$BIN#g" "share/applications/$a" > "$APPS/$a"; done
@@ -104,6 +106,6 @@ for f in share/xsessions/*.desktop; do                   # each choice at the lo
     fi
 done
 echo "log out and choose \"gsh desktop\" or \"MATE\" at the login screen; the window list starts when you run it: $BIN/desklist &"
-command -v xrandr > /dev/null || echo "note: the Displays window (deskdisplay) and the screen layout need xrandr: sudo apt install x11-xserver-utils"
+command -v xrandr > /dev/null || echo "note: the Displays page of gsh Settings and the screen layout need xrandr: sudo apt install x11-xserver-utils"
 command -v picom > /dev/null || echo "note: the gsh desktop's compositor is picom: sudo apt install picom"
 command -v xsecurelock > /dev/null || echo "note: the gsh desktop locks the screen with xsecurelock: sudo apt install xsecurelock"

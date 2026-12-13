@@ -6,9 +6,10 @@
 ' the first time it is shown, so a page with an error leaves the others working. A page has:
 '   Public Sub PageName() As String                  its name in the list
 '   Public Sub Build(hHost As Object)                its controls, made in hHost.Page (a column); hHost is a PrefsHost
-' and may have Public Sub Leave() (another page is shown or the window closes). Pages are found in
-' ~/.gshdesktop/prefs, ~/.local/share/gsh-desktop/deskprefs, then share/deskprefs beside this program; the list
-' shows those of Order that exist, in that order.
+' and may have Public Sub PageLeave() (another page is shown or the window closes). Pages are found in
+' ~/.gshdesktop/prefs, ~/.local/share/gsh-desktop/deskprefs, then share/deskprefs beside this program, as
+' <name>-page (a script's class takes its file's name: a page called panel would clash with the class Panel); the
+' list shows those of Order that exist, in that order.
 '
 ' Settings MATE's tools also change (mouse, keyboard, fonts...) stay in MATE's settings store (gsettings), shared by
 ' the two desktops; the gsh desktop's own are in ~/.gshdesktop/config.
@@ -44,6 +45,7 @@ Private $sPidFile As String
 Private $bAttached As Boolean
 Private $hWin As Window
 Private $hList As ListBox
+Private $hMark As Timer                                 ' the faint logo drawn again after the window was sized
 Private $hScroll As ScrollView                          ' the page shown, scrolled when it is long
 Private $hPage As Panel
 Private $aNames As New String[]                         ' the pages listed: their file names
@@ -51,6 +53,7 @@ Private $cPages As New Collection                       ' name -> the page's obj
 Private $hShown As Object                               ' the page shown
 Private $sAsked As String                               ' --page
 Private $hFit As Timer
+Private $hReshow As Timer
 
 Public Sub Main()
 
@@ -102,6 +105,8 @@ Public Sub Main()
 
   $hFit = New Timer As "Fit"
   $hFit.Delay = 30
+  $hReshow = New Timer As "Reshow"
+  $hReshow.Delay = 10
   MakeWindow()
   $hWin.Show()
   $hWin.Activate()
@@ -122,6 +127,7 @@ Private Sub MakeWindow()
 
   $hList = New ListBox($hWin) As "Pages"
   $hList.Width = ListWidth
+  $hList.Background = Color.Transparent                ' the window's background, the logo, shows through
   For Each sName In Split(Order)
     If PagePath(sName) Then
       $aNames.Add(sName)
@@ -133,6 +139,46 @@ Private Sub MakeWindow()
   $hScroll.Expand = True
   $hScroll.ScrollBar = Scroll.Vertical
   $hScroll.Border = False
+
+  $hMark = New Timer As "Mark"
+  $hMark.Delay = 150
+  $hMark.Start()
+
+End
+
+'' The gsh logo, faint, over the whole window (centred, as wide or as high as the window, whichever is more): the
+'' window's background picture
+Public Sub Mark_Timer()
+
+  Dim hBack As Image
+  Dim hLogo As Image
+  Dim sLogo As String = LogoPath()
+  Dim iSize As Integer
+
+  $hMark.Stop()
+  If Not sLogo Then Return
+  iSize = Max($hWin.ClientWidth, $hWin.ClientHeight)
+  If iSize < 64 Then Return
+  hBack = New Image($hWin.ClientWidth, $hWin.ClientHeight, Color.Background)
+  hLogo = Image.Load(sLogo).Stretch(iSize, iSize)
+  Paint.Begin(hBack)
+  Paint.DrawImage(hLogo, ($hWin.ClientWidth - iSize) \ 2, ($hWin.ClientHeight - iSize) \ 2, iSize, iSize, 0.07)
+  Paint.End()
+  $hWin.Picture = hBack.Picture
+
+Catch
+  Problem("the logo: " & Error.Text)
+
+End
+
+'' The gsh logo: beside this script (share/icons), else the installed icon
+Private Sub LogoPath() As String
+
+  Dim sPath As String
+
+  For Each sPath In [File.Dir(File.Dir(ScriptPath())) &/ "share/icons/gsh-desktop.svg", Desktop.DataDir &/ "icons/hicolor/scalable/apps/gsh-desktop.svg", "/usr/share/icons/hicolor/scalable/apps/gsh-desktop.svg"]
+    If Exist(sPath) Then Return sPath
+  Next
 
 End
 
@@ -178,9 +224,10 @@ Private Sub ShowPage(iPage As Integer)
   Dim hPage As Object
   Dim hHost As PrefsHost
 
-  If $hShown Then Try $hShown.Leave()
+  If $hShown Then Try $hShown.PageLeave()
   $hShown = Null
   If $hPage Then $hPage.Delete()
+  $hScroll.Scroll(0, 0)                                 ' each page from its top
   $hPage = New Panel($hScroll)
   $hPage.Arrangement = Arrange.Vertical
   $hPage.Padding = Pad
@@ -214,6 +261,19 @@ End
 Public Sub Fit()
 
   $hFit.Restart()
+
+End
+
+Public Sub Reshow()
+
+  $hReshow.Restart()                                    ' after the event that asked: its control goes with the page
+
+End
+
+Public Sub Reshow_Timer()
+
+  $hReshow.Stop()
+  If $hList.Index >= 0 Then ShowPage($hList.Index)
 
 End
 
@@ -302,6 +362,7 @@ Private Sub PagePath(sName As String) As String
   Dim sPath As String
 
   If Env["XDG_DATA_HOME"] Then sData = Env["XDG_DATA_HOME"]
+  sName &= "-page"                                      ' (a script's class takes its file's name: "panel" would be Panel)
   For Each sPath In [User.Home &/ ".gshdesktop/prefs" &/ sName, sData &/ "gsh-desktop/deskprefs" &/ sName, File.Dir(File.Dir(ScriptPath())) &/ "share/deskprefs" &/ sName]
     If Exist(sPath) And If Not IsDir(sPath) Then Return sPath
   Next
@@ -497,6 +558,7 @@ End
 
 Public Sub Win_Resize()
 
+  If $hMark Then $hMark.Restart()
   If $hPage Then
     $hPage.Width = PageWidth()
     $hFit.Restart()
@@ -512,7 +574,7 @@ End
 
 Private Sub Finish()
 
-  If $hShown Then Try $hShown.Leave()
+  If $hShown Then Try $hShown.PageLeave()
   $hShown = Null
   Try Kill RequestFile()
   If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
@@ -921,6 +983,11 @@ Class PrefsHost
   '' Rows were shown or hidden: the page's height again
   Public Sub Fit()
     MMain.Fit()
+  End
+
+  '' The page made again from the start (its lists changed)
+  Public Sub Reshow()
+    MMain.Reshow()
   End
 
 End Class

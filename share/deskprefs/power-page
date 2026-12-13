@@ -1,0 +1,57 @@
+' power-page - a page of the gsh Settings window (deskprefs): what the suspend and hibernate keys do (deskd watches
+' them: Power/SuspendKey, Power/HibernateKey in ~/.gshdesktop/config/desktop.conf, which deskd reads again when it
+' changed). Until set here, what MATE's power manager settings said (org.mate.power-manager button-suspend,
+' button-hibernate), as deskd does.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Private Const LabelWidth As Integer = 230
+Private Const Actions As String = "Suspend,Hibernate,Ask (the Power box),Nothing"
+Private Const ActionValues As String = "suspend,hibernate,ask,nothing"
+
+Private $hHost As Object
+
+Public Sub PageName() As String
+
+  Return "Power"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+
+  $hHost = hHost
+  hHost.Heading("Power", "The power button always asks: Shut Down, Restart, Suspend, Log Out or Cancel.")
+  hRow = hHost.Row(hHost.Page, "The suspend key", LabelWidth)
+  hHost.Combo(hRow, Actions, ActionValues, "conf", "desktop", "Power/SuspendKey", "s", MateDefault("suspend"))
+  hRow = hHost.Row(hHost.Page, "The hibernate key", LabelWidth)
+  hHost.Combo(hRow, Actions, ActionValues, "conf", "desktop", "Power/HibernateKey", "s", MateDefault("hibernate"))
+  hHost.Note(hHost.Page, "Closing a laptop's lid is the system's own setting (HandleLidSwitch in /etc/systemd/logind.conf). Whether the screen locks before the computer sleeps is on the Screensaver page.")
+
+End
+
+'' What deskd does with a key not set here: MATE's power manager's setting
+Private Sub MateDefault(sKind As String) As String
+
+  Dim sMate As String
+
+  Try Exec ["gsettings", "get", "org.mate.power-manager", "button-" & sKind] To sMate
+  sMate = Replace(Trim(sMate), "'", "")
+  Select Case sMate
+    Case "suspend", "hibernate", "nothing"
+      Return sMate
+    Case "interactive", "shutdown"
+      Return "ask"
+    Case "blank"
+      Return "nothing"
+  End Select
+  Return sKind
+
+End

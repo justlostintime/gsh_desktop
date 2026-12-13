@@ -7,7 +7,7 @@
 ' Usage:  deskscreen [segment]          run it (at login): resident
 '         deskscreen --lock [segment]   lock the screen now
 '         deskscreen --activate         show the screensaver now (a preview)
-'         deskscreen --settings         the Screensaver Settings window
+'         deskscreen --settings         Screensaver Settings (the gsh Settings window's Screensaver page)
 '         deskscreen -q [segment]       stop it
 '
 ' It is the session's screensaver on D-Bus as well, in place of mate-screensaver: org.freedesktop.ScreenSaver and
@@ -16,7 +16,8 @@
 ' mate-screensaver-command works. It also waits while a program holds the session manager's idle inhibitor, and
 ' (a setting) while the active window is full screen.
 '
-' Settings, ~/.gshdesktop/config/deskscreen.conf (the settings window writes them):
+' Settings, ~/.gshdesktop/config/deskscreen.conf (the gsh Settings window's Screensaver page writes them, then sends
+' SIGUSR2: the file is read again):
 '   Saver/Show          none, blank, clock or slideshow (default blank)
 '   Saver/IdleMinutes   idle this long, it starts; 0 never (default: MATE's session idle delay, 30)
 '   Saver/Folder        the slideshow's pictures, with its subfolders (default your Pictures folder)
@@ -108,9 +109,7 @@ Private $bWasActive As Boolean
 Private $iMateIdle As Integer = -1
 Private $hSleepWatch As DBusObserver                    ' logind's PrepareForSleep
 Private $hSleepHold As Process                          ' systemd-inhibit --mode=delay: the sleep waits for the lock
-Private $bFilling As Boolean                            ' the settings window is being built: its events save nothing
 
-Private $hSettings As Window
 
 Public Sub Main()
 
@@ -137,7 +136,7 @@ Public Sub Main()
         Print "deskscreen [segment]          run it (at login)"
         Print "deskscreen --lock [segment]   lock the screen now"
         Print "deskscreen --activate         show the screensaver now"
-        Print "deskscreen --settings         the Screensaver Settings window"
+        Print "deskscreen --settings         Screensaver Settings (the gsh Settings window's Screensaver page)"
         Print "deskscreen -q [segment]       stop it"
         Quit 0
       Case Else
@@ -171,6 +170,7 @@ Public Sub Main()
   Signal[Signal.SIGTERM].Catch
   Signal[Signal.SIGHUP].Catch
   Signal[Signal.SIGUSR1].Catch
+  Signal[Signal.SIGUSR2].Catch                          ' the settings file changed (the gsh Settings window)
 
   $pDisplay = gdk_x11_display_get_xdisplay(gdk_display_get_default())
   $pInfo = Alloc(64)                                    ' XScreenSaverInfo: the idle time in ms at offset 24
@@ -230,10 +230,6 @@ Private Sub Request()
     Case "activate"
       ShowSaver(True)
     Case "settings"
-      If Mode() <> Env["DESKSCREEN_MODE"] Then
-        File.Save($sRequest, "settings")                ' kept for the new start
-        Themed(Mode())
-      Endif
       ShowSettings()
   End Select
 
@@ -719,222 +715,30 @@ Private Sub ActiveChanged()
 
 End
 
-' ---------------------------------------------------------------- the settings window
+' ---------------------------------------------------------------- the settings
 
+'' Screensaver Settings: the Screensaver page of the gsh Settings window (deskprefs), which saves deskscreen.conf and
+'' tells us (SIGUSR2). Started with the session's own theme, not ours
 Private Sub ShowSettings()
 
-  Dim hRow, hSpring As Panel
-  Dim hLabel As Label
-  Dim hRadio As RadioButton
-  Dim hSpin As SpinBox
-  Dim hCheck As CheckBox
-  Dim hButton As Button
-  Dim hGroup As Panel
-  Dim aShow As String[]
-  Dim sFolder As String
+  Dim aCmd As String[] = ["setsid", "-f", "env", "-C", User.Home, "-u", "DESKSCREEN_MODE", "-u", "DESKSCREEN_SYSTEM_THEME", "-u", "GTK_THEME"]
 
-  $bFilling = True                                      ' new controls raise Click and Change as they get their values
-  If $hSettings Then Try $hSettings.Delete()
-  $hSettings = New Window As "Settings"
-  $hSettings.Title = "Screensaver Settings - gsh desktop"
-  $hSettings.Arrangement = Arrange.Vertical
-  $hSettings.Spacing = True
-  $hSettings.Margin = True
-  $hSettings.Resizable = False
+  If Env["DESKSCREEN_SYSTEM_THEME"] Then aCmd.Add("GTK_THEME=" & Env["DESKSCREEN_SYSTEM_THEME"])
+  aCmd.Insert(["deskprefs", "--page", "screensaver"])
+  Try Exec aCmd
+  If Error Then Error "deskscreen: cannot start deskprefs: "; Error.Text
 
-  Heading("Show")
-  hGroup = New Panel($hSettings)                        ' one group of radio buttons
-  hGroup.Arrangement = Arrange.Vertical
-  hGroup.Height = 4 * 26
-  For Each aShow In [["none", "Nothing (only the lock and the display, if set below)"], ["blank", "Blank: a black screen"], ["clock", "A dim clock that moves now and then"], ["slideshow", "A slideshow of pictures"]]
-    hRadio = New RadioButton(hGroup) As "ShowRadio"
-    hRadio.Text = aShow[1]
-    hRadio.Tag = aShow[0]
-    hRadio.Height = 26
-    hRadio.Value = $hConf["Saver/Show", "blank"] = aShow[0]
-  Next
+End
 
-  hRow = Row()
-  hLabel = New Label(hRow)
-  hLabel.Text = "Pictures"
-  hLabel.Width = 70
-  sFolder = $hConf["Saver/Folder", ""]
-  If Not sFolder Then
-    Try Exec ["xdg-user-dir", "PICTURES"] To sFolder
-    sFolder = Trim(sFolder)
+'' The settings file changed: read again (the rest reads it at each use); the hold before a sleep follows at once
+Private Sub Reread()
+
+  $hConf.Reload()
+  If CBool($hConf["Lock/OnSleep", True]) Then
+    SleepHold()
+  Else
+    SleepRelease()
   Endif
-  hLabel = New Label(hRow) As "FolderLabel"
-  hLabel.Text = sFolder
-  hLabel.Expand = True
-  hLabel.Alignment = Align.Right
-  hButton = New Button(hRow) As "FolderButton"
-  hButton.Text = "Choose…"
-  hButton.Width = 100
-  hButton.Foreground = Color.ButtonForeground          ' set: gb.gtk3 draws a button's own text dark under the pointer
-  Spin("Each picture, seconds", "Saver/SlideSeconds", 12, 3, 600)
-
-  Heading("When")
-  Spin("Start after idle, minutes (0: never)", "Saver/IdleMinutes", IdleMinutes(), 0, 600)
-  Spin("Turn the displays off after, minutes (0: never)", "Saver/DisplayOffMinutes", 0, 0, 600)
-  hCheck = New CheckBox($hSettings) As "SettingCheck"
-  hCheck.Text = "Not while a window is full screen (a film, a game)"
-  hCheck.Tag = "Saver/SkipFullscreen"
-  hCheck.Value = CBool($hConf["Saver/SkipFullscreen", True])
-  hCheck.Height = 26
-
-  Heading("Lock")
-  hCheck = New CheckBox($hSettings) As "SettingCheck"
-  hCheck.Text = "Lock the screen when the screensaver starts"
-  hCheck.Tag = "Lock/OnIdle"
-  hCheck.Value = CBool($hConf["Lock/OnIdle", False])
-  hCheck.Height = 26
-  Spin("…after it has run, minutes", "Lock/DelayMinutes", 0, 0, 600)
-  hCheck = New CheckBox($hSettings) As "SettingCheck"
-  hCheck.Text = "Lock the screen before the computer sleeps"
-  hCheck.Tag = "Lock/OnSleep"
-  hCheck.Value = CBool($hConf["Lock/OnSleep", True])
-  hCheck.Height = 26
-  If Not System.Find("xsecurelock") Then
-    hLabel = New Label($hSettings)
-    hLabel.Text = "xsecurelock is not installed, so the screen cannot be locked:\n  sudo apt install xsecurelock"
-    hLabel.Foreground = &HE08060
-    hLabel.Height = 40
-  Endif
-
-  hRow = Row()
-  hRow.Height = 34
-  hButton = New Button(hRow) As "PreviewButton"
-  hButton.Text = "Preview"
-  hButton.Width = 100
-  hButton.Foreground = Color.ButtonForeground
-  hButton = New Button(hRow) As "LockButton"
-  hButton.Text = "Lock Now"
-  hButton.Width = 100
-  hButton.Foreground = Color.ButtonForeground
-  hSpring = New Panel(hRow)
-  hSpring.Expand = True
-  hButton = New Button(hRow) As "CloseButton"
-  hButton.Text = "Close"
-  hButton.Width = 100
-  hButton.Background = &H4A6152                         ' mild green-grey, as the other windows
-  hButton.Foreground = &HF0F0F0
-  hButton.Cancel = True
-
-  $hSettings.Resize(520, 22 * 3 + 4 * 26 + 30 * 5 + 26 * 3 + 34 + If(System.Find("xsecurelock"), 0, 40) + 18 * Desktop.Scale)
-  $hSettings.Center()
-  $hSettings.Show()
-  $hSettings.Activate()
-  $bFilling = False
-
-End
-
-Private Sub Heading(sText As String)
-
-  Dim hLabel As Label
-
-  hLabel = New Label($hSettings)
-  hLabel.Text = sText
-  hLabel.Font = Font["Bold"]
-  hLabel.Height = 22
-
-End
-
-Private Sub Row() As Panel
-
-  Dim hRow As Panel
-
-  hRow = New Panel($hSettings)
-  hRow.Arrangement = Arrange.Horizontal
-  hRow.Spacing = True
-  hRow.Height = 30
-  Return hRow
-
-End
-
-Private Sub Spin(sText As String, sKey As String, iDefault As Integer, iMin As Integer, iMax As Integer)
-
-  Dim hRow As Panel = Row()
-  Dim hLabel As Label
-  Dim hSpin As SpinBox
-
-  hLabel = New Label(hRow)
-  hLabel.Text = sText
-  hLabel.Expand = True
-  hSpin = New SpinBox(hRow) As "SettingSpin"
-  hSpin.Tag = sKey                                      ' first: setting the value raises Change
-  hSpin.MinValue = iMin
-  hSpin.MaxValue = iMax
-  hSpin.Value = CInt($hConf[sKey, iDefault])
-  hSpin.Width = 110
-
-End
-
-Public Sub SettingSpin_Change()
-
-  If $bFilling Or If Not Last.Tag Then Return
-  $hConf[Last.Tag] = Last.Value
-  $hConf.Save()
-
-End
-
-Public Sub SettingCheck_Click()
-
-  If $bFilling Then Return
-  $hConf[Last.Tag] = Last.Value
-  $hConf.Save()
-  If Last.Tag = "Lock/OnSleep" Then                    ' the hold follows at once
-    If Last.Value Then
-      SleepHold()
-    Else
-      SleepRelease()
-    Endif
-  Endif
-
-End
-
-Public Sub ShowRadio_Click()
-
-  If $bFilling Or If Not Last.Value Then Return
-  $hConf["Saver/Show"] = Last.Tag
-  $hConf.Save()
-
-End
-
-Public Sub FolderButton_Click()
-
-  Dialog.Title = "The slideshow's pictures"
-  Try Dialog.Path = $hConf["Saver/Folder", User.Home &/ "Pictures"] & "/"
-  If Dialog.SelectDirectory() Then Return
-  $hConf["Saver/Folder"] = Dialog.Path
-  $hConf.Save()
-  ShowSettings()                                        ' the new folder shown
-
-End
-
-Public Sub PreviewButton_Click()
-
-  $hSettings.Hide()
-  ShowSaver(True)
-
-End
-
-Public Sub LockButton_Click()
-
-  $hSettings.Hide()
-  Lock()
-
-End
-
-Public Sub CloseButton_Click()
-
-  $hSettings.Hide()
-
-End
-
-Public Sub Settings_Close()
-
-  $hSettings.Hide()
-  Stop Event                                            ' made again next time; deskscreen goes on
 
 End
 
@@ -1024,6 +828,10 @@ Public Sub Application_Signal(iSignal As Integer)
 
   If iSignal = Signal.SIGUSR1 Then
     Request()
+    Return
+  Endif
+  If iSignal = Signal.SIGUSR2 Then
+    Reread()
     Return
   Endif
   Finish()

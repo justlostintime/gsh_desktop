@@ -1,0 +1,291 @@
+' startup-page - a page of the gsh Settings window (deskprefs): the programs started at login (desksession). It
+' lists the startup entries (~/.config/autostart first, then each $XDG_CONFIG_DIRS/autostart, /etc/xdg/autostart: one
+' of a name) that apply to the gsh desktop as desksession reads them (not hidden or turned off, OnlyShowIn/NotShowIn
+' against GSH, TryExec installed), less the gsh desktop's own parts (gsh-*.desktop). Unticking one adds it to
+' Session/Skip in ~/.gshdesktop/config/desksession.conf: the gsh desktop does not start it, MATE still does. Add
+' copies a program's desktop file into ~/.config/autostart; Remove (clicked twice) deletes only such a copy of yours
+' (one with no entry of the same name elsewhere). Changes count from the next login.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Private Const SkipDefault As String = "nm-applet.desktop,picom.desktop"   ' as desksession's default
+
+Private $hHost As Object
+Private $bFilling As Boolean
+Private $hList As Panel                                 ' a row for each entry
+Private $hAdd As ComboBox
+Private $aAddFiles As New String[]                      ' the programs offered to Add: their desktop files' paths
+
+Public Sub PageName() As String
+
+  Return "Startup Programs"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+  Dim hButton As Button
+
+  $hHost = hHost
+  hHost.Heading("Startup Programs", "Programs started when you log in to the gsh desktop, besides the desktop itself. Unticked ones are not started here (MATE still starts its own). A change counts from the next login.")
+  $hList = New Panel(hHost.Page)
+  $hList.Arrangement = Arrange.Vertical
+  ShowEntries()
+
+  hHost.Section("Add a program")
+  hRow = hHost.Row(hHost.Page, "", 0)
+  $hAdd = New ComboBox(hRow) As "AddList"
+  $hAdd.ReadOnly = True
+  $hAdd.Expand = True
+  FillPrograms()
+  hButton = New Button(hRow) As "Add"
+  hButton.Text = "Add"
+  hButton.Width = 90
+  hButton.Foreground = Color.ButtonForeground           ' gb.gtk3 draws a button's own text dark under the pointer
+
+End
+
+' ---------------------------------------------------------------- the entries
+
+'' The autostart folders, the user's first
+Private Sub Dirs() As String[]
+
+  Dim aDirs As New String[]
+  Dim sDir As String
+  Dim sConfig As String = Env["XDG_CONFIG_DIRS"]
+
+  aDirs.Add(User.Home &/ ".config/autostart")
+  If Not sConfig Then sConfig = "/etc/xdg"
+  For Each sDir In Split(sConfig, ":", "", True)
+    If Not aDirs.Exist(sDir &/ "autostart") Then aDirs.Add(sDir &/ "autostart")
+  Next
+  Return aDirs
+
+End
+
+'' A desktop file's [Desktop Entry] keys
+Private Sub Entry(sPath As String) As Collection
+
+  Dim cKeys As New Collection
+  Dim sLine As String
+  Dim bIn As Boolean
+  Dim i As Integer
+
+  For Each sLine In Split(File.Load(sPath), "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      bIn = sLine = "[Desktop Entry]"
+      Continue
+    Endif
+    If Not bIn Or If sLine Begins "#" Then Continue
+    i = InStr(sLine, "=")
+    If i > 1 And If Not cKeys.Exist(Trim(Left(sLine, i - 1))) Then cKeys[Trim(Left(sLine, i - 1))] = Trim(Mid(sLine, i + 1))
+  Next
+  Return cKeys
+
+Catch
+  Return cKeys
+
+End
+
+'' Whether desksession would look at it (its own Skip aside)
+Private Sub Applies(cKeys As Collection) As Boolean
+
+  Dim sName, sTry As String
+  Dim bFound As Boolean
+
+  If cKeys["Type"] And If LCase(cKeys["Type"]) <> "application" Then Return False
+  If LCase(cKeys["Hidden"]) = "true" Then Return False
+  If LCase(cKeys["X-MATE-Autostart-enabled"]) = "false" Then Return False
+  If cKeys["OnlyShowIn"] Then
+    For Each sName In Split(cKeys["OnlyShowIn"], ";", "", True)
+      If sName = "GSH" Then bFound = True
+    Next
+    If Not bFound Then Return False
+  Endif
+  If cKeys["NotShowIn"] Then
+    For Each sName In Split(cKeys["NotShowIn"], ";", "", True)
+      If sName = "GSH" Then Return False
+    Next
+  Endif
+  sTry = cKeys["TryExec"]
+  If sTry Then
+    If sTry Begins "/" Then
+      If Not Exist(sTry) Then Return False
+    Else If Not System.Find(sTry) Then
+      Return False
+    Endif
+  Endif
+  Return True
+
+End
+
+Private Sub ShowEntries()
+
+  Dim aSeen As New String[]
+  Dim aRows As New String[]                             ' "name<tab>file<tab>path<tab>mine"
+  Dim sDir, sFile, sRow As String
+  Dim cKeys As Collection
+  Dim aSkip As String[] = Skip()
+  Dim hRow As Panel
+  Dim hCheck As CheckBox
+  Dim hButton As Button
+  Dim aParts As String[]
+  Dim sMine As String
+
+  $hList.Children.Clear()
+  For Each sDir In Dirs()
+    If Not IsDir(sDir) Then Continue
+    For Each sFile In Dir(sDir, "*.desktop")
+      If aSeen.Exist(sFile) Then Continue
+      aSeen.Add(sFile)
+      If sFile Begins "gsh-" Then Continue                ' the desktop's own parts
+      cKeys = Entry(sDir &/ sFile)
+      If Not Applies(cKeys) Then Continue
+      sMine = ""
+      If sDir = User.Home &/ ".config/autostart" And If Not OtherCopy(sFile) Then sMine = "mine"
+      aRows.Add(cKeys["Name"] & "\t" & sFile & "\t" & sDir &/ sFile & "\t" & sMine & "\t" & cKeys["Comment"])
+    Next
+  Next
+  aRows.Sort(gb.IgnoreCase)
+  $bFilling = True
+  For Each sRow In aRows
+    aParts = Split(sRow, "\t")
+    hRow = New Panel($hList)
+    hRow.Arrangement = Arrange.Horizontal
+    hRow.Height = 30
+    hCheck = New CheckBox(hRow) As "Entry"
+    hCheck.Text = aParts[0]
+    If Not hCheck.Text Then hCheck.Text = aParts[1]
+    hCheck.Tooltip = aParts[4]
+    hCheck.Tag = aParts[1]
+    hCheck.Expand = True
+    hCheck.Value = Not aSkip.Exist(aParts[1])
+    If aParts[3] Then
+      hButton = New Button(hRow) As "Remove"
+      hButton.Text = "Remove"
+      hButton.Width = 90
+      hButton.Tag = aParts[2]
+      hButton.Foreground = Color.ButtonForeground
+    Endif
+  Next
+  $bFilling = False
+  $hList.Height = aRows.Count * 30
+  $hHost.Fit()
+
+End
+
+'' An entry of that name in another autostart folder (then the user's is a changed copy, not theirs alone)
+Private Sub OtherCopy(sFile As String) As Boolean
+
+  Dim sDir As String
+
+  For Each sDir In Dirs()
+    If sDir = User.Home &/ ".config/autostart" Then Continue
+    If Exist(sDir &/ sFile) Then Return True
+  Next
+
+End
+
+Private Sub Skip() As String[]
+
+  Return Split($hHost.Conf("desksession")["Session/Skip", SkipDefault], ",", "", True)
+
+End
+
+Public Sub Entry_Click()
+
+  Dim hCheck As CheckBox = Last
+  Dim aSkip As String[]
+  Dim hConf As Settings
+
+  If $bFilling Then Return
+  aSkip = Skip()
+  If hCheck.Value Then
+    If aSkip.Exist(hCheck.Tag) Then aSkip.Remove(aSkip.Find(hCheck.Tag))
+  Else
+    If Not aSkip.Exist(hCheck.Tag) Then aSkip.Add(hCheck.Tag)
+  Endif
+  hConf = $hHost.Conf("desksession")
+  hConf["Session/Skip"] = aSkip.Join(",")
+  hConf.Save()
+
+End
+
+Public Sub Remove_Click()
+
+  Dim hButton As Button = Last
+
+  If hButton.Text = "Remove" Then                       ' asked first: a second click removes it
+    hButton.Text = "Sure?"
+    hButton.Width = 90
+    Return
+  Endif
+  Try Kill hButton.Tag
+  If Error Then $hHost.Problem("startup: cannot remove " & hButton.Tag & ": " & Error.Text)
+  $hHost.Reshow()                                       ' (not here: this button goes with the list)
+
+End
+
+' ---------------------------------------------------------------- adding one
+
+'' The programs installed (shown in menus), by name
+Private Sub FillPrograms()
+
+  Dim aRows As New String[]
+  Dim aSeen As New String[]
+  Dim sData, sDir, sFile, sRow As String
+  Dim cKeys As Collection
+  Dim aNames As New String[]
+  Dim aDirs As String[]
+
+  sData = Env["XDG_DATA_DIRS"]
+  If Not sData Then sData = "/usr/local/share:/usr/share"
+  aDirs = [User.Home &/ ".local/share"]
+  aDirs.Insert(Split(sData, ":", "", True))
+  For Each sDir In aDirs
+    sDir &= "/applications"
+    If Not IsDir(sDir) Then Continue
+    For Each sFile In Dir(sDir, "*.desktop")
+      If aSeen.Exist(sFile) Then Continue
+      aSeen.Add(sFile)
+      cKeys = Entry(sDir &/ sFile)
+      If LCase(cKeys["NoDisplay"]) = "true" Or If LCase(cKeys["Hidden"]) = "true" Or If Not cKeys["Name"] Then Continue
+      If cKeys["Type"] And If cKeys["Type"] <> "Application" Then Continue
+      aRows.Add(cKeys["Name"] & "\t" & sDir &/ sFile)
+    Next
+  Next
+  aRows.Sort(gb.IgnoreCase)
+  For Each sRow In aRows
+    aNames.Add(Split(sRow, "\t")[0])
+    $aAddFiles.Add(Split(sRow, "\t")[1])
+  Next
+  $hAdd.List = aNames
+  $hAdd.Index = -1
+
+End
+
+Public Sub Add_Click()
+
+  Dim sFrom, sTo As String
+
+  If $hAdd.Index < 0 Then Return
+  sFrom = $aAddFiles[$hAdd.Index]
+  sTo = User.Home &/ ".config/autostart" &/ File.Name(sFrom)
+  If Exist(sTo) Then Return
+  If Not IsDir(File.Dir(sTo)) Then Try Mkdir File.Dir(sTo)
+  Try Copy sFrom To sTo
+  If Error Then
+    $hHost.Problem("startup: cannot add " & sFrom & ": " & Error.Text)
+    Return
+  Endif
+  ShowEntries()
+
+End

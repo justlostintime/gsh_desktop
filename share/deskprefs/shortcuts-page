@@ -1,0 +1,583 @@
+' shortcuts-page - a page of the gsh Settings window (deskprefs): the keyboard shortcuts. Three kinds, each in the
+' settings its program follows at once:
+'   the window manager's (deskwm): MATE's marco settings, org.mate.Marco.global-keybindings and window-keybindings;
+'     only the actions deskwm does are listed
+'   the media keys (desksettings' media-keys plugin): org.mate.SettingsDaemon.plugins.media-keys
+'   your own shortcuts (desksettings' shortcuts plugin): dconf /org/mate/desktop/keybindings/customN/ with name,
+'     action (the command) and binding
+' A click on a shortcut asks for the new keys. While it waits it holds the whole keyboard (XGrabKeyboard on an X
+' connection of its own), so keys the desktop already uses (Alt+Tab...) reach it too; Escape keeps the old keys,
+' Backspace turns the shortcut off. Keys taken from another shortcut are said so, and that one is turned off.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XCloseDisplay(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
+Extern XGrabKeyboard(hDisplay As Pointer, iWindow As Long, bOwnerEvents As Integer, iPointerMode As Integer, iKeyboardMode As Integer, iTime As Long) As Integer In "libX11:6"
+Extern XUngrabKeyboard(hDisplay As Pointer, iTime As Long) As Integer In "libX11:6"
+Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
+Extern XLookupKeysym(pEvent As Pointer, iIndex As Integer) As Long In "libX11:6"
+Extern XKeysymToString(iKeysym As Long) As Pointer In "libX11:6"
+Extern XFlush(hDisplay As Pointer) As Integer In "libX11:6"
+
+Private Const GlobalKeys As String = "org.mate.Marco.global-keybindings"
+Private Const WindowKeys As String = "org.mate.Marco.window-keybindings"
+Private Const Media As String = "org.mate.SettingsDaemon.plugins.media-keys"
+Private Const CustomPath As String = "/org/mate/desktop/keybindings/"
+Private Const RowH As Integer = 26
+
+' what deskwm does: these actions, and those beginning with these
+Private Const WmDoes As String = "switch-windows,switch-windows-backward,switch-windows-all,switch-windows-all-backward,switch-group,switch-group-backward,cycle-windows,cycle-windows-backward,cycle-group,cycle-group-backward,switch-panels,switch-panels-backward,cycle-panels,cycle-panels-backward,panel-main-menu,panel-run-dialog,run-command-terminal,run-command-screenshot,run-command-window-screenshot,show-desktop,switch-to-workspace-prev,activate-window-menu,begin-move,begin-resize,close,minimize,maximize,unmaximize,toggle-maximized,maximize-horizontally,maximize-vertically,toggle-fullscreen,toggle-above,toggle-on-all-workspaces,raise,lower,raise-or-lower,move-to-center"
+Private Const WmBegins As String = "switch-to-workspace-,move-to-workspace-,move-to-monitor-,move-to-side-,move-to-corner-,tile-to-"
+
+Private $hHost As Object
+Private $aRows As New String[][]                        ' every shortcut listed: [where, schema or path, key, label]
+Private $aGrids As New GridView[]
+Private $aFirst As New Integer[]                        ' each grid's first row in $aRows
+Private $hNote As Label                                 ' what the last change did
+
+' asking for keys
+Private $iAsking As Integer = -1                        ' the row asked for
+Private $hAsk As Window
+Private $pDisplay As Pointer
+Private $pEvent As Pointer
+Private $hPoll As Timer
+
+Public Sub PageName() As String
+
+  Return "Shortcuts"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+  Dim hButton As Button
+
+  $hHost = hHost
+  hHost.Heading("Keyboard Shortcuts", "Click a shortcut, then press the new keys (Escape: keep them, Backspace: no keys).")
+  $hNote = New Label(hHost.Page)
+  $hNote.Height = 22
+  $hNote.Foreground = &HE0B060
+  $hNote.Visible = False
+
+  hHost.Section("Your own")
+  Grid(CustomRows())
+  hRow = hHost.Row(hHost.Page, "", 0)
+  hButton = New Button(hRow) As "AddOwn"
+  hButton.Text = "Add a shortcut…"
+  hButton.Width = 170
+  hButton.Foreground = Color.ButtonForeground           ' gb.gtk3 draws a button's own text dark under the pointer
+  hButton = New Button(hRow) As "EditOwn"
+  hButton.Text = "Change…"
+  hButton.Width = 110
+  hButton.Foreground = Color.ButtonForeground
+  hButton = New Button(hRow) As "RemoveOwn"
+  hButton.Text = "Remove"
+  hButton.Width = 110
+  hButton.Foreground = Color.ButtonForeground
+
+  hHost.Section("Windows")
+  Grid(WmRows(WindowKeys))
+  hHost.Section("Desktop and workspaces")
+  Grid(WmRows(GlobalKeys))
+  If hHost.GsHas(Media) Then
+    hHost.Section("Sound, media and programs")
+    Grid(MediaRows())
+  Endif
+
+End
+
+' ---------------------------------------------------------------- the lists
+
+'' A grid of shortcuts: the action and its keys; as high as its rows (the page scrolls)
+Private Sub Grid(aRows As String[][])
+
+  Dim hGrid As GridView
+  Dim aRow As String[]
+  Dim i As Integer
+
+  hGrid = New GridView($hHost.Page) As "Keys"
+  hGrid.Header = GridView.None
+  hGrid.Columns.Count = 2
+  hGrid.Columns[1].Width = 220
+  hGrid.Columns[0].Width = $hHost.TextWidth - 220 - 8
+  hGrid.Rows.Height = RowH
+  hGrid.Mode = Select.Single
+  hGrid.Tag = $aGrids.Count
+  $aGrids.Add(hGrid)
+  $aFirst.Add($aRows.Count)
+  hGrid.Rows.Count = aRows.Count
+  For i = 0 To aRows.Max
+    aRow = aRows[i]
+    $aRows.Add(aRow)
+    hGrid[i, 0].Text = aRow[3]
+    hGrid[i, 1].Text = Shown(Current(aRow))
+  Next
+  hGrid.Height = Max(1, aRows.Count) * RowH + 4
+
+End
+
+'' marco's actions in that schema that deskwm does, by name (run-command-N only with a command set)
+Private Sub WmRows(sSchema As String) As String[][]
+
+  Dim aRows As New String[][]
+  Dim sOut, sKey, sBegin As String
+  Dim bDoes As Boolean
+  Dim aKeys As String[]
+
+  Exec ["gsettings", "list-keys", sSchema] To sOut
+  aKeys = Split(Trim(sOut), "\n", "", True)
+  aKeys.Sort()
+  For Each sKey In aKeys
+    bDoes = Split(WmDoes).Exist(sKey)
+    For Each sBegin In Split(WmBegins)
+      If sKey Begins sBegin Then bDoes = True
+    Next
+    If sKey Like "run-command-[0-9]*" Then
+      bDoes = Trim($hHost.Gs("org.mate.Marco.keybinding-commands", "command-" & Mid(sKey, 13))) <> ""   ' (an empty one is a space)
+    Endif
+    If bDoes Then aRows.Add(["gs", sSchema, sKey, ActionName(sKey)])
+  Next
+  Return aRows
+
+End
+
+'' The media-keys plugin's keys (its other settings are not keys)
+Private Sub MediaRows() As String[][]
+
+  Dim aRows As New String[][]
+  Dim sOut, sKey As String
+  Dim aKeys As String[]
+
+  Exec ["gsettings", "list-keys", Media] To sOut
+  aKeys = Split(Trim(sOut), "\n", "", True)
+  aKeys.Sort()
+  For Each sKey In aKeys
+    If ["active", "priority", "volume-step", "enable-osd"].Exist(sKey) Then Continue
+    If $hHost.Gs(Media, sKey) Like "[0-9]*" Or If $hHost.Gs(Media, sKey) = "true" Or If $hHost.Gs(Media, sKey) = "false" Then Continue
+    aRows.Add(["gs", Media, sKey, ActionName(sKey)])
+  Next
+  Return aRows
+
+End
+
+'' Your own shortcuts: dconf's custom folders
+Private Sub CustomRows() As String[][]
+
+  Dim aRows As New String[][]
+  Dim sOut, sDir As String
+
+  Exec ["dconf", "list", CustomPath] To sOut
+  For Each sDir In Split(Trim(sOut), "\n", "", True)
+    If Right(sDir) <> "/" Then Continue
+    aRows.Add(["dconf", CustomPath & sDir, "binding", Unquoted(Dconf(CustomPath & sDir & "name")) & "  —  " & Unquoted(Dconf(CustomPath & sDir & "action"))])
+  Next
+  Return aRows
+
+End
+
+'' An action's name as words
+Private Sub ActionName(sKey As String) As String
+
+  Select Case sKey
+    Case "switch-windows"
+      Return "Switch windows (Alt+Tab)"
+    Case "switch-windows-backward"
+      Return "Switch windows, backwards"
+    Case "panel-main-menu"
+      Return "The applications menu"
+    Case "panel-run-dialog"
+      Return "Run a program (the launcher)"
+    Case "run-command-terminal"
+      Return "A terminal"
+    Case "run-command-screenshot"
+      Return "A screenshot"
+    Case "run-command-window-screenshot"
+      Return "A screenshot of the window"
+    Case "show-desktop"
+      Return "Show the desktop"
+    Case "activate-window-menu"
+      Return "The window menu"
+    Case "begin-move"
+      Return "Move the window (with the arrows)"
+    Case "begin-resize"
+      Return "Size the window (with the arrows)"
+    Case "toggle-above"
+      Return "Keep the window above the others"
+    Case "toggle-on-all-workspaces"
+      Return "Show the window on all workspaces"
+    Case "switch-to-workspace-prev"
+      Return "The workspace before"
+  End Select
+  sKey = Replace(sKey, "-", " ")
+  Return UCase(Left(sKey)) & Mid(sKey, 2)
+
+End
+
+'' A row's keys now
+Private Sub Current(aRow As String[]) As String
+
+  If aRow[0] = "gs" Then Return $hHost.Gs(aRow[1], aRow[2])
+  Return Unquoted(Dconf(aRow[1] & aRow[2]))
+
+End
+
+Private Sub Dconf(sPath As String) As String
+
+  Dim sOut As String
+
+  Exec ["dconf", "read", sPath] To sOut
+  Return Trim(sOut)
+
+End
+
+Private Sub Unquoted(sText As String) As String
+
+  If Len(sText) >= 2 And If Left(sText) = "'" And If Right(sText) = "'" Then sText = Replace(Mid(sText, 2, Len(sText) - 2), "\\'", "'")
+  Return sText
+
+End
+
+'' "<Primary><Alt>t" as "Ctrl+Alt+T"; nothing as "—"
+Private Sub Shown(sAccel As String) As String
+
+  Dim aParts As New String[]
+  Dim sMod, sKey As String
+  Dim i As Integer
+
+  If Not sAccel Or If sAccel = "disabled" Then Return "—"
+  While Left(sAccel) = "<"
+    i = InStr(sAccel, ">")
+    If i = 0 Then Break
+    sMod = LCase(Mid(sAccel, 2, i - 2))
+    sAccel = Mid(sAccel, i + 1)
+    Select Case sMod
+      Case "primary", "control", "ctrl"
+        aParts.Add("Ctrl")
+      Case "alt", "mod1"
+        aParts.Add("Alt")
+      Case "shift"
+        aParts.Add("Shift")
+      Case "super", "mod4"
+        aParts.Add("Super")
+      Case Else
+        aParts.Add(UCase(Left(sMod)) & Mid(sMod, 2))
+    End Select
+  Wend
+  sKey = sAccel
+  If Len(sKey) = 1 Then sKey = UCase(sKey) Else sKey = UCase(Left(sKey)) & Mid(sKey, 2)
+  aParts.Add(Replace(sKey, "_", " "))
+  Return aParts.Join("+")
+
+End
+
+' ---------------------------------------------------------------- asking for keys
+
+Public Sub Keys_Click()
+
+  Dim hGrid As GridView = Last
+
+  If hGrid.Row < 0 Then Return
+  Ask($aFirst[hGrid.Tag] + hGrid.Row)
+
+End
+
+'' A small window says what is asked; the keyboard is held on our own X connection until keys come
+Private Sub Ask(iRow As Integer)
+
+  Dim hLabel As Label
+  Dim hButton As Button
+
+  If $hAsk Then Return
+  $pDisplay = XOpenDisplay(Null)
+  If Not $pDisplay Then Return
+  If XGrabKeyboard($pDisplay, XDefaultRootWindow($pDisplay), 0, 1, 1, 0) <> 0 Then   ' GrabSuccess is 0
+    XCloseDisplay($pDisplay)
+    $pDisplay = Null
+    Say("The keyboard is held by another program: try again.")
+    Return
+  Endif
+  XFlush($pDisplay)
+  $iAsking = iRow
+  $pEvent = Alloc(192)
+  $hAsk = New Window As "Asking"
+  $hAsk.Title = "New keys"
+  $hAsk.Arrangement = Arrange.Vertical
+  $hAsk.Margin = True
+  $hAsk.Spacing = True
+  $hAsk.Resize(420, 130)
+  $hAsk.Stacking = Window.Above
+  hLabel = New Label($hAsk)
+  hLabel.Text = "Press the new keys for:\n" & $aRows[iRow][3]
+  hLabel.Expand = True
+  hLabel.Alignment = Align.Center
+  hButton = New Button($hAsk) As "AskCancel"
+  hButton.Text = "Cancel"
+  hButton.Height = 32
+  hButton.Foreground = Color.ButtonForeground
+  $hAsk.Show()
+  $hAsk.Center()
+  $hPoll = New Timer As "Poll"
+  $hPoll.Delay = 40
+  $hPoll.Start()
+
+End
+
+Public Sub Poll_Timer()
+
+  Dim iState As Integer
+  Dim iSym As Long
+  Dim sName As String
+  Dim sAccel As String
+
+  If Not $pDisplay Then Return
+  While XPending($pDisplay) > 0
+    XNextEvent($pDisplay, $pEvent)
+    If Int@($pEvent) <> 2 Then Continue                 ' KeyPress
+    iState = Int@($pEvent + 80)
+    iSym = XLookupKeysym($pEvent, 0)
+    sName = String@(XKeysymToString(iSym))
+    sName = Left(sName & " ", Len(sName))               ' a copy of Xlib's text
+    If sName Like "Shift_*" Or If sName Like "Control_*" Or If sName Like "Alt_*" Or If sName Like "Super_*" Or If sName Like "Meta_*" Or If sName Like "Hyper_*" Or If sName = "ISO_Level3_Shift" Or If sName = "Caps_Lock" Or If sName = "Num_Lock" Then Continue
+    If sName = "Escape" And If (iState And &H4D) = 0 Then
+      EndAsk()
+      Return
+    Endif
+    If sName = "BackSpace" And If (iState And &H4D) = 0 Then
+      sAccel = "disabled"
+    Else
+      If iState And 4 Then sAccel &= "<Primary>"
+      If iState And 8 Then sAccel &= "<Alt>"
+      If iState And 1 Then sAccel &= "<Shift>"
+      If iState And 64 Then sAccel &= "<Super>"
+      sAccel &= sName
+    Endif
+    Store($iAsking, sAccel)
+    EndAsk()
+    Return
+  Wend
+
+Catch
+  $hHost.Problem("shortcuts: " & Error.Text)
+  EndAsk()
+
+End
+
+Public Sub AskCancel_Click()
+
+  EndAsk()
+
+End
+
+Public Sub Asking_Close()
+
+  EndAsk()
+
+End
+
+Public Sub PageLeave()
+
+  EndAsk()
+
+End
+
+'' The keyboard let go, the window closed
+Private Sub EndAsk()
+
+  If $hPoll Then $hPoll.Stop()
+  $hPoll = Null
+  If $pDisplay Then
+    XUngrabKeyboard($pDisplay, 0)
+    XFlush($pDisplay)
+    XCloseDisplay($pDisplay)
+    $pDisplay = Null
+  Endif
+  If $pEvent Then Free($pEvent)
+  $pEvent = Null
+  $iAsking = -1
+  If $hAsk Then
+    Object.Detach($hAsk)
+    $hAsk.Close()
+    $hAsk = Null
+  Endif
+
+End
+
+'' New keys for a row; another row with the same keys is turned off (and said so)
+Private Sub Store(iRow As Integer, sAccel As String)
+
+  Dim i As Integer
+  Dim sTaken As String
+
+  If sAccel <> "disabled" Then
+    For i = 0 To $aRows.Max
+      If i = iRow Then Continue
+      If LCase(Current($aRows[i])) = LCase(sAccel) Then
+        SetKeys(i, "disabled")
+        sTaken = $aRows[i][3]
+      Endif
+    Next
+  Endif
+  SetKeys(iRow, sAccel)
+  If sTaken Then
+    Say(Shown(sAccel) & " was taken from: " & sTaken)
+  Else
+    Say("")
+  Endif
+
+End
+
+Private Sub SetKeys(iRow As Integer, sAccel As String)
+
+  Dim aRow As String[] = $aRows[iRow]
+  Dim i As Integer
+
+  If aRow[0] = "gs" Then
+    If aRow[1] = Media And If sAccel = "disabled" Then sAccel = ""   ' the media keys' "none"
+    $hHost.GsSetString(aRow[1], aRow[2], sAccel)
+  Else
+    Exec ["dconf", "write", aRow[1] & aRow[2], $hHost.Quoted(sAccel)] Wait
+  Endif
+  For i = $aGrids.Max To 0 Step -1                      ' shown in its grid
+    If iRow >= $aFirst[i] Then
+      $aGrids[i][iRow - $aFirst[i], 1].Text = Shown(sAccel)
+      Break
+    Endif
+  Next
+
+End
+
+Private Sub Say(sText As String)
+
+  $hNote.Text = sText
+  $hNote.Visible = sText <> ""
+  $hHost.Fit()
+
+End
+
+' ---------------------------------------------------------------- your own shortcuts
+
+Public Sub AddOwn_Click()
+
+  Own(-1)
+
+End
+
+Public Sub EditOwn_Click()
+
+  If $aGrids[0].Row < 0 Then
+    Say("Pick one of your own shortcuts first.")
+    Return
+  Endif
+  Own($aGrids[0].Row)
+
+End
+
+Public Sub RemoveOwn_Click()
+
+  Dim hButton As Button = Last
+
+  If $aGrids[0].Row < 0 Then
+    Say("Pick one of your own shortcuts first.")
+    Return
+  Endif
+  If hButton.Text = "Remove" Then                       ' asked first: a second click removes it
+    hButton.Text = "Sure?"
+    Return
+  Endif
+  hButton.Text = "Remove"
+  Exec ["dconf", "reset", "-f", $aRows[$aGrids[0].Row][1]] Wait
+  Rebuild()
+
+End
+
+'' A small window for a shortcut's name and command (iRow -1: a new one)
+Private Sub Own(iRow As Integer)
+
+  Dim hWin As Window
+  Dim hName, hCommand As TextBox
+  Dim hRow As Panel
+  Dim hButton As Button
+  Dim hLabel As Label
+  Dim sPath As String
+
+  hWin = New Window
+  hWin.Title = "Your shortcut"
+  hWin.Arrangement = Arrange.Vertical
+  hWin.Margin = True
+  hWin.Spacing = True
+  hWin.Resize(480, 170)
+  hLabel = New Label(hWin)
+  hLabel.Text = "Name"
+  hLabel.Height = 20
+  hName = New TextBox(hWin)
+  hName.Height = 30
+  hLabel = New Label(hWin)
+  hLabel.Text = "Command"
+  hLabel.Height = 20
+  hCommand = New TextBox(hWin)
+  hCommand.Height = 30
+  If iRow >= 0 Then
+    sPath = $aRows[iRow][1]
+    hName.Text = Unquoted(Dconf(sPath & "name"))
+    hCommand.Text = Unquoted(Dconf(sPath & "action"))
+  Endif
+  hRow = New Panel(hWin)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Height = 32
+  hRow.Spacing = True
+  $hHost.Spring(hRow)
+  hButton = New Button(hRow) As "OwnSave"
+  hButton.Text = "Save"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground
+  hButton.Tag = [hName, hCommand, sPath, hWin]
+  hButton.Default = True
+  hWin.Show()
+  hWin.Center()
+  hName.SetFocus()
+
+End
+
+Public Sub OwnSave_Click()
+
+  Dim aTag As Variant[] = Last.Tag
+  Dim hName As TextBox = aTag[0]
+  Dim hCommand As TextBox = aTag[1]
+  Dim sPath As String = aTag[2]
+  Dim hWin As Window = aTag[3]
+  Dim sOut As String
+  Dim i As Integer
+
+  If Not Trim(hName.Text) Or If Not Trim(hCommand.Text) Then Return
+  If Not sPath Then                                     ' a new one: the first free customN
+    Exec ["dconf", "list", CustomPath] To sOut
+    While InStr("\n" & sOut, "\ncustom" & CStr(i) & "/")
+      Inc i
+    Wend
+    sPath = CustomPath & "custom" & CStr(i) & "/"
+    Exec ["dconf", "write", sPath & "binding", "'disabled'"] Wait
+  Endif
+  Exec ["dconf", "write", sPath & "name", $hHost.Quoted(Trim(hName.Text))] Wait
+  Exec ["dconf", "write", sPath & "action", $hHost.Quoted(Trim(hCommand.Text))] Wait
+  hWin.Close()
+  Rebuild()
+  If Not aTag[2] Then Say("Now click the new shortcut to give it its keys.")
+
+End
+
+'' The page made again (its lists changed)
+Private Sub Rebuild()
+
+  $hHost.Reshow()
+
+End

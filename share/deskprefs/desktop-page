@@ -1,0 +1,41 @@
+' desktop-page - a page of the gsh Settings window (deskprefs): the icons on the desktop (deskicons): their size and
+' what a drop onto the desktop does. Its settings file, ~/.gshdesktop/config/deskicons.conf; after a change the
+' desktop is told (SIGUSR2) and reads it again. The background is on the Appearance page.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Private Const LabelWidth As Integer = 230
+
+Private $hHost As Object
+
+Public Sub PageName() As String
+
+  Return "Desktop Icons"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+
+  $hHost = hHost
+  hHost.Heading("Desktop Icons", "The icons on the desktop: the files in your Desktop folder, and Computer, Home, Network and Trash. The background picture is on the Appearance page.")
+  hRow = hHost.Row(hHost.Page, "Icon size", LabelWidth)
+  hHost.Combo(hRow, "Small,Normal,Large,Extra large", "32,48,64,96", "conf", "deskicons", "Icons/Size", "i", 48)
+  hRow = hHost.Row(hHost.Page, "Files dropped on the desktop are", LabelWidth)
+  hHost.Combo(hRow, "Moved there,Copied there", "move,copy", "conf", "deskicons", "Drop/Action", "s", "move")
+  hHost.Note(hHost.Page, "Holding Ctrl+Shift while dropping makes a link instead.")
+
+End
+
+Public Sub Changed(sKey As String)
+
+  $hHost.Tell("deskicons", "USR2")
+
+End

@@ -1,0 +1,155 @@
+' screensaver-page - a page of the gsh Settings window (deskprefs): what the screensaver (deskscreen) shows, when it
+' starts, when the displays turn off, when the screen locks. Its settings file, ~/.gshdesktop/config/deskscreen.conf;
+' after a change the screensaver is told (SIGUSR2) and reads it again. Preview and Lock Now ask the running one
+' (deskscreen --activate, --lock). In place of deskscreen's own settings window (deskscreen --settings opens this).
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Private Const LabelWidth As Integer = 300
+Private Const Conf As String = "deskscreen"
+
+Private $hHost As Object
+Private $aSlideRows As New Panel[]                      ' shown only for the slideshow
+Private $hDelayRow As Panel                             ' shown only while it locks after the screensaver
+Private $hFolder As Button
+
+Public Sub PageName() As String
+
+  Return "Screensaver"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+  Dim hButton As Button
+  Dim hSpin As SpinBox
+  Dim hConf As Settings = hHost.Conf(Conf)
+
+  $hHost = hHost
+  hHost.Heading("Screensaver and Lock")
+
+  hHost.Section("Show")
+  hRow = hHost.Row(hHost.Page, "When idle, show", LabelWidth)
+  hHost.Combo(hRow, "Nothing (only the lock and the displays if set below),Blank: a black screen,A dim clock that moves now and then,A slideshow of pictures", "none,blank,clock,slideshow", "conf", Conf, "Saver/Show", "s", "blank")
+  hRow = hHost.Row(hHost.Page, "Pictures (with their subfolders)", LabelWidth)
+  $hFolder = New Button(hRow) As "Folder"
+  $hFolder.Expand = True
+  $hFolder.Foreground = Color.ButtonForeground          ' gb.gtk3 draws a button's own text dark under the pointer
+  ShowFolder()
+  $aSlideRows.Add(hRow)
+  hRow = hHost.Row(hHost.Page, "Each picture shows", LabelWidth)
+  hHost.Spin(hRow, 3, 600, "conf", Conf, "Saver/SlideSeconds", "i", "seconds", 12)
+  $aSlideRows.Add(hRow)
+
+  hHost.Section("When")
+  hRow = hHost.Row(hHost.Page, "Starts after idle (0: never)", LabelWidth)
+  hSpin = hHost.Spin(hRow, 0, 600, "conf", Conf, "Saver/IdleMinutes", "i", "minutes", 30)
+  If Not hConf.Exist("Saver/IdleMinutes") Then hHost.Quietly(hSpin, MateIdle())   ' MATE's, until it is set here
+  hRow = hHost.Row(hHost.Page, "Displays turn off after it ran (0: never)", LabelWidth)
+  hHost.Spin(hRow, 0, 600, "conf", Conf, "Saver/DisplayOffMinutes", "i", "minutes", 0)
+  hHost.Check(hHost.Page, "Not while a window is full screen (a film, a game)", "conf", Conf, "Saver/SkipFullscreen", True)
+
+  hHost.Section("Lock")
+  If Not System.Find("xsecurelock") Then
+    hHost.Note(hHost.Page, "xsecurelock is not installed, so the screen cannot be locked: sudo apt install xsecurelock")
+  Else
+    hHost.Check(hHost.Page, "Lock the screen when the screensaver starts", "conf", Conf, "Lock/OnIdle", False)
+    $hDelayRow = hHost.Indented(hHost.Page, 30)
+    hRow = hHost.Row($hDelayRow, "after it has run", 140)
+    hRow.Expand = True
+    hHost.Spin(hRow, 0, 600, "conf", Conf, "Lock/DelayMinutes", "i", "minutes", 0)
+    hHost.Check(hHost.Page, "Lock the screen before the computer sleeps", "conf", Conf, "Lock/OnSleep", True)
+  Endif
+
+  hRow = hHost.Row(hHost.Page, "", 0, 34)
+  hButton = New Button(hRow) As "Preview"
+  hButton.Text = "Preview"
+  hButton.Width = 120
+  hButton.Foreground = Color.ButtonForeground
+  If System.Find("xsecurelock") Then
+    hButton = New Button(hRow) As "LockNow"
+    hButton.Text = "Lock Now"
+    hButton.Width = 120
+    hButton.Foreground = Color.ButtonForeground
+  Endif
+  Shown()
+
+End
+
+'' Rows that apply only to some choices
+Private Sub Shown()
+
+  Dim hConf As Settings = $hHost.Conf(Conf)
+  Dim hRow As Panel
+
+  For Each hRow In $aSlideRows
+    hRow.Visible = hConf["Saver/Show", "blank"] = "slideshow"
+  Next
+  If $hDelayRow Then $hDelayRow.Visible = hConf["Lock/OnIdle", False]
+  $hHost.Fit()
+
+End
+
+Public Sub Changed(sKey As String)
+
+  Shown()
+  $hHost.Tell("deskscreen", "USR2")
+
+End
+
+'' MATE's session idle delay, the screensaver's default until set here
+Private Sub MateIdle() As Integer
+
+  Dim sOut As String
+
+  Try Exec ["gsettings", "get", "org.mate.session", "idle-delay"] To sOut
+  If Trim(sOut) Then Return CInt(Val(Trim(sOut)))
+  Return 30
+
+End
+
+Private Sub ShowFolder()
+
+  Dim sFolder As String = $hHost.Conf(Conf)["Saver/Folder", ""]
+
+  If Not sFolder Then
+    Try Exec ["xdg-user-dir", "PICTURES"] To sFolder
+    sFolder = Trim(sFolder)
+  Endif
+  $hFolder.Text = sFolder
+
+End
+
+Public Sub Folder_Click()
+
+  Dim hConf As Settings
+
+  Dialog.Title = "The slideshow's pictures"
+  Dialog.Path = $hFolder.Text & "/"
+  If Dialog.SelectDirectory() Then Return               ' cancelled
+  hConf = $hHost.Conf(Conf)
+  hConf["Saver/Folder"] = Dialog.Path
+  hConf.Save()
+  ShowFolder()
+  Changed("Saver/Folder")
+
+End
+
+Public Sub Preview_Click()
+
+  $hHost.Start(["deskscreen", "--activate"])
+
+End
+
+Public Sub LockNow_Click()
+
+  $hHost.Start(["deskscreen", "--lock"])
+
+End

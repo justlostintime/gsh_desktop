@@ -56,6 +56,7 @@ Public Const Gap As Integer = 8
 Private $sSegment As String
 Private $sPidFile As String
 Private $hConf As Settings
+Private $sConfStamp As String                          ' the settings file's date when last read (Conf)
 Private $bAttached As Boolean
 Private $hServer As NotifyServer
 Private $aShown As New NotePopup[]                      ' the pop-ups on the screen, oldest first
@@ -142,7 +143,7 @@ Public Sub Notify(AppName As String, ReplacesId As Integer, AppIcon As String, S
     $aShown.Add(hNote)
     If $aShown.Count > MaxShown Then $aShown[0].CloseIt(1)
   Endif
-  If Timeout < 0 Then Timeout = $hConf["Notify/Timeout", 6000]
+  If Timeout < 0 Then Timeout = Conf()["Notify/Timeout", 6000]
   If bCritical Then Timeout = 0                           ' critical: until closed
   hNote.Fill(AppName, ChooseIcon(AppIcon, AppName, Hints), Summary, Body, Actions, Timeout, Colours(), bCritical)
   Arrange()
@@ -190,7 +191,7 @@ End
 Public Sub Arrange()
 
   Dim aArea As Integer[] = FreeArea()
-  Dim sCorner As String = LCase($hConf["Notify/Corner", "top-right"])
+  Dim sCorner As String = LCase(Conf()["Notify/Corner", "top-right"])
   Dim iX, iY, i As Integer
   Dim hNote As NotePopup
 
@@ -410,6 +411,20 @@ Private Sub SignalRunning(sSignal As String) As Boolean
   If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "desknotify") = 0 Then Return False
   If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
   Return True
+
+End
+
+'' The settings, read again when the file changed (the gsh Settings window writes it)
+Public Sub Conf() As Settings
+
+  Dim sStamp As String
+
+  Try sStamp = CStr(Stat($hConf.Path).LastModified)
+  If sStamp <> $sConfStamp Then
+    If $sConfStamp Then $hConf.Reload()
+    $sConfStamp = sStamp
+  Endif
+  Return $hConf
 
 End
 

@@ -1,0 +1,73 @@
+' system-page - a page of the gsh Settings window (deskprefs): how much the desktop's programs log (Log/Level in
+' ~/.gshdesktop/config/desktop.conf, read again by each when the file changes), the low disk space warning and the
+' thumbnail cleanup (desksettings' housekeeping plugin: MATE's settings org.mate.SettingsDaemon.plugins.housekeeping
+' and org.mate.thumbnail-cache, followed at once).
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Private Const House As String = "org.mate.SettingsDaemon.plugins.housekeeping"
+Private Const Thumbs As String = "org.mate.thumbnail-cache"
+Private Const LabelWidth As Integer = 300
+
+Private $hHost As Object
+Private $bFilling As Boolean
+Private $hPercent As SpinBox
+
+Public Sub PageName() As String
+
+  Return "System"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+  Dim hLabel As Label
+
+  $hHost = hHost
+  hHost.Heading("System")
+
+  hHost.Section("Logs")
+  hRow = hHost.Row(hHost.Page, "The desktop's programs log", LabelWidth)
+  hHost.Combo(hRow, "Problems only,Nothing,Everything (to find a problem; it writes a lot)", "errors,off,all", "conf", "desktop", "Log/Level", "s", "errors")
+  hHost.Note(hHost.Page, "In ~/.gshdesktop: deskd.log, deskwm.log, desksession.log, desksettings.log, deskpanel.log...")
+
+  hHost.Section("Low disk space")
+  hRow = hHost.Row(hHost.Page, "Warn when a disk has less free than", LabelWidth)
+  $bFilling = True
+  $hPercent = New SpinBox(hRow) As "Percent"
+  $hPercent.MinValue = 1
+  $hPercent.MaxValue = 50
+  $hPercent.Width = 110
+  $hPercent.Value = CInt(hHost.GsNumber(House, "free-percent-notify") * 100)
+  $bFilling = False
+  hLabel = New Label(hRow)
+  hLabel.Text = "%"
+  hLabel.AutoResize = True
+  hRow = hHost.Row(hHost.Page, "...and less than", LabelWidth)
+  hHost.Spin(hRow, 0, 10000, "gs", House, "free-size-gb-no-notify", "i", "GB")
+  hHost.Note(hHost.Page, "Both: so a big disk does not warn while it still has plenty of room.")
+  hRow = hHost.Row(hHost.Page, "Warn again after", LabelWidth)
+  hHost.Spin(hRow, 1, 1440, "gs", House, "min-notify-period", "i", "minutes")
+
+  hHost.Section("Thumbnails")
+  hHost.Note(hHost.Page, "The previews file managers keep, in ~/.cache/thumbnails: those older, then the oldest until the cache is small enough, are deleted every hour (-1: no limit).")
+  hRow = hHost.Row(hHost.Page, "Delete those older than", LabelWidth)
+  hHost.Spin(hRow, -1, 3650, "gs", Thumbs, "maximum-age", "i", "days")
+  hRow = hHost.Row(hHost.Page, "Keep the cache under", LabelWidth)
+  hHost.Spin(hRow, -1, 100000, "gs", Thumbs, "maximum-size", "i", "MB")
+
+End
+
+Public Sub Percent_Change()
+
+  If $bFilling Then Return
+  $hHost.GsSet(House, "free-percent-notify", Str($hPercent.Value / 100))
+
+End

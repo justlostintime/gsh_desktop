@@ -2,7 +2,7 @@
 '
 ' It remembers the layout of the screens (which are on, their resolution, refresh rate, place, rotation, mirroring,
 ' the primary one) for each set of connected screens, and puts it back at login and when a screen is plugged in or
-' out. Remembering is automatic: whatever changes the layout (deskdisplay, arandr, xrandr) while the same screens
+' out. Remembering is automatic: whatever changes the layout (gsh Settings' Displays page, arandr, xrandr) while the same screens
 ' stay connected, the new layout is saved for them. Plugging a screen in or out is not saved: it only looks up the
 ' layout saved for the screens connected now, and sets it when it differs from what the screens show.
 '

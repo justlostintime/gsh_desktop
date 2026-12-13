@@ -392,7 +392,7 @@ Private Sub DoKey(sName As String)
     Case "media"
       DefaultProgram("audio/mpeg")
     Case "control-center"
-      Start1(["mate-control-center"])
+      Launch([DeskProgram("deskprefs")])                ' the gsh Settings window
     Case "help"
       Start1(["yelp"])
     Case "screensaver"

@@ -11,7 +11,7 @@
 ' the front, or minimizes it when it is in front already; a workspace button switches to it. A right click on a
 ' window button: minimize or restore, maximize, close. A right click on an empty part of the panel: its position (top,
 ' bottom, left or right of its screen, only the sides at the edge of the whole desktop), its size, its background
-' colour (the text is then light or dark to match), the screensaver's settings, the Displays window (deskdisplay).
+' colour (the text is then light or dark to match), the screensaver's settings, the screens' layout (the gsh Settings window's Displays page).
 ' Clicks and the wheel on a tray icon go to its program, which shows its own menu.
 '
 ' The network button (when nmcli is there) shows the connection of the default route: wired, Wi-Fi and its signal,
@@ -51,6 +51,7 @@
 '   Panel/Height      its size across in pixels: the height at the top or bottom, the width at a side (default 32)
 '   Panel/Background  -1 the desktop's colour mode (default), -2 always the system theme, or a colour (integer)
 '   Clock/Format    the clock's format, Gambas Format() (default "ddd d mmm  hh:nn")
+' SIGUSR2 reads the file again (the gsh Settings window sends it after a change).
 '
 ' Needs deskd, X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.dbus, gb.settings and gtk-launch.
 '
@@ -259,6 +260,7 @@ Public Sub Main()
   Signal[Signal.SIGINT].Catch
   Signal[Signal.SIGTERM].Catch
   Signal[Signal.SIGHUP].Catch
+  Signal[Signal.SIGUSR2].Catch                          ' the settings file changed (the gsh Settings window)
 
   $iIcon = $iHeight - 10
 
@@ -538,7 +540,7 @@ Private Sub MakeWindow()
     .Text = "Screensaver Settings…"
     .Tag = "screensaver"
   End With
-  With New Menu($hPanelMenu) As "PanelDisplays"         ' deskdisplay: the screens' layout
+  With New Menu($hPanelMenu) As "PanelDisplays"         ' the gsh Settings window's Displays page
     .Text = "Displays…"
     .Tag = "displays"
   End With
@@ -877,10 +879,17 @@ End
 '' the system theme or a colour of its own)
 Public Sub PanelDisplays_Click()
 
-  Dim sDisplay As String = Application.Path &/ "deskdisplay"
+  Prefs("displays")
 
-  If Not Exist(sDisplay) Then sDisplay = System.Find("deskdisplay")
-  If sDisplay Then Start([sDisplay, $sSegment])
+End
+
+'' The gsh Settings window (deskprefs) at that page
+Private Sub Prefs(sPage As String)
+
+  Dim sPrefs As String = Application.Path &/ "deskprefs"
+
+  If Not Exist(sPrefs) Then sPrefs = System.Find("deskprefs")
+  If sPrefs Then Start([sPrefs, "--page", sPage, $sSegment])
 
 End
 
@@ -1864,10 +1873,31 @@ Public Sub Win_Close()
 
 End
 
-Public Sub Application_Signal((Signal) As Integer)
+Public Sub Application_Signal(iSignal As Integer)
 
+  If iSignal = Signal.SIGUSR2 Then
+    Reread()
+    Return
+  Endif
   Finish()
   Quit 0
+
+End
+
+'' The settings file changed: read it again; the panel starts again when its place, size or colours changed (the
+'' clock's format shows at its next tick)
+Private Sub Reread()
+
+  Dim sBefore As String = Placing()
+
+  $hConf.Reload()
+  If Placing() <> sBefore Then Restart()
+
+End
+
+Private Sub Placing() As String
+
+  Return CStr($hConf["Panel/Screen", ""]) & "|" & CStr($hConf["Panel/Position", "top"]) & "|" & CStr($hConf["Panel/Height", 32]) & "|" & CStr($hConf["Panel/Background", -1])
 
 End
 
@@ -2128,11 +2158,9 @@ Public Sub Volume_Menu()
     hItem.Text = If($bMuted, "Unmute", "Mute")
     hItem.Tag = "mute"
   Endif
-  If System.Find("mate-volume-control") Or If System.Find("pavucontrol") Then
-    hItem = New Menu(hMenu) As "VolMenu"
-    hItem.Text = "Sound Settings…"
-    hItem.Tag = "settings"
-  Endif
+  hItem = New Menu(hMenu) As "VolMenu"
+  hItem.Text = "Sound Settings…"
+  hItem.Tag = "settings"
   hMenu.Popup()
   Stop Event
 
@@ -2152,11 +2180,7 @@ End
 Private Sub VolumeSettings()
 
   If $hVolWin Then $hVolWin.Hide()
-  If System.Find("mate-volume-control") Then
-    Start(["mate-volume-control"])
-  Else
-    Start(["pavucontrol"])
-  Endif
+  Prefs("sound")                                        ' the gsh Settings window's Sound page
 
 End
 
@@ -2265,12 +2289,10 @@ Private Sub VolumePopup()
   hRow.Height = 32
   hSpring = New Panel(hRow)
   hSpring.Expand = True
-  If System.Find("mate-volume-control") Or If System.Find("pavucontrol") Then
-    hButton = New Button(hRow) As "VolSettings"
-    hButton.Text = "Sound Settings…"
-    hButton.Width = hButton.Font.TextWidth(hButton.Text) + 32
-    hButton.Foreground = Color.ButtonForeground        ' set: gb.gtk3 draws a button's own text dark under the pointer
-  Endif
+  hButton = New Button(hRow) As "VolSettings"
+  hButton.Text = "Sound Settings…"
+  hButton.Width = hButton.Font.TextWidth(hButton.Text) + 32
+  hButton.Foreground = Color.ButtonForeground          ' set: gb.gtk3 draws a button's own text dark under the pointer
   iH += 32
   iGaps += 1
 

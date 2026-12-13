@@ -12,7 +12,8 @@
 ' (Ctrl adds or removes one), a drag on empty space selects those in the rectangle, a double click or Enter opens
 ' them, a drag moves them (onto Trash: to the trash; onto a folder: into it). Delete moves the selected ones to the
 ' trash, F2 renames, Ctrl+A selects all. A right click on an icon: open, rename, move to trash; on empty space: new
-' folder, new document, open the Desktop folder, a terminal there, arrange by name, the background settings.
+' folder, new document, open the Desktop folder, a terminal there, arrange by name, the background settings, the
+' screens' layout (the gsh Settings window's Appearance and Displays pages).
 '
 ' Places are kept in ~/.gshdesktop/config/deskicons.conf (Icons/Names, Icons/Places). The first time, the places
 ' caja had are taken over where they are on a screen and free.
@@ -137,6 +138,7 @@ Public Sub Main()
   Signal[Signal.SIGINT].Catch
   Signal[Signal.SIGTERM].Catch
   Signal[Signal.SIGHUP].Catch
+  Signal[Signal.SIGUSR2].Catch                          ' the settings file changed (the gsh Settings window)
 
   SetSize($hConf["Icons/Size", 48])
   $sDesk = DesktopDir()
@@ -1437,6 +1439,9 @@ Private Sub DesktopMenu()
   hItem = New Menu($hMenu) As "Act"
   hItem.Text = "Change the Background…"
   hItem.Tag = "background"
+  hItem = New Menu($hMenu) As "Act"
+  hItem.Text = "Displays…"
+  hItem.Tag = "displays"
   $hMenu.Popup()
 
 End
@@ -1472,7 +1477,9 @@ Public Sub Act_Click()
     Case "arrange"
       Arrange()
     Case "background"
-      Start(["mate-appearance-properties", "--show-page=background"], User.Home)
+      Start(["deskprefs", "--page", "appearance"], User.Home)   ' the gsh Settings window's Appearance page
+    Case "displays"
+      Start(["deskprefs", "--page", "displays"], User.Home)     ' its Displays page: the screens' layout
     Case Else
       If sTag Begins "size" Then Resize(CInt(Mid(sTag, 5)))
       If sTag Begins "drop" Then
@@ -1955,8 +1962,16 @@ Public Sub Win_Close()
 
 End
 
-Public Sub Application_Signal((Signal) As Integer)
+Public Sub Application_Signal(iSignal As Integer)
 
+  Dim iSize As Integer
+
+  If iSignal = Signal.SIGUSR2 Then                      ' the settings file changed: read again, a new size shown
+    $hConf.Reload()
+    iSize = $hConf["Icons/Size", 48]
+    If iSize <> $iIconSize Then Resize(iSize)
+    Return
+  Endif
   Finish()
   Quit 0
 

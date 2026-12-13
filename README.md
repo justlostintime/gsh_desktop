@@ -45,7 +45,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `xsettings`, is the XSETTINGS manager: the theme, icons, fonts, font smoothing, DPI and cursor every GTK program
   reads, from MATE's own settings (the same values mate-settings-daemon published), following their changes, and
   the Xft and Xcursor X resources; it waits while another manager holds the selection. `desksettings --run xsettings Dump` shows what the running manager publishes. The `display` plugin keeps the
-  screen layout: whatever sets a layout (deskdisplay, arandr, xrandr) while the same screens stay connected, it is
+  screen layout: whatever sets a layout (gsh Settings' Displays page, arandr, xrandr) while the same screens stay connected, it is
   saved for them (`~/.gshdesktop/config/display/`, one xrandr script for each set of screens, known by connector
   and EDID), and set again at login (the screens asked themselves, so it is set before the desktop draws) and when
   screens are plugged in or out; while MATE's xrandr plugin is on it only saves. `desksettings --run display Current` and `Saved` show the layout now and the saved ones. The `keyboard`
@@ -84,11 +84,6 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   Started 1 s after login.
 - `bin/deskcolors` - the colours of a GTK theme as GTK draws them (`GTK_THEME=Adwaita:dark deskcolors`), one
   `NAME #rrggbb` line each, with the names of the X resources templates; the xrdb plugin uses it.
-- `bin/deskdisplay` - the Displays window: the connected screens to scale, any number of them, dragged into place
-  (they snap to each other's edges); for the screen picked: on or off, resolution, refresh rate, rotation, mirror,
-  primary, exact position. Apply sets the layout with xrandr and asks to keep it; with no answer in 15 s the layout
-  before comes back. Identify shows each screen's name on it. Opened from the panel's right click (Displays…) or
-  Displays under Preferences in the menu; desksettings' display plugin remembers what it sets.
 - `bin/deskprefs` - the gsh Settings window: a list of pages, each change taking effect at once. Its first page,
   Drives: mount drives when they are plugged in, and open them in the default file manager; the same for the drives
   already plugged in at login (the automount plugin's settings). gsh Settings in the menu.

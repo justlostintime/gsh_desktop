@@ -1,0 +1,283 @@
+' panel - a page of the gsh Settings window (deskprefs): the panel's screen, side, size, background and clock. Its
+' settings file, ~/.gshdesktop/config/deskpanel.conf; after each change the panel is told (SIGUSR2): it reads the
+' file again, and starts again when its place, size or colours changed.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.form", "gb.settings"
+
+Private Const LabelWidth As Integer = 170
+Private Const Clocks As String = "ddd d mmm  hh:nn|hh:nn|dddd d mmmm  hh:nn|ddd d mmm  hh:nn:ss|yyyy-mm-dd  hh:nn|d/m/yyyy  hh:nn"
+
+Private $hHost As Object
+Private $bFilling As Boolean
+Private $aScreens As New String[]                       ' connectors, as listed
+Private $aSides As New String[]
+Private $hScreen As ComboBox
+Private $hSide As ComboBox
+Private $hBack As ComboBox
+Private $hColour As ColorButton
+Private $hClock As ComboBox
+Private $hOwn As TextBox
+Private $hTell As Timer                                 ' the panel is told once changes stop for a moment
+
+Public Sub PageName() As String
+
+  Return "Panel"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hConf As Settings = hHost.Conf("deskpanel")
+  Dim hRow As Panel
+  Dim aClocks As New String[]
+  Dim sFormat As String
+  Dim iBack As Integer
+
+  $hHost = hHost
+  $hTell = New Timer As "Tell"
+  $hTell.Delay = 800
+  $bFilling = True
+  hHost.Heading("Panel", "The panel along a side of a screen. Its right click offers the same.")
+
+  hRow = hHost.Row(hHost.Page, "Screen", LabelWidth)
+  $hScreen = New ComboBox(hRow) As "Screen"
+  $hScreen.ReadOnly = True
+  $hScreen.Expand = True
+  FillScreens(hConf["Panel/Screen", ""])
+
+  hRow = hHost.Row(hHost.Page, "Side", LabelWidth)
+  $hSide = New ComboBox(hRow) As "Side"
+  $hSide.ReadOnly = True
+  $hSide.Expand = True
+  FillSides(LCase(hConf["Panel/Position", "top"]))
+
+  hRow = hHost.Row(hHost.Page, "Size", LabelWidth)
+  hHost.Spin(hRow, 20, 96, "conf", "deskpanel", "Panel/Height", "i", "pixels (across: the height at the top or bottom)", 32)
+
+  hRow = hHost.Row(hHost.Page, "Background", LabelWidth)
+  $hBack = New ComboBox(hRow) As "Back"
+  $hBack.ReadOnly = True
+  $hBack.Expand = True
+  $hBack.List = ["The colour mode's", "The programs' theme", "A colour of its own"]
+  $hColour = New ColorButton(hRow) As "Colour"
+  $hColour.Width = 90
+  iBack = hConf["Panel/Background", -1]
+  Select Case iBack
+    Case -1
+      $hBack.Index = 0
+    Case -2
+      $hBack.Index = 1
+    Case Else
+      $hBack.Index = 2
+      $hColour.Value = iBack
+  End Select
+  $hColour.Visible = $hBack.Index = 2
+
+  hHost.Section("Clock")
+  For Each sFormat In Split(Clocks, "|")
+    aClocks.Add(Format(Now, sFormat))
+  Next
+  aClocks.Add("My own format")
+  hRow = hHost.Row(hHost.Page, "Shown as", LabelWidth)
+  $hClock = New ComboBox(hRow) As "Clock"
+  $hClock.ReadOnly = True
+  $hClock.Expand = True
+  $hClock.List = aClocks
+  sFormat = hConf["Clock/Format", "ddd d mmm  hh:nn"]
+  $hClock.Index = Split(Clocks, "|").Find(sFormat)
+  If $hClock.Index < 0 Then $hClock.Index = aClocks.Max
+  hRow = hHost.Row(hHost.Page, "Format", LabelWidth)
+  $hOwn = New TextBox(hRow) As "Own"
+  $hOwn.Expand = True
+  $hOwn.Text = sFormat
+  hHost.Note(hHost.Page, "d day, ddd its name short, dddd in full; m month, mmm its name short, mmmm in full; yy or yyyy year; hh hour, nn minutes, ss seconds; AM/PM a 12-hour clock.")
+  $bFilling = False
+
+End
+
+'' The screens, by connector, the panel's picked (the primary one when none is set)
+Private Sub FillScreens(sNow As String)
+
+  Dim sOut, sLine As String
+  Dim aWords As String[]
+  Dim aNames As New String[]
+  Dim sPrimary As String
+
+  Exec ["xrandr", "--listmonitors"] To sOut
+  For Each sLine In Split(sOut, "\n")                   ' " 0: +*HDMI-A-1 1920/480x1080/270+0+0  HDMI-A-1"
+    aWords = Split(Trim(sLine), " ", "", True)
+    If aWords.Count < 4 Or If Right(aWords[0]) <> ":" Then Continue
+    $aScreens.Add(aWords[aWords.Max])
+    aNames.Add(aWords[aWords.Max] & "  (" & ScreenSize(aWords[2]) & ")")
+    If InStr(aWords[1], "*") Then sPrimary = aWords[aWords.Max]
+  Next
+  If Not sNow Then sNow = sPrimary
+  $hScreen.List = aNames
+  $hScreen.Index = Max(0, $aScreens.Find(sNow))
+
+End
+
+'' "1920/480x1080/270+0+0" as "1920 × 1080 at 0, 0"
+Private Sub ScreenSize(sGeometry As String) As String
+
+  Dim aParts As String[] = Split(sGeometry, "x+")
+
+  Return Split(aParts[0], "/")[0] & " × " & Split(aParts[1], "/")[0] & " at " & aParts[2] & ", " & aParts[3]
+
+Catch
+  Return sGeometry
+
+End
+
+'' The sides the panel can take on the screen picked: top and bottom, left and right only at the desktop's edge
+Private Sub FillSides(sNow As String)
+
+  Dim sOut, sLine As String
+  Dim aWords, aParts As String[]
+  Dim iLeft, iRight, iX, iW, iMinX, iMaxX As Integer
+  Dim aNames As New String[]
+  Dim sScreen As String = $aScreens[$hScreen.Index]
+
+  iMinX = 1000000
+  iMaxX = -1000000
+  Exec ["xrandr", "--listmonitors"] To sOut
+  For Each sLine In Split(sOut, "\n")
+    aWords = Split(Trim(sLine), " ", "", True)
+    If aWords.Count < 4 Or If Right(aWords[0]) <> ":" Then Continue
+    aParts = Split(aWords[2], "x+")
+    iW = CInt(Split(aParts[0], "/")[0])
+    iX = CInt(aParts[2])
+    iMinX = Min(iMinX, iX)
+    iMaxX = Max(iMaxX, iX + iW)
+    If aWords[aWords.Max] = sScreen Then
+      iLeft = iX
+      iRight = iX + iW
+    Endif
+  Next
+  $aSides = ["top", "bottom"]
+  aNames = ["Top", "Bottom"]
+  If iLeft = iMinX Then
+    $aSides.Add("left")
+    aNames.Add("Left (icons only)")
+  Endif
+  If iRight = iMaxX Then
+    $aSides.Add("right")
+    aNames.Add("Right (icons only)")
+  Endif
+  $hSide.List = aNames
+  $hSide.Index = Max(0, $aSides.Find(sNow))
+
+Catch
+  $aSides = ["top", "bottom"]
+  $hSide.List = ["Top", "Bottom"]
+  $hSide.Index = Max(0, $aSides.Find(sNow))
+
+End
+
+Public Sub Screen_Click()
+
+  Dim sSide As String
+
+  If $bFilling Then Return
+  sSide = $aSides[$hSide.Index]
+  $bFilling = True
+  FillSides(sSide)                                      ' the sides open on that screen
+  $bFilling = False
+  Store("Panel/Screen", $aScreens[$hScreen.Index])
+  If $aSides[$hSide.Index] <> sSide Then Store("Panel/Position", $aSides[$hSide.Index])
+
+End
+
+Public Sub Side_Click()
+
+  If $bFilling Then Return
+  Store("Panel/Position", $aSides[$hSide.Index])
+
+End
+
+Public Sub Back_Click()
+
+  If $bFilling Then Return
+  $hColour.Visible = $hBack.Index = 2
+  Select Case $hBack.Index
+    Case 0
+      Store("Panel/Background", -1)
+    Case 1
+      Store("Panel/Background", -2)
+    Case Else
+      Store("Panel/Background", $hColour.Value)
+  End Select
+
+End
+
+Public Sub Colour_Change()
+
+  If $bFilling Then Return
+  Store("Panel/Background", $hColour.Value)
+
+End
+
+Public Sub Clock_Click()
+
+  If $bFilling Or If $hClock.Index = $hClock.Count - 1 Then Return    ' "My own format": typed below
+  $bFilling = True
+  $hOwn.Text = Split(Clocks, "|")[$hClock.Index]
+  $bFilling = False
+  Store("Clock/Format", $hOwn.Text)
+
+End
+
+Public Sub Own_Change()
+
+  If $bFilling Or If Not Trim($hOwn.Text) Then Return
+  $bFilling = True
+  $hClock.Index = Split(Clocks, "|").Find($hOwn.Text)
+  If $hClock.Index < 0 Then $hClock.Index = $hClock.Count - 1
+  $bFilling = False
+  Store("Clock/Format", $hOwn.Text)
+
+End
+
+'' Save a setting and tell the panel
+Private Sub Store(sKey As String, vValue As Variant)
+
+  Dim hConf As Settings = $hHost.Conf("deskpanel")
+
+  hConf[sKey] = vValue
+  hConf.Save()
+  Changed(sKey)
+
+End
+
+'' After each change (the size, bound by the host, comes here too): the panel reads its file again
+Public Sub Changed(sKey As String)
+
+  $hTell.Restart()
+
+End
+
+Public Sub Tell_Timer()
+
+  TellNow()
+
+End
+
+Private Sub TellNow()
+
+  $hTell.Stop()
+  $hHost.Tell("deskpanel", "USR2")
+
+End
+
+'' Another page or the window closing: a change not told yet is told now
+Public Sub PageLeave()
+
+  If $hTell.Enabled Then TellNow()
+
+End

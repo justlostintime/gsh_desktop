@@ -7,7 +7,7 @@
 ' Usage:  deskmenu --hidden [segment]   start it in the background (at login): it opens at once when asked
 '         deskmenu [segment]            open it at the pointer (or close it when it is open)
 '         deskmenu --at x,y,w,h,side    open it beside a button (the panel's logo: its place and the panel's side)
-'         deskmenu --settings           the Menu Settings window
+'         deskmenu --settings           Menu Settings (the gsh Settings window's Menu page)
 '         deskmenu -q [segment]         stop it
 '
 ' The panel asks the running one directly: it writes the logo's place to $XDG_RUNTIME_DIR/deskmenu-<segment>.request
@@ -18,9 +18,10 @@
 ' The session buttons along the bottom: lock, switch user, log out, suspend, restart, shut down, each asked first
 ' where it ends the session.
 '
-' Menu Settings, opened by a right click on the panel's logo or on the session buttons (deskmenu --settings): the
-' menu's height and width, the programs window's width, the icon size, how long the pointer rests on a category
-' before it opens, which session buttons show. (The lock before a suspend is the screensaver's: deskscreen.)
+' Menu Settings, opened by a right click on the panel's logo or on the session buttons (deskmenu --settings), are
+' the Menu page of the gsh Settings window (deskprefs --page menu): the menu's height and width, the programs window's
+' width, the icon size, how long the pointer rests on a category before it opens, which session buttons show. The
+' menu reads its settings file again each time it opens. (The lock before a suspend is the screensaver's.)
 '
 ' The power button: deskd asks for the Power box (request "power", or deskmenu --power): Shut Down, Restart, Suspend,
 ' Log Out, Cancel; nothing happens until one is chosen.
@@ -54,7 +55,7 @@ Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 
 Private Const Modes As String = "dark,light,system"
-' how it looks: Menu/... in deskmenu.conf, set in the Menu Settings window (a right click on the panel's logo)
+' how it looks: Menu/... in deskmenu.conf, set in the gsh Settings window's Menu page (a right click on the panel's logo)
 Private $iIconSize As Integer = 22
 Private $iRowH As Integer = 30                          ' the icon and a margin
 Private $iMainW As Integer = 290
@@ -93,7 +94,6 @@ Private $bBusy As Boolean                               ' a menu or a question o
 
 Private $hAppMenu As Menu
 Private $sAppMenuId As String
-Private $bFilling As Boolean                            ' the settings window is being made: its controls' events are not changes
 
 Private $aThemes As String[]
 Private $aIconDirs As String[]
@@ -127,7 +127,7 @@ Public Sub Main()
         Print "deskmenu --hidden [segment]   start it in the background"
         Print "deskmenu [segment]            open it at the pointer, or close it"
         Print "deskmenu --at x,y,w,h,side    open it beside a button on a panel at that side"
-        Print "deskmenu --settings           the Menu Settings window"
+        Print "deskmenu --settings           Menu Settings (the gsh Settings window's Menu page)"
         Print "deskmenu --power              the power button's box: shut down, restart, suspend, log out"
         Print "deskmenu -q [segment]         stop it"
         Quit 0
@@ -264,6 +264,7 @@ Private Sub Open()
     Close()
     Return
   Endif
+  $hConf.Reload()                                       ' the gsh Settings window may have changed it
   LoadLook()
   If AppsStamp() <> $sAppsStamp Then ReadApps()
   $hBox.Text = ""
@@ -940,133 +941,13 @@ Private Sub DesktopFile(sId As String) As String
 
 End
 
-' ---------------------------------------------------------------- the settings window
+' ---------------------------------------------------------------- the settings
 
-'' Menu Settings: how the menu looks, which session buttons it has. Each change is saved at once; the menu shows it
-'' the next time it opens
+'' Menu Settings: the menu page of the gsh Settings window (deskprefs), which saves deskmenu.conf; the menu reads it
+'' again each time it opens
 Private Sub ShowSettings()
 
-  Dim hWin As Window
-  Dim hRow, hSpring As Panel
-  Dim hLabel As Label
-  Dim hSpin As SpinBox
-  Dim hCheck As CheckBox
-  Dim hButton As Button
-  Dim aRow As String[]
-  Dim aItem As String[]
-
-  LoadLook()
-  If Not $aSession Then ReadSession()
-  $bFilling = True                                      ' setting a value raises Change and Click
-  hWin = New Window As "Settings"
-  hWin.Title = "Menu Settings - gsh desktop"
-  hWin.Arrangement = Arrange.Vertical
-  hWin.Spacing = True
-  hWin.Margin = True
-  hWin.Resizable = False
-  hWin.SkipTaskbar = True
-  hWin.Stacking = Window.Above
-
-  hLabel = New Label(hWin)
-  hLabel.Text = "How the menu looks"
-  hLabel.Font = Font["Bold"]
-  hLabel.AutoResize = True
-  ' key, text, value, minimum, maximum, step
-  For Each aRow In [["Height", "Height (at least), pixels", CStr($iMinH), "300", "2000", "20"], ["Width", "Width, pixels", CStr($iMainW), "200", "800", "10"], ["ProgramsWidth", "Programs window width, pixels", CStr($iSubW), "200", "1000", "10"], ["IconSize", "Icon size, pixels", CStr($iIconSize), "16", "64", "2"], ["HoverDelay", "Open a category after, milliseconds", CStr($iHoverMs), "0", "2000", "20"]]
-    hRow = New Panel(hWin)
-    hRow.Arrangement = Arrange.Horizontal
-    hRow.Spacing = True
-    hRow.Height = 32
-    hLabel = New Label(hRow)
-    hLabel.Text = aRow[1]
-    hLabel.Expand = True
-    hSpin = New SpinBox(hRow) As "LookSpin"
-    hSpin.Tag = aRow[0]
-    hSpin.MinValue = CInt(aRow[3])
-    hSpin.MaxValue = CInt(aRow[4])
-    hSpin.Step = CInt(aRow[5])
-    hSpin.Value = CInt(aRow[2])
-    hSpin.Width = 110
-  Next
-
-  hLabel = New Label(hWin)
-  hLabel.Text = "Session buttons"
-  hLabel.Font = Font["Bold"]
-  hLabel.AutoResize = True
-  For Each aItem In $aSession
-    hCheck = New CheckBox(hWin) As "SessionCheck"
-    hCheck.Text = Replace(aItem[1], "…", "")
-    hCheck.Tag = aItem[0]
-    hCheck.Value = Not SessionHidden(aItem[0])
-    hCheck.Height = 26
-  Next
-
-  hRow = New Panel(hWin)
-  hRow.Arrangement = Arrange.Horizontal
-  hRow.Spacing = True
-  hRow.Height = 34
-  hButton = New Button(hRow) As "LookDefaults"
-  hButton.Text = "Defaults"
-  hButton.Width = 100
-  hButton.Foreground = Color.ButtonForeground          ' set: gb.gtk3 draws a button's own text dark under the pointer
-  hSpring = New Panel(hRow)
-  hSpring.Expand = True
-  hButton = New Button(hRow) As "LookClose"
-  hButton.Text = "Close"
-  hButton.Width = 100
-  hButton.Background = &H4A6152                         ' mild green-grey, as the other questions
-  hButton.Foreground = &HF0F0F0
-  hButton.Default = True
-  hButton.Cancel = True
-
-  hWin.Resize(420, 32 * 5 + 26 * $aSession.Count + 34 + 2 * 24 + 15 * Desktop.Scale - 10)
-  $bFilling = False
-  hWin.Center()
-  hWin.Show()
-  hWin.Activate()
-
-End
-
-Public Sub LookSpin_Change()
-
-  If $bFilling Or If Not Last.Tag Then Return
-  $hConf["Menu/" & Last.Tag] = Last.Value
-  $hConf.Save()
-
-End
-
-Public Sub SessionCheck_Click()
-
-  Dim aHidden As New String[]
-  Dim aItem As String[]
-
-  If $bFilling Then Return
-  For Each aItem In SessionList()
-    If aItem[0] = Last.Tag Then
-      If Not Last.Value Then aHidden.Add(aItem[0])
-    Else If SessionHidden(aItem[0]) Then
-      aHidden.Add(aItem[0])
-    Endif
-  Next
-  $hConf["Session/Hidden"] = aHidden.Join(",")
-  $hConf.Save()
-
-End
-
-Public Sub LookDefaults_Click()
-
-  Dim hWin As Window = Last.Window
-
-  $hConf.Clear("Menu")
-  $hConf.Save()
-  hWin.Close()
-  ShowSettings()                                        ' again, with the defaults
-
-End
-
-Public Sub LookClose_Click()
-
-  Last.Window.Close()
+  Start(["deskprefs", "--page", "menu"])
 
 End
 

@@ -1,0 +1,101 @@
+' menu-page - a page of the gsh Settings window (deskprefs): how the applications menu looks and which session
+' buttons it has. Its settings file, ~/.gshdesktop/config/deskmenu.conf, which the menu reads again each time it
+' opens. The menu's own "Menu Settings" (a right click on the panel's logo, deskmenu --settings) opens this page.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Private Const LabelWidth As Integer = 280
+' the session buttons: name in Session/Hidden, text (as deskmenu's)
+Private Const Buttons As String = "lock|Lock Screen,switch|Switch User,logout|Log Out,suspend|Suspend,reboot|Restart,shutdown|Shut Down"
+
+Private $hHost As Object
+Private $bFilling As Boolean
+Private $aChecks As New CheckBox[]
+Private $aSpins As New SpinBox[]
+
+Public Sub PageName() As String
+
+  Return "Menu"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+  Dim aRow As String[]
+  Dim sButton As String
+  Dim hCheck As CheckBox
+  Dim hButton As Button
+  Dim sHidden As String = "," & hHost.Conf("deskmenu")["Session/Hidden", ""] & ","
+
+  $hHost = hHost
+  hHost.Heading("Menu", "The applications menu, opened by the gsh logo on the panel. A change shows the next time it opens.")
+
+  hHost.Section("How it looks")
+  ' key, text, minimum, maximum, default, unit
+  For Each aRow In [["Height", "Height, at least", "300", "2000", "560", "pixels"], ["Width", "Width", "200", "800", "290", "pixels"], ["ProgramsWidth", "Width of the programs' list", "200", "1000", "330", "pixels"], ["IconSize", "Icon size", "16", "64", "22", "pixels"], ["HoverDelay", "Open a category under the pointer after", "0", "2000", "180", "milliseconds"]]
+    hRow = hHost.Row(hHost.Page, aRow[1], LabelWidth)
+    $aSpins.Add(hHost.Spin(hRow, CInt(aRow[2]), CInt(aRow[3]), "conf", "deskmenu", "Menu/" & aRow[0], "i", aRow[5], CInt(aRow[4])))
+    If aRow[0] = "IconSize" Then
+      $aSpins[$aSpins.Max].Step = 2
+    Else
+      $aSpins[$aSpins.Max].Step = 10
+    Endif
+  Next
+  hRow = hHost.Row(hHost.Page, "", LabelWidth)
+  hButton = New Button(hRow) As "Defaults"
+  hButton.Text = "Back to the defaults"
+  hButton.Width = 200
+  hButton.Foreground = Color.ButtonForeground           ' gb.gtk3 draws a button's own text dark under the pointer
+
+  hHost.Section("Session buttons")
+  hHost.Note(hHost.Page, "Along the bottom of the menu. A button this computer or this user cannot use is not shown in any case.")
+  $bFilling = True
+  For Each sButton In Split(Buttons)
+    hCheck = New CheckBox(hHost.Page) As "Session"
+    hCheck.Text = Split(sButton, "|")[1]
+    hCheck.Tag = Split(sButton, "|")[0]
+    hCheck.Height = 28
+    hCheck.Value = InStr(sHidden, "," & hCheck.Tag & ",") = 0
+    $aChecks.Add(hCheck)
+  Next
+  $bFilling = False
+
+End
+
+Public Sub Session_Click()
+
+  Dim aHidden As New String[]
+  Dim hCheck As CheckBox
+  Dim hConf As Settings
+
+  If $bFilling Then Return
+  For Each hCheck In $aChecks
+    If Not hCheck.Value Then aHidden.Add(hCheck.Tag)
+  Next
+  hConf = $hHost.Conf("deskmenu")
+  hConf["Session/Hidden"] = aHidden.Join(",")
+  hConf.Save()
+
+End
+
+'' The look's settings taken out of the file: the menu's defaults
+Public Sub Defaults_Click()
+
+  Dim hConf As Settings = $hHost.Conf("deskmenu")
+  Dim aDefaults As Integer[] = [560, 290, 330, 22, 180]
+  Dim i As Integer
+
+  hConf.Clear("Menu")
+  hConf.Save()
+  For i = 0 To $aSpins.Max
+    $hHost.Quietly($aSpins[i], aDefaults[i])
+  Next
+
+End
