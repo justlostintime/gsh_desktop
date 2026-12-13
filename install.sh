@@ -20,7 +20,8 @@
 #                                   caja without its desktop, in the gsh desktop session; marco and caja in the MATE one
 #   share/dbus/*.service         -> ~/.local/share/dbus-1/services: D-Bus starts the notification pop-ups at the
 #                                   first notification: desknotify in the gsh desktop session, MATE's in the MATE one
-#   share/xsessions/gshdesktop.desktop: the "gsh desktop" choice at the login screen, and the gsh logo as its icon
+#   share/xsessions/*.desktop: the "gsh desktop" choices at the login screen (with mate-session; with desksession,
+#                                   while it is tried), and the gsh logo as their icon
 #                                   there (slick-greeter's badges). Only root may install them, so install.sh prints
 #                                   the sudo commands that do
 #
@@ -50,7 +51,7 @@ KEEP="$HOME/.gshdesktop"                                # what was there before,
 COMPONENTS=org.mate.session.required-components
 MATEONLY="mate-settings-daemon mate-screensaver mate-power-manager mate-volume-control-status-icon nm-applet"
 MATEPANEL="$AUTO/gsh-mate-panel.desktop"
-XSESSION=/usr/share/xsessions/gshdesktop.desktop
+XSESSIONS=/usr/share/xsessions                          # the login screen's choices: gshdesktop.desktop, gshdesktop-session.desktop
 BADGES=/usr/share/slick-greeter/badges                 # the login screen's session icons (Linux Mint's slick-greeter)
 
 if [ "$1" = "--uninstall" ]; then
@@ -82,7 +83,13 @@ if [ "$1" = "--uninstall" ]; then
     rmdir "$PLUGINS" 2>/dev/null || true
     rm -f "$ICONS/gsh-desktop.svg"
     echo "removed: $(echo $PROGRAMS) from $BIN, $(echo $ENTRIES) from $AUTO, $(echo $DBUSFILES) from $SERVICES"
-    [ -f "$XSESSION" ] && echo "to remove the \"gsh desktop\" choice at the login screen: sudo rm $XSESSION$([ -f "$BADGES/gshdesktop.svg" ] && echo " $BADGES/gshdesktop.svg")"
+    GONE=""
+    for f in share/xsessions/*.desktop; do
+        n=$(basename "$f" .desktop)
+        if [ -f "$XSESSIONS/$n.desktop" ]; then GONE="$GONE $XSESSIONS/$n.desktop"; fi
+        if [ -f "$BADGES/$n.svg" ]; then GONE="$GONE $BADGES/$n.svg"; fi
+    done
+    if [ -n "$GONE" ]; then echo "to remove the gsh desktop's choices at the login screen: sudo rm$GONE"; fi
     [ -d "$KEEP" ] && echo "kept: ~/.gshdesktop (the saved desktop, your handlers and the log); delete it to start afresh"
     exit 0
 fi
@@ -131,10 +138,13 @@ done
 
 echo "installed: $(echo $PROGRAMS) in $BIN, $(echo $ENTRIES) in $AUTO, $(echo $DBUSFILES) in $SERVICES"
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "note: $BIN is not in PATH" ;; esac
-cmp -s share/xsessions/gshdesktop.desktop "$XSESSION" || echo "for the \"gsh desktop\" choice at the login screen: sudo install -m 644 $PWD/share/xsessions/gshdesktop.desktop $XSESSION"
-if [ -d "$BADGES" ] && ! cmp -s share/icons/gsh-desktop.svg "$BADGES/gshdesktop.svg"; then
-    echo "for the gsh logo beside it at the login screen: sudo install -m 644 $PWD/share/icons/gsh-desktop.svg $BADGES/gshdesktop.svg"
-fi
+for f in share/xsessions/*.desktop; do                   # each choice at the login screen, with the gsh logo beside it
+    n=$(basename "$f" .desktop)
+    cmp -s "$f" "$XSESSIONS/$n.desktop" || echo "for the \"$(sed -n 's/^Name=//p' "$f")\" choice at the login screen: sudo install -m 644 $PWD/$f $XSESSIONS/$n.desktop"
+    if [ -d "$BADGES" ] && ! cmp -s share/icons/gsh-desktop.svg "$BADGES/$n.svg"; then
+        echo "for the gsh logo beside it: sudo install -m 644 $PWD/share/icons/gsh-desktop.svg $BADGES/$n.svg"
+    fi
+done
 echo "log out and choose \"gsh desktop\" or \"MATE\" at the login screen; the window list starts when you run it: $BIN/desklist &"
 command -v xrandr > /dev/null || echo "note: the Displays window (deskdisplay) and the screen layout need xrandr: sudo apt install x11-xserver-utils"
 command -v xsecurelock > /dev/null || echo "note: the gsh desktop locks the screen with xsecurelock: sudo apt install xsecurelock"

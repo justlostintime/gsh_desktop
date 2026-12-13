@@ -27,7 +27,7 @@ for a in "$@"; do
     esac
 done
 case "$DESKTOP_SESSION:$XDG_SESSION_DESKTOP" in
-    gshdesktop:*|*:gshdesktop) [ ${#GSH[@]} -gt 0 ] && exec "${GSH[@]}" ;;
+    gshdesktop*:*|*:gshdesktop*) [ ${#GSH[@]} -gt 0 ] && exec "${GSH[@]}" ;;
     *) [ ${#MATE[@]} -gt 0 ] && exec "${MATE[@]}" ;;
 esac
 exit 0

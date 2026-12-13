@@ -340,7 +340,9 @@ Private Sub SessionRegister()
 
   If Not sId Then Return
   unsetenv("DESKTOP_AUTOSTART_ID")
-  $sSmClient = DBus["org.gnome.SessionManager"]["/org/gnome/SessionManager", "org.gnome.SessionManager"].RegisterClient("deskwm", sId)
+  ' a direct call with its types: a proxy reads the description first, and desksession's lacks RegisterClient
+  ' (gb.dbus does not describe methods with an object path type)
+  $sSmClient = DBus.Session._CallMethod("org.gnome.SessionManager", "/org/gnome/SessionManager", "org.gnome.SessionManager", "RegisterClient", "ss", "o", ["deskwm", sId])
   $hSmWatch = New DBusObserver(DBus.Session, DBus.Signal, $sSmClient, "*", "org.gnome.SessionManager.ClientPrivate", "*") As "SmWatch"
   Note("registered with the session manager (" & $sSmClient & ")")
 
@@ -883,6 +885,7 @@ Private Sub Manage(iWin As Long, bStarting As Boolean)
     hClient.Frame = iWin
     hClient.Desktop = Sticky
     XSelectInput($pDisplay, iWin, PropertyChangeMask Or StructureNotifyMask Or FocusChangeMask)
+    ReadStrut(hClient)                                  ' again: a strip set before we listened would be missed
     XMapWindow($pDisplay, iWin)
     hClient.FrameMapped = True
     SetLongs(iWin, Atom("WM_STATE"), Atom("WM_STATE"), [1, 0])

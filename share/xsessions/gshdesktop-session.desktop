@@ -1,0 +1,12 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+# The "gsh desktop (desksession)" choice at the login screen, while desksession is being tried: the gsh desktop with
+# its own session manager desksession in place of mate-session (installed by hand to /usr/share/xsessions, see
+# install.sh). The login manager names this session gshdesktop-session (DESKTOP_SESSION): deskchoose and deskwmstart
+# take it as the gsh desktop. desksession is found in the PATH ~/.profile sets (~/.local/bin)
+[Desktop Entry]
+Type=Application
+Name=gsh desktop (desksession)
+Comment=The gsh desktop with its own session manager, desksession (being tried)
+Exec=desksession
+DesktopNames=MATE
+Keywords=launch;gsh;desktop;session;

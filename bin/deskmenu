@@ -1187,7 +1187,7 @@ Private Sub SessionDo(sAction As String)
     Case "suspend"
       Exec ["systemctl", "suspend"]
     Case "logout"
-      If Not Session("Logout", "uint32 1") Then Exec ["loginctl", "terminate-session", Env["XDG_SESSION_ID"]]   ' 1: no second question
+      If Not Session("Logout", "1") Then Exec ["loginctl", "terminate-session", Env["XDG_SESSION_ID"]]   ' 1: no second question; untyped: gdbus takes the type the session manager describes (u or i)
     Case "reboot"
       If Not Session("RequestReboot") Then Exec ["systemctl", "reboot"]
     Case "shutdown"

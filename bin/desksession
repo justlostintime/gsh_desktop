@@ -1,0 +1,1174 @@
+#!/usr/bin/env -S gsh -u --
+' desksession - the session manager of the gsh desktop, in place of mate-session. The login screen starts it (the
+' session file's Exec); the session lasts as long as it runs: when it ends, the login screen comes back.
+'
+' At the start it runs the session's programs in phases, as mate-session does: Initialization (the settings, the
+' keyring), WindowManager (it waits until the window manager has registered, at most 10 s), Panel, Desktop, then
+' Application (the rest). The programs are the autostart entries (~/.config/autostart first, then each
+' $XDG_CONFIG_DIRS/autostart, /etc/xdg/autostart: one of a name, the first found) that apply to this desktop
+' (OnlyShowIn, NotShowIn against $XDG_CURRENT_DESKTOP; not Hidden, not turned off; TryExec there; AutostartCondition
+' GSettings, if-exists, unless-exists), and the session's required components, desktop entries in the applications
+' folders (Session/Required: the window manager and the file manager). An entry's delay starts it that much later;
+' one marked AutoRestart is started again when it ends (unless it ended well within 5 s of its start: deskchoose for
+' the other session), at most 3 times a minute. Each runs in the home folder with DESKTOP_AUTOSTART_ID, so it can
+' register.
+'
+' On the session D-Bus it is org.gnome.SessionManager, as mate-session is: programs register (RegisterClient: the
+' window manager, the file manager, the password agent...), hold the logout or the idle back (Inhibit, IsInhibited:
+' the screensaver asks), set variables for the programs after them (Setenv: the keyring), and ask for the end
+' (Logout, RequestShutdown, RequestReboot; Logout 0, Shutdown and Reboot show deskmenu's Power box first).
+'
+' The end: programs holding the logout back are named in a notification, which can log out anyway; the registered
+' programs are asked (QueryEndSession) and told (EndSession), then stopped (Stop); every program it started gets
+' SIGTERM, with its children; then desksession ends, and with a shutdown or restart asks logind for it. A SIGTERM to
+' desksession ends the session the same way, without asking.
+'
+' Not done: the old X session protocol (XSMP: SESSION_MANAGER; programs run without it), saving the session, the
+' Presence interface, inhibitors for suspend.
+'
+' Usage:  desksession            run the session (the login screen's "gsh desktop (desksession)")
+'         desksession --help
+'
+' Settings, ~/.gshdesktop/config/desksession.conf:
+'   Session/Required        the required components, desktop entry names with commas
+'                           (gsh-window-manager.desktop,gsh-file-manager.desktop)
+' Log: ~/.gshdesktop/desksession.log (each program started, ended, restarted, registered; the end).
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.dbus", "gb.settings", "gb.signal"
+
+Private Const BusName As String = "org.gnome.SessionManager"
+Private Const BusPath As String = "/org/gnome/SessionManager"
+Private Const ClientIface As String = "org.gnome.SessionManager.ClientPrivate"
+Private Const PhaseNames As String = "Initialization,WindowManager,Panel,Desktop,Application"
+Private Const PhaseSeconds As Float = 10                 ' the longest wait for a phase's programs to register
+Private Const AnswerSeconds As Float = 5                 ' the longest wait for the programs' answers at the end
+Private Const StopSeconds As Float = 3                   ' then for the programs to end
+
+Public Caller As String                                 ' the unique bus name of the program calling us now
+
+Private $hConf As Settings
+Private $hManager As SmManager
+Private $hCallWatch As DBusObserver
+Private $hNameWatch As DBusObserver
+Private $aApps As New Object[]                          ' SmApp: the programs of the session
+Private $cByPid As New Collection                       ' SmApp by the pid of its process
+Private $cClients As New Collection                     ' SmClient by object path
+Private $cInhibitors As New Collection                  ' SmInhibitor by cookie
+Private $iClients As Integer
+Private $iCookies As Integer
+Private $iPhase As Integer = -1
+Private $fPhaseEnd As Float
+Private $hPhaseTimer As Timer
+Private $aDelays As New Object[]                        ' the timers of programs started later
+Private $aDelayed As New Object[]                       ' their programs, in the same order
+Private $bRunning As Boolean
+Private $bEnding As Boolean
+Private $sAfter As String                               ' logout, shutdown or reboot
+Private $iEndStep As Integer
+Private $fStepEnd As Float
+Private $hEndTimer As Timer
+Private $hAsk As Process
+Private $sAskOut As String
+Private $sAskAfter As String
+
+Public Sub Main()
+
+  Dim i As Integer
+
+  For i = 1 To Args.Count - 1
+    Select Case Args[i]
+      Case "-h", "--help"
+        Print "desksession    run the gsh desktop's session (the login screen starts it)"
+        Quit 0
+      Case Else
+        Error "desksession: unknown argument " & Args[i]
+        Quit 1
+    End Select
+  Next
+
+  $hConf = New Settings(User.Home &/ ".gshdesktop/config/desksession.conf")
+  Note("starting: session " & Env["DESKTOP_SESSION"] & ", desktop " & Env["XDG_CURRENT_DESKTOP"] & ", display " & Env["DISPLAY"])
+  Env["SESSION_MANAGER"] = ""                           ' no XSMP here
+
+  $hManager = New SmManager
+  DBus.Register($hManager, BusPath, [BusName])
+  If DBus.Session._RequestName(BusName, True) Then       ' False when it is ours
+    Note("another session manager has " & BusName & ": ending")
+    Quit 1
+  Endif
+  $hCallWatch = New DBusObserver(DBus.Session, DBus.Method, BusPath, "*", BusName, "*") As "CallWatch"
+  $hNameWatch = New DBusObserver(DBus.Session, DBus.Signal, "/org/freedesktop/DBus", "NameOwnerChanged", "org.freedesktop.DBus", "*") As "NameWatch"
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGHUP].Catch
+
+  LoadApps()
+  $hPhaseTimer = New Timer As "Phase"
+  $hPhaseTimer.Delay = 200
+  NextPhase()
+
+End
+
+Public Sub Application_Signal(iSignal As Integer)
+
+  Note("signal " & CStr(iSignal) & ": the session ends")
+  EndSession("logout", True)
+
+End
+
+' ---------------------------------------------------------------- the programs
+
+'' The autostart entries that apply, and the required components
+Private Sub LoadApps()
+
+  Dim cSeen As New Collection
+  Dim aDirs As New String[]
+  Dim sDir, sFile, sName, sWhy As String
+  Dim cEntry As Collection
+  Dim hApp As SmApp
+
+  aDirs.Add(ConfigHome() &/ "autostart")
+  For Each sDir In Split(If(Env["XDG_CONFIG_DIRS"], Env["XDG_CONFIG_DIRS"], "/etc/xdg"), ":", "", True)
+    aDirs.Add(sDir &/ "autostart")
+  Next
+  For Each sDir In aDirs
+    If Not IsDir(sDir) Then Continue
+    For Each sFile In Dir(sDir, "*.desktop").Sort()
+      If cSeen.Exist(sFile) Then Continue
+      cSeen[sFile] = True
+      cEntry = ReadEntry(sDir &/ sFile)
+      If Not cEntry Then Continue
+      sWhy = Excluded(cEntry)
+      If sWhy Then
+        Note("not started: " & sFile & " (" & sWhy & ")")
+        Continue
+      Endif
+      hApp = MakeApp(sFile, sDir &/ sFile, cEntry)
+      If hApp Then $aApps.Add(hApp)
+    Next
+  Next
+
+  For Each sName In Split($hConf["Session/Required", "gsh-window-manager.desktop,gsh-file-manager.desktop"], ",", "", True)
+    sFile = FindApplication(sName)
+    If Not sFile Then
+      Note("required component not found: " & sName)
+      Continue
+    Endif
+    cEntry = ReadEntry(sFile)
+    If Not cEntry Then Continue
+    hApp = MakeApp(sName, sFile, cEntry)
+    If hApp Then
+      hApp.Required = True
+      $aApps.Add(hApp)
+    Endif
+  Next
+  Note(CStr($aApps.Count) & " programs for this session")
+
+End
+
+Private Sub MakeApp(sName As String, sFile As String, cEntry As Collection) As SmApp
+
+  Dim hApp As New SmApp
+  Dim sPhase As String
+
+  hApp.Name = sName
+  hApp.File = sFile
+  hApp.Args = ExecArgs(Key(cEntry, "Exec"))
+  If hApp.Args.Count = 0 Then
+    Note("no command: " & sName)
+    Return Null
+  Endif
+  sPhase = Key(cEntry, "X-MATE-Autostart-Phase", "X-GNOME-Autostart-Phase")
+  Select Case sPhase
+    Case "EarlyInitialization", "PreDisplayServer", "Initialization"
+      hApp.Phase = 0
+    Case "WindowManager"
+      hApp.Phase = 1
+    Case "Panel"
+      hApp.Phase = 2
+    Case "Desktop"
+      hApp.Phase = 3
+    Case Else
+      hApp.Phase = 4
+  End Select
+  Try hApp.Delay = CFloat(Key(cEntry, "X-MATE-Autostart-Delay", "X-GNOME-Autostart-Delay"))
+  hApp.AutoRestart = LCase(Key(cEntry, "X-MATE-AutoRestart", "X-GNOME-AutoRestart")) = "true"
+  hApp.Notify = LCase(Key(cEntry, "X-MATE-Autostart-Notify", "X-GNOME-Autostart-Notify")) = "true"
+  Return hApp
+
+End
+
+'' Why an autostart entry is not for this session, or ""
+Private Sub Excluded(cEntry As Collection) As String
+
+  Dim aDesktops As String[] = Split(If(Env["XDG_CURRENT_DESKTOP"], Env["XDG_CURRENT_DESKTOP"], "MATE"), ":", "", True)
+  Dim sList, sName, sTry, sCondition As String
+  Dim bFound As Boolean
+
+  If Key(cEntry, "Type") And If LCase(Key(cEntry, "Type")) <> "application" Then Return "not a program"
+  If LCase(Key(cEntry, "Hidden")) = "true" Then Return "hidden"
+  If LCase(Key(cEntry, "X-MATE-Autostart-enabled")) = "false" Then Return "turned off"
+  sList = Key(cEntry, "OnlyShowIn")
+  If sList Then
+    For Each sName In Split(sList, ";", "", True)
+      If aDesktops.Exist(sName) Then bFound = True
+    Next
+    If Not bFound Then Return "only in " & sList
+  Endif
+  sList = Key(cEntry, "NotShowIn")
+  If sList Then
+    For Each sName In Split(sList, ";", "", True)
+      If aDesktops.Exist(sName) Then Return "not in " & sName
+    Next
+  Endif
+  sTry = Key(cEntry, "TryExec")
+  If sTry And If Not InPath(sTry) Then Return sTry & " not installed"
+  sCondition = Key(cEntry, "AutostartCondition", "X-MATE-AutostartCondition", "X-GNOME-AutostartCondition")
+  If sCondition And If Not ConditionHolds(sCondition) Then Return "condition " & sCondition
+  Return ""
+
+End
+
+'' AutostartCondition: GSettings schema key (true), if-exists / unless-exists a file in ~/.config; others hold
+Private Sub ConditionHolds(sCondition As String) As Boolean
+
+  Dim aWords As String[] = Split(Trim(sCondition), " ", "", True)
+  Dim sOut As String
+
+  If aWords.Count < 2 Then Return True
+  Select Case LCase(aWords[0])
+    Case "gsettings"
+      If aWords.Count < 3 Then Return True
+      Try Exec ["gsettings", "get", aWords[1], aWords[2]] To sOut
+      Return Trim(sOut) = "true"
+    Case "if-exists"
+      Return Exist(ConfigHome() &/ aWords[1])
+    Case "unless-exists"
+      Return Not Exist(ConfigHome() &/ aWords[1])
+    Case "gnome3"
+      If aWords.Count >= 3 And If aWords[1] = "if-session" Then Return False
+  End Select
+  Return True
+
+End
+
+Private Sub NextPhase()
+
+  Dim hApp As SmApp
+  Dim hDelay As Timer
+
+  Inc $iPhase
+  If $iPhase > 4 Then
+    $hPhaseTimer.Stop()
+    $bRunning = True
+    Note("the session runs")
+    Emit(BusPath, BusName, "SessionRunning", "", [])
+    Return
+  Endif
+  Note("phase " & Split(PhaseNames, ",")[$iPhase])
+  For Each hApp In $aApps
+    If hApp.Phase <> $iPhase Then Continue
+    If hApp.Delay > 0 Then
+      hDelay = New Timer As "Delay"
+      hDelay.Delay = CInt(hApp.Delay * 1000)
+      $aDelays.Add(hDelay)
+      $aDelayed.Add(hApp)
+      hDelay.Start()
+    Else
+      Launch(hApp)
+    Endif
+  Next
+  $fPhaseEnd = Timer + PhaseSeconds
+  $hPhaseTimer.Start()
+  Phase_Timer()
+
+End
+
+'' The phase waits for its programs that register (the window manager; Notify) until they have, or ended, or 10 s
+Public Sub Phase_Timer()
+
+  Dim hApp As SmApp
+  Dim aWaiting As New String[]
+
+  If $bEnding Then Return
+  For Each hApp In $aApps
+    If hApp.Phase <> $iPhase Or hApp.Delay > 0 Then Continue
+    If Not (hApp.Notify Or $iPhase = 1) Then Continue
+    If hApp.Client <> "" Or Not hApp.Running Then Continue
+    aWaiting.Add(hApp.Name)
+  Next
+  If aWaiting.Count > 0 And If Timer < $fPhaseEnd Then Return
+  If aWaiting.Count > 0 Then Note("not registered after " & CStr(PhaseSeconds) & " s: " & aWaiting.Join(", "))
+  $hPhaseTimer.Stop()
+  NextPhase()
+
+Catch
+  Note("error: " & Error.Text & " in Phase_Timer")
+
+End
+
+Public Sub Delay_Timer()
+
+  Dim hDelay As Timer = Last
+  Dim i As Integer = $aDelays.Find(hDelay)
+  Dim hApp As SmApp
+
+  hDelay.Stop()
+  If i < 0 Then Return
+  hApp = $aDelayed[i]
+  $aDelays.Remove(i)
+  $aDelayed.Remove(i)
+  If Not $bEnding Then Launch(hApp)
+
+Catch
+  Note("error: " & Error.Text & " in Delay_Timer")
+
+End
+
+Private Sub Launch(hApp As SmApp)
+
+  Dim aCmd As String[]
+  Dim hProcess As Process
+
+  hApp.StartupId = Hex$(Rand(0, &H7FFFFFFF), 8) & Hex$(Rand(0, &H7FFFFFFF), 8) & Hex$(Rand(0, &H7FFFFFFF), 8)
+  aCmd = ["env", "-C", User.Home, "DESKTOP_AUTOSTART_ID=" & hApp.StartupId]
+  aCmd.Insert(hApp.Args)
+  Try hProcess = Exec aCmd As "App"
+  If Error Then
+    Note("could not start " & hApp.Name & ": " & Error.Text)
+    Return
+  Endif
+  hApp.Process = hProcess
+  hApp.Pid = hProcess.Id
+  hApp.Running = True
+  hApp.Started = Timer
+  $cByPid[CStr(hApp.Pid)] = hApp
+  Note("started " & hApp.Name & " (pid " & CStr(hApp.Pid) & "): " & hApp.Args.Join(" "))
+
+End
+
+Public Sub App_Kill()
+
+  Dim hProcess As Process = Last
+  Dim hApp As SmApp
+  Dim sHow As String
+  Dim fRan As Float
+  Dim i As Integer
+
+  hApp = $cByPid[CStr(hProcess.Id)]
+  If Not hApp Then Return
+  $cByPid.Remove(CStr(hProcess.Id))
+  hApp.Running = False
+  hApp.Process = Null
+  fRan = Timer - hApp.Started
+  If hProcess.State = Process.Crashed Then
+    sHow = "by signal " & CStr(hProcess.Value)
+  Else
+    sHow = "with " & CStr(hProcess.Value)
+  Endif
+  If $bEnding Then Return
+  Note("ended: " & hApp.Name & " " & sHow & " after " & Format(fRan, "0.0") & " s")
+  If Not hApp.AutoRestart Then Return
+  If hProcess.State <> Process.Crashed And If hProcess.Value = 0 And If fRan < 5 Then Return   ' not for this session
+  For i = hApp.Restarts.Max DownTo 0
+    If Timer - hApp.Restarts[i] > 60 Then hApp.Restarts.Remove(i)
+  Next
+  If hApp.Restarts.Count >= 3 Then
+    Note("not started again: " & hApp.Name & " ended 3 times in a minute")
+    Return
+  Endif
+  hApp.Restarts.Add(Timer)
+  Note("started again: " & hApp.Name)
+  Launch(hApp)
+
+Catch
+  Note("error: " & Error.Text & " in App_Kill")
+
+End
+
+' ---------------------------------------------------------------- D-Bus: clients, inhibitors
+
+Public Sub CallWatch_Message()
+
+  Caller = $hCallWatch.Message.Sender
+
+End
+
+'' A program left the bus: its registration and its inhibitors go
+Public Sub NameWatch_Message()
+
+  Dim aArgs As Variant[] = $hNameWatch.Message.Arguments
+  Dim sName As String
+  Dim hClient As SmClient
+  Dim hInhibitor As SmInhibitor
+  Dim aGone As New Object[]
+
+  If aArgs.Count < 3 Then Return
+  If aArgs[2] Then Return                               ' a new owner: not gone
+  sName = aArgs[0]
+  If Not (sName Begins ":") Then Return
+  For Each hClient In $cClients
+    If hClient.Sender = sName Then aGone.Add(hClient)
+  Next
+  For Each hClient In aGone
+    Note("left the bus: " & hClient.AppId & " (" & hClient.Path & ")")
+    DropClient(hClient)
+  Next
+  aGone.Clear()
+  For Each hInhibitor In $cInhibitors
+    If hInhibitor.Sender = sName Then aGone.Add(hInhibitor)
+  Next
+  For Each hInhibitor In aGone
+    DropInhibitor(hInhibitor)
+  Next
+
+Catch
+  Note("error: " & Error.Text & " in NameWatch_Message")
+
+End
+
+Public Sub RegisterClient(sAppId As String, sStartupId As String) As String
+
+  Dim hClient As New SmClient
+  Dim hApp As SmApp
+
+  Inc $iClients
+  hClient.Path = BusPath &/ "Client" & CStr($iClients)
+  hClient.AppId = sAppId
+  hClient.StartupId = sStartupId
+  hClient.Sender = Caller
+  For Each hApp In $aApps
+    If sStartupId And If hApp.StartupId = sStartupId Then
+      hApp.Client = hClient.Path
+      hClient.Pid = hApp.Pid
+      If Not hClient.AppId Then hClient.AppId = hApp.Name
+      Break
+    Endif
+  Next
+  DBus.Register(hClient, hClient.Path, ["org.gnome.SessionManager.Client", ClientIface])
+  $cClients[hClient.Path] = hClient
+  Note("registered: " & If(hClient.AppId, hClient.AppId, "?") & " as " & hClient.Path & " (" & Caller & ")")
+  Emit(BusPath, BusName, "ClientAdded", "o", [hClient.Path])
+  If $iPhase >= 0 And If $iPhase <= 4 Then Phase_Timer()
+  Return hClient.Path
+
+End
+
+Public Sub UnregisterClient(sPath As String)
+
+  If $cClients.Exist(sPath) Then DropClient($cClients[sPath])
+
+End
+
+Private Sub DropClient(hClient As SmClient)
+
+  Dim hApp As SmApp
+
+  For Each hApp In $aApps
+    If hApp.Client = hClient.Path Then hApp.Client = ""
+  Next
+  $cClients.Remove(hClient.Path)                        ' its object stays: DBus.Unregister stops gb.dbus answering any call
+  Emit(BusPath, BusName, "ClientRemoved", "o", [hClient.Path])
+  If $bEnding Then EndCheck()
+
+End
+
+Public Sub ClientPaths() As String[]
+
+  Dim aPaths As New String[]
+  Dim hClient As SmClient
+
+  For Each hClient In $cClients
+    aPaths.Add(hClient.Path)
+  Next
+  Return aPaths
+
+End
+
+Public Sub Inhibit(sAppId As String, iXid As Integer, sReason As String, iFlags As Integer) As Integer
+
+  Dim hInhibitor As New SmInhibitor
+
+  Inc $iCookies
+  hInhibitor.Cookie = $iCookies
+  hInhibitor.Path = BusPath &/ "Inhibitor" & CStr($iCookies)
+  hInhibitor.AppId = sAppId
+  hInhibitor.Xid = iXid
+  hInhibitor.Reason = sReason
+  hInhibitor.Flags = iFlags
+  hInhibitor.Sender = Caller
+  DBus.Register(hInhibitor, hInhibitor.Path, ["org.gnome.SessionManager.Inhibitor"])
+  $cInhibitors[CStr($iCookies)] = hInhibitor
+  Note("held back (" & Flags(iFlags) & ") by " & sAppId & ": " & sReason)
+  Emit(BusPath, BusName, "InhibitorAdded", "o", [hInhibitor.Path])
+  Return $iCookies
+
+End
+
+Public Sub Uninhibit(iCookie As Integer)
+
+  If $cInhibitors.Exist(CStr(iCookie)) Then DropInhibitor($cInhibitors[CStr(iCookie)])
+
+End
+
+Private Sub DropInhibitor(hInhibitor As SmInhibitor)
+
+  $cInhibitors.Remove(CStr(hInhibitor.Cookie))         ' its object stays (see DropClient)
+  Note("no longer held back by " & hInhibitor.AppId)
+  Emit(BusPath, BusName, "InhibitorRemoved", "o", [hInhibitor.Path])
+
+End
+
+Public Sub IsInhibited(iFlags As Integer) As Boolean
+
+  Dim hInhibitor As SmInhibitor
+
+  For Each hInhibitor In $cInhibitors
+    If hInhibitor.Flags And iFlags Then Return True
+  Next
+
+End
+
+Public Sub InhibitorPaths() As String[]
+
+  Dim aPaths As New String[]
+  Dim hInhibitor As SmInhibitor
+
+  For Each hInhibitor In $cInhibitors
+    aPaths.Add(hInhibitor.Path)
+  Next
+  Return aPaths
+
+End
+
+Private Sub Flags(iFlags As Integer) As String
+
+  Dim aNames As New String[]
+
+  If iFlags And 1 Then aNames.Add("logout")
+  If iFlags And 2 Then aNames.Add("switch user")
+  If iFlags And 4 Then aNames.Add("suspend")
+  If iFlags And 8 Then aNames.Add("idle")
+  If iFlags And 16 Then aNames.Add("automount")
+  Return aNames.Join(", ")
+
+End
+
+Public Sub Setenv(sName As String, sValue As String)
+
+  Env[sName] = sValue
+  Note("set for the programs after: " & sName)
+  Try Exec ["dbus-update-activation-environment", "--systemd", sName & "=" & sValue] Wait
+
+End
+
+Public Sub IsRunning() As Boolean
+
+  Return $bRunning
+
+End
+
+Public Sub Note(sText As String)
+
+  Dim hLog As File
+  Dim sDir As String = User.Home &/ ".gshdesktop"
+
+  Print Format(Now, "hh:nn:ss"); " desksession: "; sText
+  If Not IsDir(sDir) Then Return
+  Try hLog = Open sDir &/ "desksession.log" For Append
+  If Not Error Then
+    Print #hLog, Format(Now, "yyyy-mm-dd hh:nn:ss"); " "; sText
+    Close #hLog
+  Endif
+
+End
+
+' ---------------------------------------------------------------- the end
+
+'' Logout (mode 0: ask first; 1: no question; 2: whatever holds it back), shutdown, reboot
+Public Sub Request(sWhat As String, iMode As Integer)
+
+  Note("asked: " & sWhat & If(iMode, " (mode " & CStr(iMode) & ")", "") & " by " & Caller)
+  If iMode = 0 Then
+    If AskMenu() Then Return
+  Endif
+  EndSession(sWhat, iMode = 2)
+
+End
+
+'' deskmenu's Power box asks what to do; True when it was shown
+Private Sub AskMenu() As Boolean
+
+  Dim sMenu As String = File.Dir(Application.Path &/ Application.Name) &/ "deskmenu"
+
+  If Not Exist(sMenu) Then sMenu = InPath("deskmenu")
+  If Not sMenu Then Return False
+  Try Exec [sMenu, "--power"]
+  Return Not Error
+
+End
+
+Public Sub EndSession(sAfter As String, bForce As Boolean)
+
+  Dim hInhibitor As SmInhibitor
+  Dim aHolding As New String[]
+  Dim hClient As SmClient
+  Dim hDelay As Timer
+
+  If $bEnding Then
+    If bForce And $iEndStep < 3 Then Step(3)            ' a second, forced ask: at once
+    Return
+  Endif
+  If Not bForce Then
+    For Each hInhibitor In $cInhibitors
+      If hInhibitor.Flags And 1 Then aHolding.Add(hInhibitor.AppId & ": " & hInhibitor.Reason)
+    Next
+    If aHolding.Count > 0 Then
+      AskAnyway(sAfter, aHolding)
+      Return
+    Endif
+  Endif
+  $bEnding = True
+  $sAfter = sAfter
+  Note("ending the session (" & sAfter & If(bForce, ", forced", "") & ")")
+  For Each hDelay In $aDelays
+    hDelay.Stop()
+  Next
+  $aDelays.Clear()
+  $aDelayed.Clear()
+  If Not $hEndTimer Then
+    $hEndTimer = New Timer As "EndTimer"
+    $hEndTimer.Delay = 100
+  Endif
+  For Each hClient In $cClients
+    hClient.Answered = False
+    hClient.Agreed = True
+  Next
+  If bForce Then
+    Step(2)
+  Else
+    Step(1)
+  Endif
+
+End
+
+'' 1: QueryEndSession to the registered programs; 2: EndSession; 3: Stop, and SIGTERM to every program started
+Private Sub Step(iStep As Integer)
+
+  Dim hClient As SmClient
+  Dim hApp As SmApp
+  Dim iFlags As Integer = If(iStep = 2 And $iEndStep <> 1, 1, 0)   ' forceful when nothing was asked before
+
+  $iEndStep = iStep
+  Select Case iStep
+    Case 1, 2
+      For Each hClient In $cClients
+        hClient.Answered = False
+        Emit(hClient.Path, ClientIface, If(iStep = 1, "QueryEndSession", "EndSession"), "u", [iFlags])
+      Next
+      $fStepEnd = Timer + AnswerSeconds
+    Case 3
+      For Each hClient In $cClients
+        Emit(hClient.Path, ClientIface, "Stop", "", [])
+      Next
+      For Each hApp In $aApps
+        If hApp.Running Then Terminate(hApp.Pid)
+      Next
+      $fStepEnd = Timer + StopSeconds
+  End Select
+  $hEndTimer.Start()
+  EndCheck()
+
+End
+
+Public Sub EndTimer_Timer()
+
+  EndCheck()
+
+Catch
+  Note("error: " & Error.Text & " in EndTimer_Timer")
+  Finish()
+
+End
+
+Private Sub EndCheck()
+
+  Dim hClient As SmClient
+  Dim hApp As SmApp
+  Dim aWaiting As New String[]
+  Dim aRefused As New String[]
+
+  If Not $hEndTimer Then Return
+  Select Case $iEndStep
+    Case 1, 2
+      For Each hClient In $cClients
+        If Not hClient.Answered Then aWaiting.Add(hClient.AppId)
+        If $iEndStep = 1 And If hClient.Answered And If Not hClient.Agreed Then aRefused.Add(hClient.AppId & If(hClient.Reason, ": " & hClient.Reason, ""))
+      Next
+      If aWaiting.Count > 0 And If Timer < $fStepEnd Then Return
+      If aWaiting.Count > 0 Then Note("no answer from " & aWaiting.Join(", "))
+      If $iEndStep = 1 And If aRefused.Count > 0 Then
+        Note("the end refused by " & aRefused.Join(", "))
+        $hEndTimer.Stop()
+        For Each hClient In $cClients
+          Emit(hClient.Path, ClientIface, "CancelEndSession", "", [])
+        Next
+        $bEnding = False
+        $iEndStep = 0
+        AskAnyway($sAfter, aRefused)
+        Return
+      Endif
+      Step($iEndStep + 1)
+    Case 3
+      For Each hApp In $aApps
+        If hApp.Running Then aWaiting.Add(hApp.Name)
+      Next
+      If aWaiting.Count > 0 And If Timer < $fStepEnd Then Return
+      If aWaiting.Count > 0 Then Note("still running at the end: " & aWaiting.Join(", "))
+      Finish()
+  End Select
+
+End
+
+Public Sub Responded(hClient As SmClient, bOk As Boolean, sReason As String)
+
+  hClient.Answered = True
+  hClient.Agreed = bOk
+  hClient.Reason = sReason
+  If Not bOk Then Note(hClient.AppId & " says no: " & sReason)
+  If $bEnding Then EndCheck()
+
+End
+
+'' SIGTERM to a program and every process under it
+Private Sub Terminate(iPid As Integer)
+
+  Dim sOut, sLine As String
+  Dim aWords As String[]
+  Dim aPids As New Integer[]
+  Dim i As Integer
+
+  aPids.Add(iPid)
+  Try Exec ["ps", "-e", "-o", "pid=,ppid="] To sOut
+  i = 0
+  While i < aPids.Count
+    For Each sLine In Split(sOut, "\n", "", True)
+      aWords = Split(Trim(sLine), " ", "", True)
+      If aWords.Count < 2 Then Continue
+      If CInt(aWords[1]) = aPids[i] And If Not aPids.Exist(CInt(aWords[0])) Then aPids.Add(CInt(aWords[0]))
+    Next
+    Inc i
+  Wend
+  For i = 0 To aPids.Max
+    Try Exec ["kill", "-TERM", CStr(aPids[i])] Wait
+  Next
+
+End
+
+Private Sub Finish()
+
+  Note("the session is over" & If($sAfter <> "logout", ": " & $sAfter, ""))
+  Emit(BusPath, BusName, "SessionOver", "", [])
+  Try DBus.Session._ReleaseName(BusName)
+  Select Case $sAfter
+    Case "shutdown"
+      Try Exec ["systemctl", "poweroff"] Wait
+    Case "reboot"
+      Try Exec ["systemctl", "reboot"] Wait
+  End Select
+  Quit 0
+
+End
+
+'' Something holds the end back: a notification names it and offers to end anyway
+Private Sub AskAnyway(sAfter As String, aWho As String[])
+
+  Dim sAction As String
+
+  If $hAsk Then Return
+  Select Case sAfter
+    Case "shutdown"
+      sAction = "Shut Down Anyway"
+    Case "reboot"
+      sAction = "Restart Anyway"
+    Case Else
+      sAction = "Log Out Anyway"
+  End Select
+  Note("held back: " & aWho.Join("; "))
+  $sAskOut = ""
+  $sAskAfter = sAfter
+  Try $hAsk = Exec ["notify-send", "-u", "critical", "-a", "Session", "-i", "system-log-out", "-A", "anyway=" & sAction, "-A", "cancel=Cancel", "Programs are keeping the session open", aWho.Join("\n")] For Read As "Ask"
+  If Error Then
+    Note("could not ask: " & Error.Text)
+    $hAsk = Null
+  Endif
+
+End
+
+Public Sub Ask_Read()
+
+  Dim sText As String
+
+  Try sText = Read #Last, Lof(Last)
+  $sAskOut &= sText
+
+End
+
+Public Sub Ask_Kill()
+
+  $hAsk = Null
+  If Trim($sAskOut) = "anyway" Then
+    Note("ending anyway")
+    EndSession($sAskAfter, True)
+  Else
+    Note("the end was cancelled")
+  Endif
+
+Catch
+  Note("error: " & Error.Text & " in Ask_Kill")
+
+End
+
+Private Sub Emit(sPath As String, sIface As String, sName As String, sSignature As String, aArgs As Variant[])
+
+  Try DBus.Session._SendSignal(sPath, sIface, sName, sSignature, aArgs)
+  If Error Then Note("signal " & sName & " not sent: " & Error.Text)
+
+End
+
+' ---------------------------------------------------------------- desktop entries
+
+'' The [Desktop Entry] group's keys, or Null
+Private Sub ReadEntry(sPath As String) As Collection
+
+  Dim cKeys As New Collection
+  Dim sText, sLine As String
+  Dim bIn As Boolean
+  Dim i As Integer
+
+  Try sText = File.Load(sPath)
+  If Error Then Return Null
+  For Each sLine In Split(sText, "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      bIn = sLine = "[Desktop Entry]"
+      Continue
+    Endif
+    If Not bIn Or sLine Begins "#" Then Continue
+    i = InStr(sLine, "=")
+    If i < 2 Then Continue
+    cKeys[Trim(Left(sLine, i - 1))] = Trim(Mid(sLine, i + 1))
+  Next
+  Return cKeys
+
+End
+
+'' The first of these keys with a value
+Private Sub Key(cEntry As Collection, ...) As String
+
+  Dim i As Integer
+
+  For i = 0 To Param.Max
+    If cEntry[Param[i]] Then Return cEntry[Param[i]]
+  Next
+  Return ""
+
+End
+
+'' An Exec line split into its arguments: quoting as the desktop entry spec has it, the field codes (%f, %U...) left out
+Private Sub ExecArgs(sExec As String) As String[]
+
+  Dim aArgs As New String[]
+  Dim sArg, c As String
+  Dim bQuote, bAny As Boolean
+  Dim i As Integer
+
+  sExec = Replace(Replace(sExec, "\\s", " "), "\\\\", "\\")
+  i = 1
+  While i <= Len(sExec)
+    c = Mid$(sExec, i, 1)
+    If bQuote Then
+      If c = "\\" And i < Len(sExec) Then
+        Inc i
+        sArg &= Mid$(sExec, i, 1)
+      Else If c = "\"" Then
+        bQuote = False
+      Else
+        sArg &= c
+      Endif
+    Else If c = "\"" Then
+      bQuote = True
+      bAny = True
+    Else If c = " " Or c = "\t" Then
+      If bAny Then aArgs.Add(sArg)
+      sArg = ""
+      bAny = False
+    Else
+      sArg &= c
+      bAny = True
+    Endif
+    Inc i
+  Wend
+  If bAny Then aArgs.Add(sArg)
+  For i = aArgs.Max DownTo 0
+    If Len(aArgs[i]) = 2 And If Left(aArgs[i]) = "%" And If InStr("fFuUdDnNickvm", Right(aArgs[i])) Then
+      aArgs.Remove(i)
+    Else
+      aArgs[i] = Replace(aArgs[i], "%%", "%")
+    Endif
+  Next
+  Return aArgs
+
+End
+
+'' A desktop entry in the applications folders ($XDG_DATA_HOME, then each of $XDG_DATA_DIRS)
+Private Sub FindApplication(sName As String) As String
+
+  Dim sDir As String
+
+  If Exist(DataHome() &/ "applications" &/ sName) Then Return DataHome() &/ "applications" &/ sName
+  For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
+    If Exist(sDir &/ "applications" &/ sName) Then Return sDir &/ "applications" &/ sName
+  Next
+
+End
+
+'' A program's full path when it can be run: given with its path, or found in $PATH
+Private Sub InPath(sProgram As String) As String
+
+  Dim sDir As String
+
+  If InStr(sProgram, "/") Then Return If(Exist(sProgram), sProgram, "")
+  For Each sDir In Split(Env["PATH"], ":", "", True)
+    If Exist(sDir &/ sProgram) Then Return sDir &/ sProgram
+  Next
+
+End
+
+Private Sub ConfigHome() As String
+
+  Return If(Env["XDG_CONFIG_HOME"], Env["XDG_CONFIG_HOME"], User.Home &/ ".config")
+
+End
+
+Private Sub DataHome() As String
+
+  Return If(Env["XDG_DATA_HOME"], Env["XDG_DATA_HOME"], User.Home &/ ".local/share")
+
+End
+
+' ---------------------------------------------------------------- classes
+
+'' A program of the session
+Class SmApp
+  Public Name As String
+  Public File As String
+  Public Args As String[]
+  Public Phase As Integer
+  Public Delay As Float
+  Public AutoRestart As Boolean
+  Public Notify As Boolean
+  Public Required As Boolean
+  Public StartupId As String
+  Public Process As Process
+  Public Pid As Integer
+  Public Running As Boolean
+  Public Started As Float
+  Public Restarts As New Float[]
+  Public Client As String                               ' its registration's object path
+End Class
+
+'' org.gnome.SessionManager at /org/gnome/SessionManager
+Class SmManager
+Inherits DBusObject
+
+  Public Function org_gnome_SessionManager_RegisterClient(AppId As String, ClientStartupId As String) As SmPath
+    Dim hPath As New SmPath
+    hPath.Value = MMain.RegisterClient(AppId, ClientStartupId)
+    Return hPath
+  End
+
+  Public Sub org_gnome_SessionManager_UnregisterClient(ClientId As SmPath)
+    MMain.UnregisterClient(ClientId.Value)
+  End
+
+  Public Function org_gnome_SessionManager_Inhibit(AppId As String, ToplevelXid As Integer, Reason As String, Flags As Integer) As SmUint
+    Dim hValue As New SmUint
+    hValue.Value = MMain.Inhibit(AppId, ToplevelXid, Reason, Flags)
+    Return hValue
+  End
+
+  Public Sub org_gnome_SessionManager_Uninhibit(InhibitCookie As Integer)
+    MMain.Uninhibit(InhibitCookie)
+  End
+
+  Public Function org_gnome_SessionManager_IsInhibited(Flags As Integer) As Boolean
+    Return MMain.IsInhibited(Flags)
+  End
+
+  Public Function org_gnome_SessionManager_GetClients() As SmPaths
+    Dim hPaths As New SmPaths
+    hPaths.Value = MMain.ClientPaths()
+    Return hPaths
+  End
+
+  Public Function org_gnome_SessionManager_GetInhibitors() As SmPaths
+    Dim hPaths As New SmPaths
+    hPaths.Value = MMain.InhibitorPaths()
+    Return hPaths
+  End
+
+  Public Sub org_gnome_SessionManager_Setenv(Variable As String, Value As String)
+    MMain.Setenv(Variable, Value)
+  End
+
+  Public Function org_gnome_SessionManager_GetLocale(Category As Integer) As String
+    Return Env["LANG"]
+  End
+
+  Public Sub org_gnome_SessionManager_InitializationError(Message As String, Fatal As Boolean)
+    MMain.Note("a program could not start: " & Message)
+  End
+
+  Public Function org_gnome_SessionManager_IsAutostartConditionHandled(Condition As String) As Boolean
+    Return True
+  End
+
+  Public Function org_gnome_SessionManager_IsSessionRunning() As Boolean
+    Return MMain.IsRunning()
+  End
+
+  Public Function org_gnome_SessionManager_CanShutdown() As Boolean
+    Return True
+  End
+
+  Public Sub org_gnome_SessionManager_Logout(Mode As Integer)
+    MMain.Request("logout", Mode)
+  End
+
+  Public Sub org_gnome_SessionManager_Shutdown()
+    MMain.Request("shutdown", 0)
+  End
+
+  Public Sub org_gnome_SessionManager_Reboot()
+    MMain.Request("reboot", 0)
+  End
+
+  Public Sub org_gnome_SessionManager_RequestShutdown()
+    MMain.Request("shutdown", 1)
+  End
+
+  Public Sub org_gnome_SessionManager_RequestReboot()
+    MMain.Request("reboot", 1)
+  End
+
+End Class
+
+'' A registered program, at /org/gnome/SessionManager/ClientN
+Class SmClient
+Inherits DBusObject
+
+  Public Path As String
+  Public AppId As String
+  Public StartupId As String
+  Public Sender As String
+  Public Pid As Integer
+  Public Answered As Boolean
+  Public Agreed As Boolean = True
+  Public Reason As String
+
+  Public Function org_gnome_SessionManager_Client_GetAppId() As String
+    Return AppId
+  End
+
+  Public Function org_gnome_SessionManager_Client_GetStartupId() As String
+    Return StartupId
+  End
+
+  Public Function org_gnome_SessionManager_Client_GetRestartStyleHint() As SmUint
+    Dim hValue As New SmUint
+    hValue.Value = 0
+    Return hValue
+  End
+
+  Public Function org_gnome_SessionManager_Client_GetUnixProcessId() As SmUint
+    Dim hValue As New SmUint
+    hValue.Value = Pid
+    Return hValue
+  End
+
+  Public Function org_gnome_SessionManager_Client_GetStatus() As SmUint
+    Dim hValue As New SmUint
+    hValue.Value = 1
+    Return hValue
+  End
+
+  Public Sub org_gnome_SessionManager_Client_Stop()
+  End
+
+  Public Sub org_gnome_SessionManager_ClientPrivate_EndSessionResponse(IsOk As Boolean, Reason As String)
+    MMain.Responded(Me, IsOk, Reason)
+  End
+
+End Class
+
+'' Something holding the session back, at /org/gnome/SessionManager/InhibitorN
+Class SmInhibitor
+Inherits DBusObject
+
+  Public Path As String
+  Public Cookie As Integer
+  Public AppId As String
+  Public Xid As Integer
+  Public Reason As String
+  Public Flags As Integer
+  Public Sender As String
+
+  Public Function org_gnome_SessionManager_Inhibitor_GetAppId() As String
+    Return AppId
+  End
+
+  Public Function org_gnome_SessionManager_Inhibitor_GetReason() As String
+    Return Reason
+  End
+
+  Public Function org_gnome_SessionManager_Inhibitor_GetFlags() As SmUint
+    Dim hValue As New SmUint
+    hValue.Value = Flags
+    Return hValue
+  End
+
+  Public Function org_gnome_SessionManager_Inhibitor_GetToplevelXid() As SmUint
+    Dim hValue As New SmUint
+    hValue.Value = Xid
+    Return hValue
+  End
+
+  Public Function org_gnome_SessionManager_Inhibitor_GetClientId() As SmPath
+    Dim hPath As New SmPath
+    hPath.Value = "/"
+    Return hPath
+  End
+
+End Class
+
+Class SmPath
+Inherits DBusVariant
+  Public Const Signature As String = "o"
+End Class
+
+Class SmPaths
+Inherits DBusVariant
+  Public Const Signature As String = "ao"
+End Class
+
+Class SmUint
+Inherits DBusVariant
+  Public Const Signature As String = "u"
+End Class
