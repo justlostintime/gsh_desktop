@@ -1,14 +1,20 @@
 #!/usr/bin/env -S gsh -u --
 ' deskprefs: the gsh Settings window of the gsh desktop. A list of pages on the left, the page picked on the right;
-' each change takes effect at once (no Apply). Its pages:
-'   Drives    drives plugged in: mount them, and open them in the default file manager; the same for those
-'             already plugged in at login
-'             (desksettings' automount plugin; ~/.gshdesktop/config/desksettings.conf, section [automount])
+' each change takes effect at once (no Apply).
 '
-' Settings MATE's tools also change (mouse, keyboard, fonts...) will stay in MATE's settings store, shared by the two
-' desktops; the gsh desktop's own ones are in ~/.gshdesktop/config.
+' Each page is a script of its own (a gsh class body, as desksettings' plugins), compiled with gb.scripter and loaded
+' the first time it is shown, so a page with an error leaves the others working. A page has:
+'   Public Sub PageName() As String                  its name in the list
+'   Public Sub Build(hHost As Object)                its controls, made in hHost.Page (a column); hHost is a PrefsHost
+' and may have Public Sub Leave() (another page is shown or the window closes). Pages are found in
+' ~/.gshdesktop/prefs, ~/.local/share/gsh-desktop/deskprefs, then share/deskprefs beside this program; the list
+' shows those of Order that exist, in that order.
 '
-' Usage:  deskprefs [segment]     the window (a second start brings the open one forward)
+' Settings MATE's tools also change (mouse, keyboard, fonts...) stay in MATE's settings store (gsettings), shared by
+' the two desktops; the gsh desktop's own are in ~/.gshdesktop/config.
+'
+' Usage:  deskprefs [--page NAME] [segment]     the window, at that page (a second start brings the open one forward,
+'                                               at that page)
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -18,7 +24,9 @@
 
 ClassRef Shm
 ClassRef ShmMem
-Use "gb.gtk3", "gb.desktop", "gb.settings", "westwood.shmmem:2.4", "gb.signal"
+Use ":westwood/gb.scripter:", "gb.highlight", "gb.gtk3", "gb.form", "gb.desktop", "gb.settings", "gb.util.web", "westwood.shmmem:2.4", "gb.signal"
+' (a page's own Use line is read only to compile it: what pages use, the host loads: gb.form for ColorButton,
+' gb.util.web for JSON...)
 
 ' X errors: GTK ends the program on one it did not expect. A handler of our own ignores them (libc's getpid has the
 ' right form and does nothing); GTK puts its own back in place for the errors it checks
@@ -27,25 +35,22 @@ Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 
 Private Const Modes As String = "dark,light,system"
-Private Const Pages As String = "Drives"
+Private Const Order As String = "drives,appearance,windows,mouse,keyboard,shortcuts,sound,defaults,startup,panel,menu,desktop,notifications,screensaver,power,displays,system"
 Private Const ListWidth As Integer = 170
-Private Const Pad As Integer = 16
+Public Const Pad As Integer = 16
 
-Private $sSegment As String
+Public Segment As String
 Private $sPidFile As String
 Private $bAttached As Boolean
 Private $hWin As Window
 Private $hList As ListBox
-Private $hPage As Panel                                 ' the page shown, rebuilt for each
-Private $bFilling As Boolean                            ' a CheckBox raises Click when its Value is set from here
-
-' the Drives page
-Private $hMount As CheckBox
-Private $hAtLogin As CheckBox
-Private $hOpen As CheckBox
-Private $hDrivesMore As Panel                           ' Open, shown only while Mount is on
-Private $hLoginOpen As CheckBox
-Private $hLoginMore As Panel                            ' its Open, shown only while AtLogin is on
+Private $hScroll As ScrollView                          ' the page shown, scrolled when it is long
+Private $hPage As Panel
+Private $aNames As New String[]                         ' the pages listed: their file names
+Private $cPages As New Collection                       ' name -> the page's object, once loaded
+Private $hShown As Object                               ' the page shown
+Private $sAsked As String                               ' --page
+Private $hFit As Timer
 
 Public Sub Main()
 
@@ -53,22 +58,38 @@ Public Sub Main()
 
   XSetErrorHandler(dlsym(Null, "getpid"))            ' a closed window's X error does not end us
 
-  $sSegment = User.Name & "desk"
+  Segment = User.Name & "desk"
   If Env["DESKPREFS_MODE"] = "" Then Env["DESKPREFS_SYSTEM_THEME"] = Env["GTK_THEME"]
   i = 1                                                 ' Args[0] is the program
   While i < Args.Count
     Select Case Args[i]
       Case "-h", "--help"
-        Print "deskprefs [segment]     the gsh Settings window"
+        Print "deskprefs [--page NAME] [segment]     the gsh Settings window"
+        Print "deskprefs --check NAME...               compile pages and print their errors"
+        Print "pages: "; Order
+        Quit 0
+      Case "--page"
+        Inc i
+        If i < Args.Count Then $sAsked = LCase(Args[i])
+      Case "--check"                                    ' compile pages, print their errors (for writing pages)
+        Inc i
+        While i < Args.Count
+          Check(Args[i])
+          Inc i
+        Wend
         Quit 0
       Case Else
         If Args[i] Begins "-" Then Fail("unknown option " & Args[i])
-        $sSegment = Args[i]
+        Segment = Args[i]
     End Select
     Inc i
   Wend
-  $sPidFile = RunDir() &/ "deskprefs-" & $sSegment & ".pid"
-  If SignalRunning("USR1") Then Quit 0                 ' the open one comes forward
+  $sPidFile = RunPath("deskprefs-" & Segment & ".pid")
+  If Running() Then                                     ' the open one comes forward, at the page asked
+    File.Save(RequestFile(), $sAsked & "\n")
+    Exec ["kill", "-USR1", Trim(File.Load($sPidFile))] Wait
+    Quit 0
+  Endif
   If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
 
   Attach()
@@ -79,37 +100,69 @@ Public Sub Main()
   Signal[Signal.SIGHUP].Catch
   Signal[Signal.SIGUSR1].Catch
 
+  $hFit = New Timer As "Fit"
+  $hFit.Delay = 30
   MakeWindow()
-  $hList.Index = 0
-  ShowPage(0)
   $hWin.Show()
   $hWin.Activate()
+  GoTo($sAsked)
 
 End
 
-' ---------------------------------------------------------------- the window
+' ---------------------------------------------------------------- the window and its pages
 
 Private Sub MakeWindow()
 
-  Dim sPage As String
+  Dim sName As String
 
   $hWin = New Window As "Win"
   $hWin.Title = "gsh Settings"
   $hWin.Arrangement = Arrange.Horizontal
-  $hWin.Resize(760, 460)
+  $hWin.Resize(820, 560)
 
   $hList = New ListBox($hWin) As "Pages"
   $hList.Width = ListWidth
-  For Each sPage In Split(Pages)
-    $hList.Add(sPage)
+  For Each sName In Split(Order)
+    If PagePath(sName) Then
+      $aNames.Add(sName)
+      $hList.Add(Shown(sName))
+    Endif
   Next
 
-  $hPage = New Panel($hWin)
-  $hPage.Expand = True
-  $hPage.Arrangement = Arrange.Vertical
-  $hPage.Padding = Pad
-  $hPage.Margin = True                                  ' Padding around the edges too, not only between the rows
-  $hPage.Spacing = True
+  $hScroll = New ScrollView($hWin)
+  $hScroll.Expand = True
+  $hScroll.ScrollBar = Scroll.Vertical
+  $hScroll.Border = False
+
+End
+
+'' A page's name in the list before it is loaded: its file name, as words
+Private Sub Shown(sName As String) As String
+
+  Select Case sName
+    Case "defaults"
+      Return "Default Programs"
+    Case "startup"
+      Return "Startup Programs"
+    Case "desktop"
+      Return "Desktop Icons"
+  End Select
+  Return UCase(Left(sName)) & Mid(sName, 2)
+
+End
+
+'' Show a page by its file name (the first when it is not listed)
+Private Sub GoTo(sName As String)
+
+  Dim i As Integer = $aNames.Find(sName)
+
+  If $aNames.Count = 0 Then Return
+  If i < 0 Then i = 0
+  If $hList.Index <> i Then
+    $hList.Index = i                                    ' raises Click: shows it
+  Else
+    ShowPage(i)
+  Endif
 
 End
 
@@ -121,137 +174,240 @@ End
 
 Private Sub ShowPage(iPage As Integer)
 
-  $hPage.Children.Clear()
-  Select Case Split(Pages)[iPage]
-    Case "Drives"
-      DrivesPage()
-  End Select
+  Dim sName As String = $aNames[iPage]
+  Dim hPage As Object
+  Dim hHost As PrefsHost
+
+  If $hShown Then Try $hShown.Leave()
+  $hShown = Null
+  If $hPage Then $hPage.Delete()
+  $hPage = New Panel($hScroll)
+  $hPage.Arrangement = Arrange.Vertical
+  $hPage.Padding = Pad
+  $hPage.Margin = True                                  ' Padding around the edges too, not only between the rows
+  $hPage.Spacing = True
+  $hPage.Move(0, 0, PageWidth(), 5000)                  ' laid out tall, then cut to its rows (Fit)
+
+  hPage = LoadPage(sName)
+  If Not hPage Then Return
+  hHost = New PrefsHost($hPage, PageWidth() - 2 * Pad, hPage)
+  Try hPage.Build(hHost)
+  If Error Then
+    Problem(sName & ": " & Error.Where & ": " & Error.Text)
+    $hPage.Children.Clear()
+    Broken(sName, Error.Where & ": " & Error.Text)
+    Return
+  Endif
+  $hShown = hPage
+  $hFit.Restart()
 
 End
 
-'' A page's title and what it is about
-Private Sub Heading(sTitle As String, sAbout As String)
+'' The page's width: the scroll area's, less its scroll bar
+Private Sub PageWidth() As Integer
 
-  Dim hTitle As Label
-  Dim hAbout As TextLabel
-
-  hTitle = New Label($hPage)
-  hTitle.Text = sTitle
-  hTitle.Font = Font["+4,Bold"]
-  hTitle.Height = hTitle.Font.Height + 4
-  hAbout = New TextLabel($hPage)
-  hAbout.Text = Html$(sAbout)
-  hAbout.Wrap = True
-  hAbout.Height = hAbout.Font.RichTextHeight(hAbout.Text, $hWin.Width - ListWidth - 2 * Pad) + 4
+  Return Max(300, $hWin.ClientWidth - ListWidth - 18)
 
 End
 
-Private Sub NewDriveCheck(hParent As Panel, sText As String) As CheckBox
+'' The page as high as its rows (a page changes it too, when it shows or hides rows: hHost.Fit)
+Public Sub Fit()
 
-  Dim hCheck As CheckBox
-
-  hCheck = New CheckBox(hParent) As "DriveCheck"
-  hCheck.Text = sText
-  hCheck.Height = 28
-  If hParent.Arrangement = Arrange.Horizontal Then hCheck.Expand = True   ' (in a column, Expand would stretch it down)
-  Return hCheck
+  $hFit.Restart()
 
 End
 
-'' A row with a space in front: what goes in it is under the setting above
-Private Sub Indented(hParent As Panel) As Panel
+Public Sub Fit_Timer()
 
-  Dim hRow, hSpace As Panel
+  Dim hChild As Control
+  Dim iBottom As Integer
 
-  hRow = New Panel(hParent)
-  hRow.Arrangement = Arrange.Horizontal
-  hRow.Height = 28
-  hSpace = New Panel(hRow)
-  hSpace.Width = 24
-  Return hRow
-
-End
-
-' ---------------------------------------------------------------- Drives
-
-Private Sub DrivesPage()
-
-  Dim hConf As Settings = DriveSettings()
-
-  Heading("Drives", "USB sticks, SD cards and external disks, when they are plugged in. Every partition on the drive that can be mounted is mounted (not those the system marks to be left alone, such as boot partitions), each announced by a notification with Open and Eject: eject the drive there before you pull it out.")
-  $bFilling = True
-  $hMount = NewDriveCheck($hPage, "Mount drives when they are plugged in")
-  $hMount.Value = hConf["automount/Mount", True]
-  $hDrivesMore = Indented($hPage)
-  $hOpen = NewDriveCheck($hDrivesMore, "Open them in the default file manager")
-  $hOpen.Value = hConf["automount/Open", False]
-  $hDrivesMore.Visible = $hMount.Value
-  $hAtLogin = NewDriveCheck($hPage, "Mount the drives already plugged in at login")
-  $hAtLogin.Value = hConf["automount/AtLogin", True]
-  $hLoginMore = Indented($hPage)
-  $hLoginOpen = NewDriveCheck($hLoginMore, "Open them in the default file manager")
-  $hLoginOpen.Value = hConf["automount/AtLoginOpen", False]
-  $hLoginMore.Visible = $hAtLogin.Value
-  $bFilling = False
+  $hFit.Stop()
+  If Not $hPage Then Return
+  For Each hChild In $hPage.Children
+    If hChild.Visible Then iBottom = Max(iBottom, hChild.Y + hChild.H)
+  Next
+  $hPage.Move(0, 0, PageWidth(), iBottom + Pad)
 
 End
 
-Public Sub DriveCheck_Click()
+'' A page's object, compiled and loaded the first time; Null when it cannot be (said on the page)
+Private Sub LoadPage(sName As String) As Object
 
-  Dim hConf As Settings
+  Dim hPage As Object
+  Dim hError As Object
+  Dim sWhy As String
 
-  If $bFilling Then Return
-  hConf = DriveSettings()
-  hConf["automount/Mount"] = $hMount.Value
-  hConf["automount/AtLogin"] = $hAtLogin.Value
-  hConf["automount/Open"] = $hOpen.Value
-  hConf["automount/AtLoginOpen"] = $hLoginOpen.Value
-  hConf.Save()
-  $hDrivesMore.Visible = $hMount.Value                  ' each Open only while its mounting is on
-  $hLoginMore.Visible = $hAtLogin.Value
+  If $cPages.Exist(sName) Then Return $cPages[sName]
+  Application.Busy += 1
+  Try hPage = ScripterPlugin(PagePath(sName))
+  Application.Busy -= 1
+  If Error Or If Not hPage Then
+    If Error Then sWhy = Error.Text
+    For Each hError In ScriptCompileErrors              ' the compiler's messages, gb.scripter keeps them
+      sWhy &= "\n" & hError.Text
+    Next
+    Problem(sName & ": cannot load " & PagePath(sName) & ": " & Replace(sWhy, "\n", " "))
+    Broken(sName, sWhy)
+    Return Null
+  Endif
+  $cPages[sName] = hPage
+  Try $hList[$aNames.Find(sName)].Text = hPage.PageName()
+  Return hPage
+
+End
+
+'' Compile a page and say whether it compiles
+Private Sub Check(sName As String)
+
+  Dim hPage As Object
+  Dim hError As Object
+
+  If Not PagePath(sName) Then
+    Print sName; ": no such page"
+    Return
+  Endif
+  Try hPage = ScripterPlugin(PagePath(sName))
+  If hPage Then
+    Print sName; ": ok ("; PagePath(sName); ")"
+    Return
+  Endif
+  If Error Then
+    Print sName; ": does not compile or load: "; Error.Text
+  Else
+    Print sName; ": does not compile or load"
+  Endif
+  For Each hError In ScriptCompileErrors
+    Print "  "; hError.Text
+  Next
+
+End
+
+'' The page could not be shown: why
+Private Sub Broken(sName As String, sWhy As String)
+
+  Dim hLabel As TextLabel
+
+  hLabel = New TextLabel($hPage)
+  hLabel.Text = "<b>The page " & Html$(sName) & " cannot be shown.</b><br>" & Replace(Html$(sWhy), "\n", "<br>")
+  hLabel.Wrap = True
+  hLabel.Height = 200
+
+End
+
+'' Where a page is: your own first, then the installed one, then the source beside this program
+Private Sub PagePath(sName As String) As String
+
+  Dim sData As String = User.Home &/ ".local/share"
+  Dim sPath As String
+
+  If Env["XDG_DATA_HOME"] Then sData = Env["XDG_DATA_HOME"]
+  For Each sPath In [User.Home &/ ".gshdesktop/prefs" &/ sName, sData &/ "gsh-desktop/deskprefs" &/ sName, File.Dir(File.Dir(ScriptPath())) &/ "share/deskprefs" &/ sName]
+    If Exist(sPath) And If Not IsDir(sPath) Then Return sPath
+  Next
+
+End
+
+'' This script's own file (Application.Path is gb.scripter's compiled copy): gbr3's argument after -a
+Private Sub ScriptPath() As String
+
+  Dim aArgs As String[] = Split(File.Load("/proc/self/cmdline"), "\x00")
+  Dim i As Integer = aArgs.Find("-a")
+
+  If i >= 0 And If i < aArgs.Max Then Return aArgs[i + 1]
+  Return Application.Path
 
 Catch
-  Message.Error("The drive settings could not be saved: " & Error.Text)
+  Return Application.Path
 
 End
 
-'' desksettings' settings file, where its automount plugin reads them
-Private Sub DriveSettings() As Settings
+' ---------------------------------------------------------------- the log
 
-  Dim sName As String = "desksettings.conf"
+'' A problem, in ~/.gshdesktop/deskprefs.log, unless Log/Level is off
+Public Sub Problem(sText As String)
 
-  If $sSegment <> User.Name & "desk" Then sName = "desksettings-" & $sSegment & ".conf"
-  Return New Settings(User.Home &/ ".gshdesktop/config" &/ sName, "gsh desktop settings")
+  Dim hLog As File
+
+  Error Format(Now, "hh:nn:ss"); " deskprefs: "; sText
+  If LogLevel() = "off" Then Return
+  Try hLog = Open User.Home &/ ".gshdesktop/deskprefs.log" For Append
+  If Not Error Then
+    Print #hLog, Format(Now, "yyyy-mm-dd hh:nn:ss"); " "; sText
+    Close #hLog
+  Endif
+
+End
+
+'' Log/Level in ~/.gshdesktop/config/desktop.conf: off, errors (the default) or all
+Private Sub LogLevel() As String
+
+  Dim sLine, sSection, sValue As String
+  Dim sLevel As String = "errors"
+
+  For Each sLine In Split(File.Load(User.Home &/ ".gshdesktop/config/desktop.conf"), "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      sSection = sLine
+    Else If sSection = "[Log]" And If sLine Begins "Level=" Then
+      sValue = LCase(Replace(Mid(sLine, 7), "\"", ""))
+      If sValue = "off" Or If sValue = "all" Then sLevel = sValue
+    Endif
+  Next
+  Return sLevel
+
+Catch
+  Return "errors"
 
 End
 
 ' ---------------------------------------------------------------- colours, the running copy, the end
 
-Private Sub RunDir() As String
+'' A file in the runtime folder
+Public Sub RunPath(sName As String) As String
 
-  If Env["XDG_RUNTIME_DIR"] Then Return Env["XDG_RUNTIME_DIR"]
-  Return File.Dir(Temp$())
+  If Env["XDG_RUNTIME_DIR"] Then Return Env["XDG_RUNTIME_DIR"] &/ sName
+  Return File.Dir(Temp$()) &/ sName
+
+End
+
+Private Sub RequestFile() As String
+
+  Return RunPath("deskprefs-" & Segment & ".request")
 
 End
 
 Private Sub Attach() As Boolean
 
   If $bAttached Then Return True
-  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Return False   ' attaching to a missing segment crashes the JIT
-  Try Shm.Begin($sSegment, 0, 0, "", True)
+  If Not Exist("/dev/shm/" & Segment & "_Data") Then Return False    ' attaching to a missing segment crashes the JIT
+  Try Shm.Begin(Segment, 0, 0, "", True)
   If Error Then Return False
   $bAttached = True
   Return True
 
 End
 
-Private Sub Mode() As String
+'' The colour mode now: dark, light or system
+Public Sub Mode() As String
 
   Dim sMode As String
 
   If $bAttached And If Shm.Exist("deskmode") Then Try sMode = Shm["deskmode"]
   If Not Split(Modes).Exist(sMode) Then sMode = "dark"
   Return sMode
+
+End
+
+'' Set the colour mode for the whole desktop (deskd saves it; every program follows, this one too: it starts again
+'' at the same page)
+Public Sub SetMode(sMode As String)
+
+  If Not $bAttached Then Return
+  If Not Split(Modes).Exist(sMode) Then Return
+  Shm["deskmode"] = sMode
+  If $hList.Index >= 0 Then $sAsked = $aNames[$hList.Index]
+  Themed(sMode)
 
 End
 
@@ -272,7 +428,7 @@ Private Sub Themed(sMode As String)
 
 End
 
-'' exec in the same pid, with the new environment
+'' exec in the same pid, with the new environment (and the page shown, by --page)
 Private Sub Restart()
 
   Dim aArgs, aDirs As String[]
@@ -288,6 +444,12 @@ Private Sub Restart()
   Next
   aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
   If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  i = aArgs.Find("--page")
+  If i >= 0 Then aArgs.Remove(i, Min(2, aArgs.Count - i))
+  If $sAsked Then
+    aArgs.Add("--page")
+    aArgs.Add($sAsked)
+  Endif
   pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
   For i = 0 To aArgs.Max
     Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
@@ -298,7 +460,8 @@ Private Sub Restart()
 
 End
 
-Private Sub SignalRunning(sSignal As String) As Boolean
+'' Another deskprefs runs for this segment
+Private Sub Running() As Boolean
 
   Dim sPid As String
 
@@ -307,14 +470,20 @@ Private Sub SignalRunning(sSignal As String) As Boolean
   If sPid = CStr(Application.Id) Then Return False      ' ourselves, started again with other colours
   If Not Exist("/proc" &/ sPid) Then Return False
   If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "deskprefs") = 0 Then Return False
-  If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
   Return True
 
 End
 
 Public Sub Application_Signal(iSignal As Integer)
 
-  If iSignal = Signal.SIGUSR1 Then                      ' started again: this one comes forward
+  Dim sName As String
+
+  If iSignal = Signal.SIGUSR1 Then                      ' started again: this one comes forward, at the page asked
+    If Exist(RequestFile()) Then
+      sName = Trim(File.Load(RequestFile()))
+      Try Kill RequestFile()
+      If sName Then GoTo(sName)
+    Endif
     If $hWin Then
       $hWin.Show()
       $hWin.Activate()
@@ -326,6 +495,15 @@ Public Sub Application_Signal(iSignal As Integer)
 
 End
 
+Public Sub Win_Resize()
+
+  If $hPage Then
+    $hPage.Width = PageWidth()
+    $hFit.Restart()
+  Endif
+
+End
+
 Public Sub Win_Close()
 
   Finish()
@@ -334,6 +512,9 @@ End
 
 Private Sub Finish()
 
+  If $hShown Then Try $hShown.Leave()
+  $hShown = Null
+  Try Kill RequestFile()
   If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
   If $bAttached Then
     $bAttached = False
@@ -348,3 +529,398 @@ Private Sub Fail(sText As String)
   Quit 1
 
 End
+
+' ---------------------------------------------------------------- what a page is given
+
+Class PrefsHost
+
+  Public Page As Panel                                  ' the page's column
+  Public TextWidth As Integer                           ' the width text wraps at
+  Public Owner As Object                                ' the page's object: its Changed(sKey) is called after a change
+  Private $bFilling As Boolean                          ' controls raise their events when set from here
+
+  Public Sub _new(hPage As Panel, iWidth As Integer, hOwner As Object)
+    Page = hPage
+    TextWidth = iWidth
+    Owner = hOwner
+  End
+
+  ' -------- controls bound to a setting: shown as it is, written at each change. The binding is in the Tag:
+  ' [where, schema or file, key, kind, values] where is "gs" (gsettings) or "conf" (~/.gshdesktop/config/<file>.conf);
+  ' kind for gsettings: s (string), i (integer), d (double), b (boolean)
+
+  '' A CheckBox for a boolean setting (bInvert: ticked when it is false)
+  Public Function Check(hParent As Panel, sText As String, sWhere As String, sFile As String, sKey As String, Optional vDefault As Variant = False, Optional bInvert As Boolean) As CheckBox
+    Dim hCheck As CheckBox
+    Dim bValue As Boolean
+    $bFilling = True                                    ' (setting it up raises its events)
+    hCheck = New CheckBox(hParent) As "BoundCheck"
+    hCheck.Text = sText
+    hCheck.Height = 28
+    If hParent.Arrangement = Arrange.Horizontal Then hCheck.Expand = True
+    hCheck.Tag = [sWhere, sFile, sKey, "b", bInvert]
+    If sWhere = "gs" Then
+      bValue = GsBool(sFile, sKey)
+    Else
+      bValue = Conf(sFile)[sKey, vDefault]
+    Endif
+    If bInvert Then bValue = Not bValue
+    $bFilling = True
+    hCheck.Value = bValue
+    $bFilling = False
+    Return hCheck
+  End
+
+  Public Sub BoundCheck_Click()
+    Dim hCheck As CheckBox = Last
+    Dim bValue As Boolean = hCheck.Value
+    If $bFilling Then Return
+    If hCheck.Tag[4] Then bValue = Not bValue
+    Store(hCheck.Tag, bValue)
+  End
+
+  '' A read-only ComboBox: sNames shown (comma separated), sValues stored
+  Public Function Combo(hParent As Panel, sNames As String, sValues As String, sWhere As String, sFile As String, sKey As String, Optional sKind As String = "s", Optional vDefault As Variant) As ComboBox
+    Dim hCombo As ComboBox
+    Dim sNow As String
+    $bFilling = True                                    ' (setting it up raises its events)
+    hCombo = New ComboBox(hParent) As "BoundCombo"
+    hCombo.ReadOnly = True
+    hCombo.Expand = True
+    hCombo.List = Split(sNames)
+    hCombo.Tag = [sWhere, sFile, sKey, sKind, sValues]
+    If sWhere = "gs" Then
+      sNow = Gs(sFile, sKey)
+      If sKind = "i" Then sNow = CStr(CInt(GsNumber(sFile, sKey)))
+    Else
+      sNow = CStr(Conf(sFile)[sKey, vDefault])
+    Endif
+    $bFilling = True
+    hCombo.Index = Max(0, Split(sValues).Find(sNow))
+    $bFilling = False
+    Return hCombo
+  End
+
+  Public Sub BoundCombo_Click()
+    Dim hCombo As ComboBox = Last
+    Dim sValue As String
+    If $bFilling Or If hCombo.Index < 0 Then Return
+    sValue = Split(hCombo.Tag[4])[hCombo.Index]
+    If hCombo.Tag[0] = "conf" And If hCombo.Tag[3] = "i" Then
+      Store(hCombo.Tag, CInt(sValue))
+    Else
+      Store(hCombo.Tag, sValue)
+    Endif
+  End
+
+  '' A SpinBox for a number setting (kind i or d), with a unit after it
+  Public Function Spin(hParent As Panel, iMin As Integer, iMax As Integer, sWhere As String, sFile As String, sKey As String, Optional sKind As String = "i", Optional sUnit As String, Optional vDefault As Variant = 0) As SpinBox
+    Dim hSpin As SpinBox
+    Dim hUnit As Label
+    $bFilling = True                                    ' (setting it up raises its events)
+    hSpin = New SpinBox(hParent) As "BoundSpin"
+    hSpin.MinValue = iMin
+    hSpin.MaxValue = iMax
+    hSpin.Width = 110
+    hSpin.Tag = [sWhere, sFile, sKey, sKind, ""]
+    $bFilling = True
+    If sWhere = "gs" Then
+      hSpin.Value = CInt(GsNumber(sFile, sKey))
+    Else
+      hSpin.Value = Conf(sFile)[sKey, vDefault]
+    Endif
+    $bFilling = False
+    If sUnit Then
+      hUnit = New Label(hParent)
+      hUnit.Text = sUnit
+      hUnit.AutoResize = True
+    Endif
+    Return hSpin
+  End
+
+  Public Sub BoundSpin_Change()
+    Dim hSpin As SpinBox = Last
+    If $bFilling Then Return
+    Store(hSpin.Tag, hSpin.Value)
+  End
+
+  '' A Slider for a number setting, from iMin to iMax; the names at its ends after and before it
+  Public Function Slide(hParent As Panel, iMin As Integer, iMax As Integer, sWhere As String, sFile As String, sKey As String, Optional sKind As String = "i", Optional sLow As String, Optional sHigh As String, Optional vDefault As Variant = 0) As Slider
+    Dim hSlider As Slider
+    Dim hLabel As Label
+    $bFilling = True                                    ' (setting it up raises its events)
+    If sLow Then
+      hLabel = New Label(hParent)
+      hLabel.Text = sLow
+      hLabel.AutoResize = True
+    Endif
+    hSlider = New Slider(hParent) As "BoundSlider"
+    hSlider.MinValue = iMin
+    hSlider.MaxValue = iMax
+    hSlider.Expand = True
+    hSlider.Tag = [sWhere, sFile, sKey, sKind, ""]
+    $bFilling = True
+    If sWhere = "gs" Then
+      hSlider.Value = CInt(GsNumber(sFile, sKey))
+    Else
+      hSlider.Value = Conf(sFile)[sKey, vDefault]
+    Endif
+    $bFilling = False
+    If sHigh Then
+      hLabel = New Label(hParent)
+      hLabel.Text = sHigh
+      hLabel.AutoResize = True
+    Endif
+    Return hSlider
+  End
+
+  Public Sub BoundSlider_Change()
+    Dim hSlider As Slider = Last
+    If $bFilling Then Return
+    Store(hSlider.Tag, hSlider.Value)
+  End
+
+  '' Set a control's value without writing it to its setting
+  Public Sub Quietly(hControl As Object, vValue As Variant)
+    $bFilling = True
+    hControl.Value = vValue
+    $bFilling = False
+  End
+
+  '' Write a bound control's value, then tell the page
+  Private Sub Store(aTag As Variant[], vValue As Variant)
+    Dim hConf As Settings
+    Dim sText As String
+    If aTag[0] = "gs" Then
+      Select Case aTag[3]
+        Case "b"
+          GsSetBool(aTag[1], aTag[2], vValue)
+        Case "i"
+          GsSet(aTag[1], aTag[2], CStr(CInt(vValue)))
+        Case "d"
+          sText = Str(CFloat(vValue))
+          If InStr(sText, ".") = 0 Then sText &= ".0"
+          GsSet(aTag[1], aTag[2], sText)
+        Case Else
+          GsSetString(aTag[1], aTag[2], CStr(vValue))
+      End Select
+    Else
+      hConf = Conf(aTag[1])
+      hConf[aTag[2]] = vValue
+      hConf.Save()
+    Endif
+    Changed(aTag[2])
+  Catch
+    Problem(aTag[1] & " " & aTag[2] & ": " & Error.Text)
+  End
+
+  '' Tell the page a setting changed (its own Changed(sKey), when it has one)
+  Public Sub Changed(sKey As String)
+    If Owner And If Object.Class(Owner).Symbols.Exist("Changed") Then Owner.Changed(sKey)
+  End
+
+  '' The page's title and what it is about
+  Public Sub Heading(sTitle As String, Optional sAbout As String)
+    Dim hTitle As Label
+    hTitle = New Label(Page)
+    hTitle.Text = sTitle
+    hTitle.Font = Font["+4,Bold"]
+    hTitle.Height = hTitle.Font.Height + 4
+    If sAbout Then Note(Page, sAbout)
+  End
+
+  '' A section's title in the page
+  Public Sub Section(sTitle As String)
+    Dim hTitle As Label
+    hTitle = New Label(Page)
+    hTitle.Text = sTitle
+    hTitle.Font = Font["+1,Bold"]
+    hTitle.Height = hTitle.Font.Height + 10
+    hTitle.Alignment = Align.BottomLeft
+  End
+
+  '' Wrapped text (plain, not HTML) in a column
+  Public Function Note(hParent As Panel, sText As String) As TextLabel
+    Dim hText As TextLabel
+    hText = New TextLabel(hParent)
+    hText.Text = Replace(Html$(sText), "\n", "<br>")
+    hText.Wrap = True
+    hText.Height = hText.Font.RichTextHeight(hText.Text, TextWidth) + 4
+    Return hText
+  End
+
+  '' A row: a label of the width given (0: none), then what the page puts in it
+  Public Function Row(hParent As Panel, sLabel As String, Optional iLabelWidth As Integer = 200, Optional iHeight As Integer = 30) As Panel
+    Dim hRow As Panel
+    Dim hLabel As Label
+    hRow = New Panel(hParent)
+    hRow.Arrangement = Arrange.Horizontal
+    hRow.Spacing = True
+    hRow.Height = iHeight
+    If iLabelWidth > 0 Then
+      hLabel = New Label(hRow)
+      hLabel.Text = sLabel
+      hLabel.Width = iLabelWidth
+    Endif
+    Return hRow
+  End
+
+  '' A row with a space in front: what goes in it is under the setting above
+  Public Function Indented(hParent As Panel, Optional iHeight As Integer = 28) As Panel
+    Dim hRow, hSpace As Panel
+    hRow = New Panel(hParent)
+    hRow.Arrangement = Arrange.Horizontal
+    hRow.Height = iHeight
+    hSpace = New Panel(hRow)
+    hSpace.Width = 24
+    Return hRow
+  End
+
+  '' A space that pushes what follows in a row to the right
+  Public Sub Spring(hRow As Panel)
+    Dim hSpace As Panel
+    hSpace = New Panel(hRow)
+    hSpace.Expand = True
+  End
+
+  ' -------- MATE's settings store (gsettings), shared with MATE
+
+  '' A setting as gsettings prints it, a string's quotes taken off
+  Public Function Gs(sSchema As String, sKey As String) As String
+    Dim sOut As String
+    Try Exec ["gsettings", "get", sSchema, sKey] To sOut
+    sOut = Trim(sOut)
+    If Len(sOut) >= 2 And If Left(sOut) = "'" And If Right(sOut) = "'" Then sOut = Replace(Mid(sOut, 2, Len(sOut) - 2), "\\'", "'")
+    Return sOut
+  End
+
+  Public Function GsBool(sSchema As String, sKey As String) As Boolean
+    Return Gs(sSchema, sKey) = "true"
+  End
+
+  Public Function GsNumber(sSchema As String, sKey As String) As Float
+    Dim sValue As String = Gs(sSchema, sKey)
+    Dim sType As String
+    For Each sType In ["uint32 ", "int32 ", "uint64 ", "int64 ", "byte "]
+      If sValue Begins sType Then sValue = Mid(sValue, Len(sType) + 1)
+    Next
+    Return Val(sValue)
+  Catch
+    Return 0
+  End
+
+  '' A list of strings (as)
+  Public Function GsList(sSchema As String, sKey As String) As String[]
+    Dim sValue As String = Trim(Gs(sSchema, sKey))
+    Dim aList As New String[]
+    Dim sItem As String
+    If sValue Begins "@as" Then Return aList
+    If Left(sValue) = "[" Then sValue = Mid(sValue, 2, Len(sValue) - 2)
+    For Each sItem In Split(sValue, ",", "'")
+      sItem = Trim(sItem)
+      If sItem Then aList.Add(sItem)
+    Next
+    Return aList
+  End
+
+  '' Set a setting; sValue is in gsettings' own form (true, 5, 'text', ['a', 'b'])
+  Public Sub GsSet(sSchema As String, sKey As String, sValue As String)
+    Dim sOut As String
+    Exec ["gsettings", "set", sSchema, sKey, sValue] To sOut
+    If Process.LastValue Then MMain.Problem("gsettings set " & sSchema & " " & sKey & " " & sValue & ": " & Trim(sOut))
+  End
+
+  Public Sub GsSetString(sSchema As String, sKey As String, sValue As String)
+    GsSet(sSchema, sKey, Quoted(sValue))
+  End
+
+  Public Sub GsSetBool(sSchema As String, sKey As String, bValue As Boolean)
+    If bValue Then
+      GsSet(sSchema, sKey, "true")
+    Else
+      GsSet(sSchema, sKey, "false")
+    Endif
+  End
+
+  Public Sub GsSetList(sSchema As String, sKey As String, aList As String[])
+    Dim aQuoted As New String[]
+    Dim sItem As String
+    For Each sItem In aList
+      aQuoted.Add(Quoted(sItem))
+    Next
+    If aList.Count = 0 Then
+      GsSet(sSchema, sKey, "@as []")
+    Else
+      GsSet(sSchema, sKey, "[" & aQuoted.Join(", ") & "]")
+    Endif
+  End
+
+  '' A string in gsettings' form
+  Public Function Quoted(sText As String) As String
+    Return "'" & Replace(Replace(sText, "\\", "\\\\"), "'", "\\'") & "'"
+  End
+
+  '' The schema is installed (some belong to packages that may be missing)
+  Public Function GsHas(sSchema As String) As Boolean
+    Dim sOut As String
+    Exec ["gsettings", "list-keys", sSchema] To sOut
+    Return Process.LastValue = 0
+  End
+
+  ' -------- the gsh desktop's own settings
+
+  '' One of the desktop's settings files, ~/.gshdesktop/config/<name>.conf (the segment's own for a test segment)
+  Public Function Conf(sName As String) As Settings
+    Dim sFile As String = sName & ".conf"
+    If MMain.Segment <> User.Name & "desk" Then sFile = sName & "-" & MMain.Segment & ".conf"
+    Return New Settings(User.Home &/ ".gshdesktop/config" &/ sFile, "gsh desktop settings")
+  End
+
+  '' The pid of a running desktop program, from its pid file; 0 when it does not run
+  Public Function Pid(sProgram As String) As Integer
+    Dim sFile As String
+    Dim sPid As String
+    sFile = MMain.RunPath(sProgram & "-" & MMain.Segment & ".pid")
+    If sProgram = "deskd" Then sFile = MMain.RunPath("deskd-" & User.Name & "-" & MMain.Segment & ".pid")
+    If Not Exist(sFile) Then Return 0
+    sPid = Trim(File.Load(sFile))
+    If Not Exist("/proc" &/ sPid) Then Return 0
+    Return CInt(sPid)
+  Catch
+    Return 0
+  End
+
+  '' Send a running desktop program a signal (USR1, HUP...); False when it does not run
+  Public Function Tell(sProgram As String, sSignal As String) As Boolean
+    Dim iPid As Integer = Pid(sProgram)
+    If iPid = 0 Then Return False
+    Exec ["kill", "-" & sSignal, CStr(iPid)] Wait
+    Return True
+  End
+
+  '' Start a program in the background, in the home folder
+  Public Sub Start(aCommand As String[])
+    Dim aAll As String[] = ["setsid", "-f", "env", "-C", User.Home]
+    aAll.Insert(aCommand)
+    Exec aAll
+  End
+
+  '' The colour mode: dark, light, system; and setting it (this window starts again in the new colours)
+  Public Function Mode() As String
+    Return MMain.Mode()
+  End
+
+  Public Sub SetMode(sMode As String)
+    MMain.SetMode(sMode)
+  End
+
+  Public Sub Problem(sText As String)
+    MMain.Problem(sText)
+  End
+
+  '' Rows were shown or hidden: the page's height again
+  Public Sub Fit()
+    MMain.Fit()
+  End
+
+End Class

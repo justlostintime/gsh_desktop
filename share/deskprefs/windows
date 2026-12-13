@@ -1,0 +1,82 @@
+' windows - a page of the gsh Settings window (deskprefs): how windows and workspaces behave, the settings the gsh
+' window manager (deskwm) follows: MATE's window manager settings, org.mate.Marco.general, followed as they change.
+' The number of workspaces is also set on the running desktop at once (deskwin workspaces).
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Private Const Marco As String = "org.mate.Marco.general"
+Private Const LabelWidth As Integer = 230
+
+Private $hHost As Object
+Private $bFilling As Boolean
+
+Public Sub PageName() As String
+
+  Return "Windows"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+
+  $hHost = hHost
+  hHost.Heading("Windows", "How windows and workspaces behave. Keyboard shortcuts for windows are on the Shortcuts page; the theme of the window frames on the Appearance page.")
+
+  hHost.Section("Workspaces")
+  hRow = hHost.Row(hHost.Page, "Number of workspaces", LabelWidth)
+  hHost.Spin(hRow, 1, 36, "gs", Marco, "num-workspaces", "i")
+  hHost.Check(hHost.Page, "Switching past the last workspace goes round to the first", "gs", Marco, "wrap-style", False)
+  WrapFix()
+
+  hHost.Section("Title bar")
+  hRow = hHost.Row(hHost.Page, "Double click on the title bar", LabelWidth)
+  hHost.Combo(hRow, "Maximize,Maximize across,Maximize up and down,Minimize,Put behind the others,Nothing", "toggle_maximize,toggle_maximize_horizontally,toggle_maximize_vertically,minimize,lower,none", "gs", Marco, "action-double-click-titlebar")
+
+  hHost.Section("Moving and sizing")
+  hRow = hHost.Row(hHost.Page, "Drag anywhere in a window with", LabelWidth)
+  hHost.Combo(hRow, "Alt,Super (the Windows key),Ctrl,Nothing (title bar and edges only)", "<Alt>,<Super>,<Control>,", "gs", Marco, "mouse-button-modifier")
+  hHost.Check(hHost.Page, "With that key held, the right button sizes the window (else it opens the window menu)", "gs", Marco, "resize-with-right-button")
+  hHost.Note(hHost.Page, "Dragging a window to the top edge of a screen maximizes it; to the left or right edge, it fills that half.")
+
+End
+
+'' wrap-style is not a boolean: the CheckBox made above stands for it, so its value is put right here
+Private Sub WrapFix()
+
+  Dim hCheck As CheckBox = $hHost.Page.Children[$hHost.Page.Children.Count - 1]
+
+  hCheck.Tag = ["gs", Marco, "wrap-style", "wrap", False]
+  Object.Attach(hCheck, Me, "Wrap")                     ' (in place of the host's own handler)
+  $bFilling = True
+  hCheck.Value = $hHost.Gs(Marco, "wrap-style") <> "no wrap"
+  $bFilling = False
+
+End
+
+Public Sub Wrap_Click()
+
+  Dim hCheck As CheckBox = Last
+
+  If $bFilling Then Return
+  If hCheck.Value Then
+    $hHost.GsSetString(Marco, "wrap-style", "classic")
+  Else
+    $hHost.GsSetString(Marco, "wrap-style", "no wrap")
+  Endif
+
+End
+
+Public Sub Changed(sKey As String)
+
+  If sKey = "num-workspaces" Then                       ' the running desktop too (deskwm reads the setting only at start)
+    $hHost.Start(["deskwin", "workspaces", CStr(CInt($hHost.GsNumber(Marco, "num-workspaces")))])
+  Endif
+
+End

@@ -1,0 +1,106 @@
+' mouse - a page of the gsh Settings window (deskprefs): mice and touchpads. MATE's settings
+' (org.mate.peripherals-mouse, org.mate.peripherals-touchpad), which desksettings' mouse plugin sets on the devices
+' (and its xsettings plugin gives programs the double-click time and drag distance), at once. The touchpad part is
+' shown only when a touchpad is plugged in.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Private Const MouseKeys As String = "org.mate.peripherals-mouse"
+Private Const PadKeys As String = "org.mate.peripherals-touchpad"
+Private Const LabelWidth As Integer = 200
+Private Const Profiles As String = "The device's own,Adaptive (faster when moved fast),Flat (the same at any speed)"
+Private Const ProfileValues As String = "default,adaptive,flat"
+
+Private $hHost As Object
+Private $aPadRows As New Control[]                      ' the touchpad's settings, shown while it is on
+
+Public Sub PageName() As String
+
+  Return "Mouse"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+
+  $hHost = hHost
+  hHost.Heading("Mouse and Touchpad")
+
+  hHost.Section("Mouse")
+  hHost.Check(hHost.Page, "Left-handed (the buttons swapped)", "gs", MouseKeys, "left-handed")
+  Speed(MouseKeys)
+  hRow = hHost.Row(hHost.Page, "Acceleration", LabelWidth)
+  hHost.Combo(hRow, Profiles, ProfileValues, "gs", MouseKeys, "accel-profile")
+  hHost.Check(hHost.Page, "Middle click by pressing the left and right buttons together", "gs", MouseKeys, "middle-button-enabled")
+  hRow = hHost.Row(hHost.Page, "Double click within", LabelWidth)
+  hHost.Spin(hRow, 100, 1500, "gs", MouseKeys, "double-click", "i", "milliseconds")
+  hRow = hHost.Row(hHost.Page, "A drag starts after", LabelWidth)
+  hHost.Spin(hRow, 1, 50, "gs", MouseKeys, "drag-threshold", "i", "pixels")
+
+  If Not HasTouchpad() Then Return
+  hHost.Section("Touchpad")
+  hHost.Check(hHost.Page, "Touchpad on", "gs", PadKeys, "touchpad-enabled")
+  $aPadRows.Add(hHost.Check(hHost.Page, "Tap to click", "gs", PadKeys, "tap-to-click"))
+  $aPadRows.Add(hHost.Check(hHost.Page, "Off while typing", "gs", PadKeys, "disable-while-typing"))
+  $aPadRows.Add(hHost.Check(hHost.Page, "Natural scrolling (the content moves with the fingers)", "gs", PadKeys, "natural-scroll"))
+  $aPadRows.Add(hHost.Check(hHost.Page, "Scroll with two fingers", "gs", PadKeys, "vertical-two-finger-scrolling"))
+  $aPadRows.Add(hHost.Check(hHost.Page, "Scroll sideways with two fingers", "gs", PadKeys, "horizontal-two-finger-scrolling"))
+  $aPadRows.Add(hHost.Check(hHost.Page, "Scroll at the right edge", "gs", PadKeys, "vertical-edge-scrolling"))
+  $aPadRows.Add(hHost.Check(hHost.Page, "Scroll sideways at the bottom edge", "gs", PadKeys, "horizontal-edge-scrolling"))
+  hRow = hHost.Row(hHost.Page, "Buttons", LabelWidth)
+  hHost.Combo(hRow, "As the mouse,Right-handed,Left-handed", "mouse,right,left", "gs", PadKeys, "left-handed")
+  $aPadRows.Add(hRow)
+  $aPadRows.Add(Speed(PadKeys))
+  hRow = hHost.Row(hHost.Page, "Acceleration", LabelWidth)
+  hHost.Combo(hRow, Profiles, ProfileValues, "gs", PadKeys, "accel-profile")
+  $aPadRows.Add(hRow)
+  ShowPad()
+
+End
+
+'' The speed: motion-acceleration 1 (slow) to 10 (fast); -1 is the device's own, shown in the middle
+Private Sub Speed(sSchema As String) As Panel
+
+  Dim hRow As Panel
+  Dim hSlider As Slider
+
+  hRow = $hHost.Row($hHost.Page, "Speed", LabelWidth)
+  hSlider = $hHost.Slide(hRow, 1, 10, "gs", sSchema, "motion-acceleration", "d", "Slow", "Fast")
+  If $hHost.GsNumber(sSchema, "motion-acceleration") < 1 Then $hHost.Quietly(hSlider, 5)
+  Return hRow
+
+End
+
+'' A touchpad is plugged in (xinput names it so)
+Private Sub HasTouchpad() As Boolean
+
+  Dim sOut As String
+
+  Try Exec ["xinput", "list", "--name-only"] To sOut
+  Return LCase(sOut) Like "*touchpad*" Or LCase(sOut) Like "*trackpad*" Or LCase(sOut) Like "*synaptics*"
+
+End
+
+Public Sub Changed(sKey As String)
+
+  If sKey = "touchpad-enabled" Then ShowPad()
+
+End
+
+Private Sub ShowPad()
+
+  Dim hRow As Control
+
+  For Each hRow In $aPadRows
+    hRow.Visible = $hHost.GsBool(PadKeys, "touchpad-enabled")
+  Next
+  $hHost.Fit()
+
+End

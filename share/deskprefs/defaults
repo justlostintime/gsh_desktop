@@ -1,0 +1,222 @@
+' defaults - a page of the gsh Settings window (deskprefs): the programs that open web links, mail, folders, text,
+' pictures, music, videos and PDFs, and the terminal. The file types' defaults are the freedesktop ones every
+' desktop shares (~/.config/mimeapps.list, through gio mime: the programs listed are those that say they open that
+' type); the terminal is MATE's setting org.mate.applications-terminal (the window manager's terminal key, the
+' desktop's Open in Terminal).
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Private Const LabelWidth As Integer = 170
+Private Const Terminal As String = "org.mate.applications-terminal"
+
+' each kind: its name, then its file types (the first decides which programs are listed)
+Private $aKinds As String[] = ["Web browser|x-scheme-handler/http,x-scheme-handler/https,text/html,application/xhtml+xml",
+  "Mail|x-scheme-handler/mailto",
+  "File manager|inode/directory",
+  "Text editor|text/plain",
+  "Pictures|image/png,image/jpeg,image/gif,image/webp,image/bmp,image/tiff,image/svg+xml",
+  "Music|audio/mpeg,audio/ogg,audio/flac,audio/x-wav,audio/mp4,audio/x-vorbis+ogg,audio/x-opus+ogg",
+  "Videos|video/mp4,video/x-matroska,video/webm,video/x-msvideo,video/quicktime,video/mpeg,video/ogg",
+  "PDF documents|application/pdf"]
+
+Private $hHost As Object
+Private $bFilling As Boolean
+Private $cNames As New Collection                       ' desktop file -> its Name
+Private $aCombos As New ComboBox[]
+Private $aApps As New String[][]                        ' each combo's desktop files, as listed
+Private $hTerminal As ComboBox
+Private $aTerminals As New String[]                     ' "command<tab>name"
+
+Public Sub PageName() As String
+
+  Return "Default Programs"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+  Dim sKind As String
+  Dim hCombo As ComboBox
+
+  $hHost = hHost
+  $bFilling = True
+  hHost.Heading("Default Programs", "The programs that open these, for every desktop (Open With in a file manager changes the same).")
+  For Each sKind In $aKinds
+    hRow = hHost.Row(hHost.Page, Split(sKind, "|")[0], LabelWidth)
+    hCombo = New ComboBox(hRow) As "Kind"
+    hCombo.ReadOnly = True
+    hCombo.Expand = True
+    hCombo.Tag = $aCombos.Count
+    $aCombos.Add(hCombo)
+    $aApps.Add(FillKind(hCombo, Split(Split(sKind, "|")[1])[0]))
+  Next
+  hRow = hHost.Row(hHost.Page, "Terminal", LabelWidth)
+  $hTerminal = New ComboBox(hRow) As "Terminal"
+  $hTerminal.ReadOnly = True
+  $hTerminal.Expand = True
+  FillTerminals()
+  $bFilling = False
+
+End
+
+'' The programs for a file type in a ComboBox, the default picked; their desktop files
+Private Sub FillKind(hCombo As ComboBox, sType As String) As String[]
+
+  Dim sOut, sLine, sDefault As String
+  Dim aApps As New String[]
+  Dim aNames As New String[]
+  Dim bList As Boolean
+  Dim i As Integer
+
+  Exec ["gio", "mime", sType] To sOut
+  For Each sLine In Split(sOut, "\n")
+    If sLine Begins "Default application" Then
+      i = InStr(sLine, ": ")
+      If i Then sDefault = Trim(Mid(sLine, i + 2))
+    Else If sLine Begins "Registered applications" Then
+      bList = True
+    Else If sLine Begins "Recommended applications" Then
+      bList = False
+    Else If bList And If Trim(sLine) Then
+      If Not aApps.Exist(Trim(sLine)) Then aApps.Add(Trim(sLine))
+    Endif
+  Next
+  If sDefault And If Not aApps.Exist(sDefault) Then aApps.Add(sDefault, 0)
+  For i = 0 To aApps.Max
+    aNames.Add(AppName(aApps[i]))
+  Next
+  If aApps.Count = 0 Then                               ' no program for these: no row
+    hCombo.Parent.Visible = False
+    Return aApps
+  Endif
+  If Not sDefault Then                                  ' none set: say so, first in the list
+    aApps.Add("", 0)
+    aNames.Add("(none set)", 0)
+  Endif
+  hCombo.List = aNames
+  hCombo.Index = Max(0, aApps.Find(sDefault))
+  Return aApps
+
+End
+
+Public Sub Kind_Click()
+
+  Dim hCombo As ComboBox = Last
+  Dim sApp, sType As String
+  Dim sOut As String
+
+  If $bFilling Then Return
+  sApp = $aApps[hCombo.Tag][hCombo.Index]
+  If Not sApp Then Return
+  For Each sType In Split(Split($aKinds[hCombo.Tag], "|")[1])
+    Exec ["gio", "mime", sType, sApp] To sOut
+    If Process.LastValue Then $hHost.Problem("defaults: gio mime " & sType & " " & sApp & ": " & Trim(sOut))
+  Next
+
+End
+
+'' A desktop file's Name (its file name when it cannot be read)
+Private Sub AppName(sFile As String) As String
+
+  Dim sDir, sLine As String
+
+  If $cNames.Exist(sFile) Then Return $cNames[sFile]
+  $cNames[sFile] = sFile
+  For Each sDir In AppDirs()
+    If Not Exist(sDir &/ sFile) Then Continue
+    For Each sLine In Split(File.Load(sDir &/ sFile), "\n")
+      If sLine Begins "Name=" Then
+        $cNames[sFile] = Mid(sLine, 6)
+        Break
+      Endif
+    Next
+    Break
+  Next
+  Return $cNames[sFile]
+
+Catch
+  Return sFile
+
+End
+
+'' Where desktop files are, the user's first
+Private Sub AppDirs() As String[]
+
+  Dim aDirs As New String[]
+  Dim sDir As String
+  Dim sData As String = Env["XDG_DATA_DIRS"]
+
+  aDirs.Add(User.Home &/ ".local/share/applications")
+  If Not sData Then sData = "/usr/local/share:/usr/share"
+  For Each sDir In Split(sData, ":")
+    If sDir Then aDirs.Add(sDir &/ "applications")
+  Next
+  Return aDirs
+
+End
+
+' ---------------------------------------------------------------- the terminal
+
+'' The terminal programs installed (Categories TerminalEmulator), the one set picked
+Private Sub FillTerminals()
+
+  Dim sDir, sFile, sText, sLine, sName, sExec As String
+  Dim aNames As New String[]
+  Dim sNow As String = $hHost.Gs(Terminal, "exec")
+  Dim iNow As Integer = -1
+  Dim bTerminal As Boolean
+
+  For Each sDir In AppDirs()
+    If Not IsDir(sDir) Then Continue
+    For Each sFile In Dir(sDir, "*.desktop")
+      sText = ""
+      Try sText = File.Load(sDir &/ sFile)
+      If InStr(sText, "TerminalEmulator") = 0 Then Continue
+      sName = ""
+      sExec = ""
+      bTerminal = False
+      For Each sLine In Split(sText, "\n")
+        If sLine Begins "[" And If sLine <> "[Desktop Entry]" Then Break
+        If sLine Begins "Name=" And If Not sName Then sName = Mid(sLine, 6)
+        If sLine Begins "Exec=" And If Not sExec Then sExec = Split(Mid(sLine, 6), " ")[0]
+        If sLine Begins "Categories=" And If InStr(sLine, "TerminalEmulator") Then bTerminal = True
+        If sLine = "NoDisplay=true" Or If sLine = "Hidden=true" Then bTerminal = False
+      Next
+      If Not bTerminal Or If Not sExec Then Continue
+      If aNames.Exist(sName) Then Continue
+      aNames.Add(sName)
+      $aTerminals.Add(sExec & "\t" & sName)
+      If sExec = sNow Or If File.Name(sExec) = sNow Then iNow = aNames.Max
+    Next
+  Next
+  If iNow < 0 And If sNow Then                          ' set to something not installed as such: shown as it is
+    aNames.Add(sNow, 0)
+    $aTerminals.Add(sNow & "\t" & sNow, 0)
+    iNow = 0
+  Endif
+  $hTerminal.List = aNames
+  $hTerminal.Index = Max(0, iNow)
+
+End
+
+Public Sub Terminal_Click()
+
+  Dim sExec As String
+
+  If $bFilling Or If $hTerminal.Index < 0 Then Return
+  sExec = Split($aTerminals[$hTerminal.Index], "\t")[0]
+  $hHost.GsSetString(Terminal, "exec", sExec)
+  If File.Name(sExec) = "mate-terminal" Then           ' the option before a command to run in it
+    $hHost.GsSetString(Terminal, "exec-arg", "-x")
+  Else
+    $hHost.GsSetString(Terminal, "exec-arg", "-e")
+  Endif
+
+End

@@ -1,0 +1,268 @@
+' sound - a page of the gsh Settings window (deskprefs): where sound plays and is recorded, their volume, and the
+' sounds of events. The devices and volumes are the sound server's (PulseAudio or PipeWire, through pactl); the event
+' sounds are MATE's settings (org.mate.sound), which desksettings' xsettings plugin gives every program at once.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings", "gb.util.web"
+
+Private Const SoundKeys As String = "org.mate.sound"
+Private Const LabelWidth As Integer = 200
+Private Const TestSound As String = "/usr/share/sounds/freedesktop/stereo/audio-volume-change.oga"
+
+Private $hHost As Object
+Private $bFilling As Boolean
+Private $aSinks As New String[]                         ' the devices' names, as listed
+Private $aSources As New String[]
+Private $hSink As ComboBox
+Private $hSource As ComboBox
+Private $hSinkVolume As Slider
+Private $hSourceVolume As Slider
+Private $hSinkMute As CheckBox
+Private $hSourceMute As CheckBox
+
+Public Sub PageName() As String
+
+  Return "Sound"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+  Dim hButton As Button
+  Dim hLabel As Label
+
+  $hHost = hHost
+  hHost.Heading("Sound")
+  If Not System.Find("pactl") Then
+    hHost.Note(hHost.Page, "pactl is not installed (the package pulseaudio-utils): the sound devices cannot be shown.")
+  Else
+    $bFilling = True
+    hHost.Section("Output")
+    hRow = hHost.Row(hHost.Page, "Play sound on", LabelWidth)
+    $hSink = New ComboBox(hRow) As "Sink"
+    $hSink.ReadOnly = True
+    $hSink.Expand = True
+    hRow = hHost.Row(hHost.Page, "Volume", LabelWidth)
+    $hSinkVolume = New Slider(hRow) As "SinkVolume"
+    $hSinkVolume.MaxValue = 150
+    $hSinkVolume.Expand = True
+    $hSinkMute = New CheckBox(hRow) As "SinkMute"
+    $hSinkMute.Text = "Muted"
+    $hSinkMute.Width = 90
+    hRow = hHost.Row(hHost.Page, "", LabelWidth)
+    hButton = New Button(hRow) As "Test"
+    hButton.Text = "Play a test sound"
+    hButton.Width = 180
+    hButton.Foreground = Color.ButtonForeground         ' gb.gtk3 draws a button's own text dark under the pointer
+
+    If HasInput() Then                                  ' (left out with no microphone)
+      hHost.Section("Input")
+      hRow = hHost.Row(hHost.Page, "Record from", LabelWidth)
+      $hSource = New ComboBox(hRow) As "Source"
+      $hSource.ReadOnly = True
+      $hSource.Expand = True
+      hRow = hHost.Row(hHost.Page, "Volume", LabelWidth)
+      $hSourceVolume = New Slider(hRow) As "SourceVolume"
+      $hSourceVolume.MaxValue = 150
+      $hSourceVolume.Expand = True
+      $hSourceMute = New CheckBox(hRow) As "SourceMute"
+      $hSourceMute.Text = "Muted"
+      $hSourceMute.Width = 90
+    Endif
+    hLabel = New Label(hHost.Page)
+    hLabel.Text = "Above 100 % the sound is amplified and may distort."
+    hLabel.Height = 24
+    ShowDevices()
+    $bFilling = False
+  Endif
+
+  hHost.Section("Event sounds")
+  hHost.Check(hHost.Page, "Sounds for events (a notification, logging in...)", "gs", SoundKeys, "event-sounds")
+  hHost.Check(hHost.Page, "Sounds when buttons are pressed", "gs", SoundKeys, "input-feedback-sounds")
+  hRow = hHost.Row(hHost.Page, "Sound theme", LabelWidth)
+  hHost.Combo(hRow, SoundThemes().Join(","), SoundThemes().Join(","), "gs", SoundKeys, "theme-name")
+
+End
+
+' ---------------------------------------------------------------- the devices
+
+'' The devices, the default ones picked, with their volume and mute
+Private Sub ShowDevices()
+
+  Dim sDefault As String
+  Dim cDevice As Collection
+  Dim aNames As New String[]
+
+  $aSinks.Clear()
+  sDefault = Pactl(["get-default-sink"])
+  For Each cDevice In Devices("sinks")
+    $aSinks.Add(cDevice["name"])
+    aNames.Add(cDevice["description"])
+    If cDevice["name"] = sDefault Then ShowLevel($hSinkVolume, $hSinkMute, cDevice)
+  Next
+  $hSink.List = aNames
+  $hSink.Index = $aSinks.Find(sDefault)
+
+  If Not $hSource Then Return
+  aNames = New String[]
+  $aSources.Clear()
+  sDefault = Pactl(["get-default-source"])
+  For Each cDevice In Devices("sources")
+    If cDevice["name"] Ends ".monitor" Then Continue      ' what an output plays, not a microphone
+    $aSources.Add(cDevice["name"])
+    aNames.Add(cDevice["description"])
+    If cDevice["name"] = sDefault Then ShowLevel($hSourceVolume, $hSourceMute, cDevice)
+  Next
+  $hSource.List = aNames
+  $hSource.Index = $aSources.Find(sDefault)
+
+End
+
+'' A device's volume (its first channel, in %) and mute
+Private Sub ShowLevel(hSlider As Slider, hMute As CheckBox, cDevice As Collection)
+
+  Dim cVolume As Collection
+  Dim cChannel As Collection
+  Dim sPercent As String
+
+  Try cVolume = cDevice["volume"]
+  If cVolume Then
+    For Each cChannel In cVolume
+      sPercent = Replace(Trim(cChannel["value_percent"]), "%", "")
+      Break
+    Next
+  Endif
+  If sPercent Then hSlider.Value = CInt(Val(sPercent))
+  hMute.Value = cDevice["mute"]
+
+End
+
+'' Something to record from: a source that is not an output's monitor
+Private Sub HasInput() As Boolean
+
+  Dim cDevice As Collection
+
+  For Each cDevice In Devices("sources")
+    If Not (cDevice["name"] Ends ".monitor") Then Return True
+  Next
+
+End
+
+'' pactl's list of sinks or sources, as Collections
+Private Sub Devices(sKind As String) As Variant[]
+
+  Dim sOut As String
+
+  Exec ["pactl", "-f", "json", "list", sKind] To sOut
+  Return JSON.Decode(sOut)
+
+Catch
+  $hHost.Problem("sound: pactl list " & sKind & ": " & Error.Text)
+  Return []
+
+End
+
+Private Sub Pactl(aArgs As String[]) As String
+
+  Dim sOut As String
+  Dim aAll As String[] = ["pactl"]
+
+  aAll.Insert(aArgs)
+  Exec aAll To sOut
+  Return Trim(sOut)
+
+End
+
+Public Sub Sink_Click()
+
+  If $bFilling Or If $hSink.Index < 0 Then Return
+  Pactl(["set-default-sink", $aSinks[$hSink.Index]])
+  Refresh()
+
+End
+
+Public Sub Source_Click()
+
+  If $bFilling Or If $hSource.Index < 0 Then Return
+  Pactl(["set-default-source", $aSources[$hSource.Index]])
+  Refresh()
+
+End
+
+Private Sub Refresh()
+
+  $bFilling = True
+  ShowDevices()
+  $bFilling = False
+
+End
+
+Public Sub SinkVolume_Change()
+
+  If $bFilling Then Return
+  Pactl(["set-sink-volume", "@DEFAULT_SINK@", CStr($hSinkVolume.Value) & "%"])
+
+End
+
+Public Sub SourceVolume_Change()
+
+  If $bFilling Then Return
+  Pactl(["set-source-volume", "@DEFAULT_SOURCE@", CStr($hSourceVolume.Value) & "%"])
+
+End
+
+Public Sub SinkMute_Click()
+
+  If $bFilling Then Return
+  Pactl(["set-sink-mute", "@DEFAULT_SINK@", OneZero($hSinkMute.Value)])
+
+End
+
+Public Sub SourceMute_Click()
+
+  If $bFilling Then Return
+  Pactl(["set-source-mute", "@DEFAULT_SOURCE@", OneZero($hSourceMute.Value)])
+
+End
+
+Private Sub OneZero(bValue As Boolean) As String
+
+  If bValue Then Return "1"
+  Return "0"
+
+End
+
+Public Sub Test_Click()
+
+  If Exist(TestSound) And If System.Find("paplay") Then
+    Exec ["paplay", TestSound]
+  Else If System.Find("canberra-gtk-play") Then
+    Exec ["canberra-gtk-play", "-i", "audio-volume-change"]
+  Endif
+
+End
+
+' ---------------------------------------------------------------- event sounds
+
+'' The sound themes installed: folders with an index.theme
+Private Sub SoundThemes() As String[]
+
+  Dim aNames As New String[]
+  Dim sDir, sName As String
+
+  For Each sDir In ["/usr/share/sounds", User.Home &/ ".local/share/sounds"]
+    If Not IsDir(sDir) Then Continue
+    For Each sName In Dir(sDir, "*", gb.Directory)
+      If Exist(sDir &/ sName &/ "index.theme") And If Not aNames.Exist(sName) Then aNames.Add(sName)
+    Next
+  Next
+  aNames.Sort(gb.IgnoreCase)
+  Return aNames
+
+End

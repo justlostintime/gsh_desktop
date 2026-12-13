@@ -1,0 +1,461 @@
+' appearance - a page of the gsh Settings window (deskprefs): the colour mode of the gsh desktop's own windows, the
+' theme, icons and pointer of every program, the fonts and how they are drawn, the desktop's background. In place of
+' MATE's Appearance window. The colour mode is the desktop segment's deskmode (deskd keeps it); the rest are MATE's
+' settings (org.mate.interface, org.mate.peripherals-mouse, org.mate.Marco.general, org.mate.font-rendering,
+' org.mate.background), which desksettings' xsettings plugin, deskwm and deskicons follow at once.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.form", "gb.settings"
+
+Private Const Iface As String = "org.mate.interface"
+Private Const MouseSchema As String = "org.mate.peripherals-mouse"
+Private Const Rendering As String = "org.mate.font-rendering"
+Private Const Back As String = "org.mate.background"
+Private Const Marco As String = "org.mate.Marco.general"
+
+Private Const ModeNames As String = "Dark,Light,The programs' theme"
+Private Const ModeValues As String = "dark,light,system"
+Private Const SmoothNames As String = "None,Greyscale,Subpixel (for LCD screens)"
+Private Const SmoothValues As String = "none,grayscale,rgba"
+Private Const HintNames As String = "None,Slight,Medium,Full"
+Private Const HintValues As String = "none,slight,medium,full"
+Private Const OrderNames As String = "RGB,BGR,Vertical RGB,Vertical BGR"
+Private Const OrderValues As String = "rgb,bgr,vrgb,vbgr"
+Private Const PlaceNames As String = "Tiled,Centred,Scaled (whole picture),Stretched,Zoomed (fills the screen),Spanned (across all screens)"
+Private Const PlaceValues As String = "wallpaper,centered,scaled,stretched,zoom,spanned"
+Private Const CursorSizes As String = "24,32,48,64,96"
+Private Const LabelWidth As Integer = 190
+
+Private $hHost As Object
+Private $bFilling As Boolean                            ' controls raise their events when set from here
+
+Private $hMode As ComboBox
+Private $hTheme As ComboBox
+Private $hFrames As ComboBox
+Private $hIcons As ComboBox
+Private $hCursor As ComboBox
+Private $hCursorSize As ComboBox
+Private $aFontKeys As New String[]                      ' "schema key" of each font button, by its Tag
+Private $hSmooth As ComboBox
+Private $hHint As ComboBox
+Private $hOrder As ComboBox
+Private $hOrderRow As Panel
+Private $hDpi As SpinBox
+Private $hPicture As Button
+Private $hNoPicture As Button
+Private $hPlace As ComboBox
+Private $hPlaceRow As Panel
+Private $hColour As ColorButton
+
+Public Sub PageName() As String
+
+  Return "Appearance"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+
+  $hHost = hHost
+  $bFilling = True
+  hHost.Heading("Appearance")
+
+  hHost.Section("Colour mode")
+  hHost.Note(hHost.Page, "The colours of the gsh desktop's own windows: the panel, the menu, the launcher, notifications, these settings.")
+  hRow = hHost.Row(hHost.Page, "Colour mode", LabelWidth)
+  $hMode = Combo(hRow, "Mode", ModeNames, ModeValues, hHost.Mode())
+
+  hHost.Section("Programs")
+  hRow = hHost.Row(hHost.Page, "Theme", LabelWidth)
+  $hTheme = Combo(hRow, "Theme", "", "", "")
+  Fill($hTheme, Themes("gtk-3.0"), hHost.Gs(Iface, "gtk-theme"))
+  hRow = hHost.Row(hHost.Page, "Window frames", LabelWidth)
+  $hFrames = Combo(hRow, "Frames", "", "", "")
+  Fill($hFrames, Themes("metacity-1"), hHost.Gs(Marco, "theme"))
+  hRow = hHost.Row(hHost.Page, "Icons", LabelWidth)
+  $hIcons = Combo(hRow, "Icons", "", "", "")
+  Fill($hIcons, IconThemes(False), hHost.Gs(Iface, "icon-theme"))
+  hRow = hHost.Row(hHost.Page, "Pointer", LabelWidth)
+  $hCursor = Combo(hRow, "Cursor", "", "", "")
+  Fill($hCursor, IconThemes(True), hHost.Gs(MouseSchema, "cursor-theme"))
+  $hCursorSize = Combo(hRow, "CursorSize", CursorSizes, CursorSizes, CStr(hHost.GsNumber(MouseSchema, "cursor-size")))
+  $hCursorSize.Expand = False
+  $hCursorSize.Width = 80
+
+  hHost.Section("Fonts")
+  FontRow("Programs", Iface, "font-name")
+  FontRow("Documents", Iface, "document-font-name")
+  FontRow("Fixed width", Iface, "monospace-font-name")
+  FontRow("Window titles", Marco, "titlebar-font")
+  hRow = hHost.Row(hHost.Page, "Smoothing", LabelWidth)
+  $hSmooth = Combo(hRow, "Smooth", SmoothNames, SmoothValues, hHost.Gs(Rendering, "antialiasing"))
+  $hOrderRow = hHost.Row(hHost.Page, "Subpixel order", LabelWidth)
+  $hOrder = Combo($hOrderRow, "Order", OrderNames, OrderValues, hHost.Gs(Rendering, "rgba-order"))
+  $hOrderRow.Visible = hHost.Gs(Rendering, "antialiasing") = "rgba"
+  hRow = hHost.Row(hHost.Page, "Hinting", LabelWidth)
+  $hHint = Combo(hRow, "Hint", HintNames, HintValues, hHost.Gs(Rendering, "hinting"))
+  hRow = hHost.Row(hHost.Page, "Dots per inch (0: the screen's)", LabelWidth)
+  $hDpi = New SpinBox(hRow) As "Dpi"
+  $hDpi.MinValue = 0
+  $hDpi.MaxValue = 400
+  $hDpi.Width = 100
+  $hDpi.Value = CInt(hHost.GsNumber(Rendering, "dpi"))
+
+  hHost.Section("Desktop background")
+  hRow = hHost.Row(hHost.Page, "Picture", LabelWidth)
+  $hPicture = New Button(hRow) As "Picture"
+  $hPicture.Expand = True
+  Look($hPicture)
+  $hNoPicture = New Button(hRow) As "NoPicture"
+  $hNoPicture.Text = "None"
+  $hNoPicture.Width = 80
+  Look($hNoPicture)
+  $hPlaceRow = hHost.Row(hHost.Page, "Placed", LabelWidth)
+  $hPlace = Combo($hPlaceRow, "Place", PlaceNames, PlaceValues, hHost.Gs(Back, "picture-options"))
+  hRow = hHost.Row(hHost.Page, "Colour (around the picture)", LabelWidth)
+  $hColour = New ColorButton(hRow) As "Colour"
+  $hColour.Width = 100
+  $hColour.Value = ParseColour(hHost.Gs(Back, "primary-color"))
+  ShowPicture()
+  $bFilling = False
+
+End
+
+' ---------------------------------------------------------------- the colour mode
+
+Public Sub Mode_Click()
+
+  If $bFilling Then Return
+  $hHost.SetMode(Value($hMode))                         ' this window starts again in the new colours
+
+End
+
+' ---------------------------------------------------------------- themes
+
+Public Sub Theme_Click()
+
+  If $bFilling Then Return
+  $hHost.GsSetString(Iface, "gtk-theme", $hTheme.Text)
+
+End
+
+Public Sub Frames_Click()
+
+  If $bFilling Then Return
+  $hHost.GsSetString(Marco, "theme", $hFrames.Text)
+
+End
+
+Public Sub Icons_Click()
+
+  If $bFilling Then Return
+  $hHost.GsSetString(Iface, "icon-theme", $hIcons.Text)
+
+End
+
+Public Sub Cursor_Click()
+
+  If $bFilling Then Return
+  $hHost.GsSetString(MouseSchema, "cursor-theme", $hCursor.Text)
+
+End
+
+Public Sub CursorSize_Click()
+
+  If $bFilling Then Return
+  $hHost.GsSet(MouseSchema, "cursor-size", $hCursorSize.Text)
+
+End
+
+'' The themes installed with that folder: gtk-3.0 (programs), metacity-1 (window frames)
+Private Sub Themes(sPart As String) As String[]
+
+  Dim aNames As New String[]
+  Dim sDir, sName As String
+
+  For Each sDir In ["/usr/share/themes", User.Home &/ ".themes", User.Home &/ ".local/share/themes"]
+    If Not IsDir(sDir) Then Continue
+    For Each sName In Dir(sDir, "*", gb.Directory)
+      If IsDir(sDir &/ sName &/ sPart) And If Not aNames.Exist(sName) Then aNames.Add(sName)
+    Next
+  Next
+  aNames.Sort(gb.IgnoreCase)
+  Return aNames
+
+End
+
+'' The icon themes (with icons, bCursors False) or the pointer themes (with a cursors folder) installed
+Private Sub IconThemes(bCursors As Boolean) As String[]
+
+  Dim aNames As New String[]
+  Dim sDir, sName, sIndex As String
+
+  For Each sDir In ["/usr/share/icons", User.Home &/ ".icons", User.Home &/ ".local/share/icons"]
+    If Not IsDir(sDir) Then Continue
+    For Each sName In Dir(sDir, "*", gb.Directory)
+      If aNames.Exist(sName) Or If sName = "default" Then Continue
+      If bCursors Then
+        If IsDir(sDir &/ sName &/ "cursors") Then aNames.Add(sName)
+      Else
+        If Not Exist(sDir &/ sName &/ "index.theme") Then Continue
+        sIndex = ""
+        Try sIndex = File.Load(sDir &/ sName &/ "index.theme")
+        If InStr(sIndex, "\nDirectories=") And If InStr(sIndex, "Hidden=true") = 0 Then aNames.Add(sName)
+      Endif
+    Next
+  Next
+  aNames.Sort(gb.IgnoreCase)
+  Return aNames
+
+End
+
+' ---------------------------------------------------------------- fonts
+
+'' A font setting: its name on a button that opens the font chooser
+Private Sub FontRow(sLabel As String, sSchema As String, sKey As String)
+
+  Dim hRow As Panel
+  Dim hButton As Button
+
+  hRow = $hHost.Row($hHost.Page, sLabel, LabelWidth)
+  hButton = New Button(hRow) As "FontButton"
+  hButton.Expand = True
+  hButton.Text = $hHost.Gs(sSchema, sKey)
+  hButton.Tag = $aFontKeys.Count
+  Look(hButton)
+  $aFontKeys.Add(sSchema & " " & sKey)
+
+End
+
+Public Sub FontButton_Click()
+
+  Dim hButton As Button = Last
+  Dim aKey As String[] = Split($aFontKeys[hButton.Tag], " ")
+
+  Dialog.Title = "Font"
+  Dialog.Font = PangoFont(hButton.Text)
+  If Dialog.SelectFont() Then Return                    ' cancelled
+  hButton.Text = PangoName(Dialog.Font)
+  $hHost.GsSetString(aKey[0], aKey[1], hButton.Text)
+
+End
+
+'' "DejaVu Sans Bold Italic 10" (Pango's form, MATE's settings) as a Font
+Private Sub PangoFont(sName As String) As Font
+
+  Dim aWords As String[] = Split(Trim(sName), " ")
+  Dim hFont As Font
+  Dim fSize As Float = 10
+  Dim bBold, bItalic As Boolean
+
+  If aWords.Count > 1 And If IsNumber(Val(aWords[aWords.Max])) Then fSize = Val(aWords.Pop())
+  While aWords.Count > 1
+    Select Case LCase(aWords[aWords.Max])
+      Case "bold"
+        bBold = True
+      Case "italic", "oblique"
+        bItalic = True
+      Case "regular", "book", "normal"
+      Case Else
+        Break
+    End Select
+    aWords.Pop()
+  Wend
+  hFont = Font[aWords.Join(" ") & "," & CStr(fSize)]
+  hFont.Bold = bBold
+  hFont.Italic = bItalic
+  Return hFont
+
+Catch
+  Return Font["Sans,10"]
+
+End
+
+'' A Font in Pango's form
+Private Sub PangoName(hFont As Font) As String
+
+  Dim sName As String = hFont.Name
+
+  If hFont.Bold Then sName &= " Bold"
+  If hFont.Italic Then sName &= " Italic"
+  Return sName & " " & CStr(Round(hFont.Size, -1))
+
+End
+
+Public Sub Smooth_Click()
+
+  If $bFilling Then Return
+  $hHost.GsSetString(Rendering, "antialiasing", Value($hSmooth))
+  $hOrderRow.Visible = Value($hSmooth) = "rgba"
+  $hHost.Fit()
+
+End
+
+Public Sub Order_Click()
+
+  If $bFilling Then Return
+  $hHost.GsSetString(Rendering, "rgba-order", Value($hOrder))
+
+End
+
+Public Sub Hint_Click()
+
+  If $bFilling Then Return
+  $hHost.GsSetString(Rendering, "hinting", Value($hHint))
+
+End
+
+Public Sub Dpi_Change()
+
+  If $bFilling Then Return
+  $hHost.GsSet(Rendering, "dpi", CStr($hDpi.Value) & ".0")
+
+End
+
+' ---------------------------------------------------------------- the background
+
+Private Sub ShowPicture()
+
+  Dim sFile As String = $hHost.Gs(Back, "picture-filename")
+
+  If sFile Then
+    $hPicture.Text = File.Name(sFile)
+    $hPicture.Tooltip = sFile
+  Else
+    $hPicture.Text = "Choose a picture…"
+    $hPicture.Tooltip = ""
+  Endif
+  $hNoPicture.Visible = sFile <> ""
+  $hPlaceRow.Visible = sFile <> ""
+  $hHost.Fit()
+
+End
+
+Public Sub Picture_Click()
+
+  Dim sFile As String = $hHost.Gs(Back, "picture-filename")
+
+  Dialog.Title = "Background picture"
+  Dialog.Filter = ["*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.svg;*.gif;*.JPG;*.JPEG;*.PNG", "Pictures", "*", "All files"]
+  If sFile Then
+    Dialog.Path = sFile
+  Else If IsDir("/usr/share/backgrounds") Then
+    Dialog.Path = "/usr/share/backgrounds/"
+  Endif
+  If Dialog.OpenFile() Then Return                      ' cancelled
+  $hHost.GsSetString(Back, "picture-filename", Dialog.Path)
+  ShowPicture()
+
+End
+
+Public Sub NoPicture_Click()
+
+  $hHost.GsSetString(Back, "picture-filename", "")
+  ShowPicture()
+
+End
+
+Public Sub Place_Click()
+
+  If $bFilling Then Return
+  $hHost.GsSetString(Back, "picture-options", Value($hPlace))
+
+End
+
+Public Sub Colour_Change()
+
+  Dim iColour As Integer
+
+  If $bFilling Then Return
+  iColour = $hColour.Value
+  $hHost.GsSetString(Back, "primary-color", "rgb(" & CStr(Color[iColour].Red) & "," & CStr(Color[iColour].Green) & "," & CStr(Color[iColour].Blue) & ")")
+
+End
+
+'' "rgb(1,2,3)" or "#rrggbb" as a colour
+Private Sub ParseColour(sText As String) As Integer
+
+  Dim aParts As String[]
+
+  sText = Trim(sText)
+  If sText Begins "rgb(" Then
+    aParts = Split(Mid(sText, 5, Len(sText) - 5), ",")
+    Return Color.RGB(CInt(aParts[0]), CInt(aParts[1]), CInt(aParts[2]))
+  Endif
+  If sText Begins "#" And If Len(sText) = 7 Then Return Val("&H" & Mid(sText, 2) & "&")
+  If sText Begins "#" And If Len(sText) = 13 Then Return Color.RGB(Val("&H" & Mid(sText, 2, 2) & "&"), Val("&H" & Mid(sText, 6, 2) & "&"), Val("&H" & Mid(sText, 10, 2) & "&"))
+  Return Color.Black
+
+Catch
+  Return Color.Black
+
+End
+
+' ---------------------------------------------------------------- helpers
+
+'' A read-only ComboBox: sNames shown, sValues behind them (in its Tag), sNow picked
+Private Sub Combo(hRow As Panel, sEvent As String, sNames As String, sValues As String, sNow As String) As ComboBox
+
+  Dim hCombo As ComboBox
+
+  Select Case sEvent                                    ' (the event name must be written out)
+    Case "Mode"
+      hCombo = New ComboBox(hRow) As "Mode"
+    Case "Theme"
+      hCombo = New ComboBox(hRow) As "Theme"
+    Case "Icons"
+      hCombo = New ComboBox(hRow) As "Icons"
+    Case "Frames"
+      hCombo = New ComboBox(hRow) As "Frames"
+    Case "Cursor"
+      hCombo = New ComboBox(hRow) As "Cursor"
+    Case "CursorSize"
+      hCombo = New ComboBox(hRow) As "CursorSize"
+    Case "Smooth"
+      hCombo = New ComboBox(hRow) As "Smooth"
+    Case "Order"
+      hCombo = New ComboBox(hRow) As "Order"
+    Case "Hint"
+      hCombo = New ComboBox(hRow) As "Hint"
+    Case "Place"
+      hCombo = New ComboBox(hRow) As "Place"
+  End Select
+  hCombo.ReadOnly = True
+  hCombo.Expand = True
+  If sNames Then
+    hCombo.List = Split(sNames)
+    hCombo.Tag = sValues
+    hCombo.Index = Max(0, Split(sValues).Find(sNow))
+  Endif
+  Return hCombo
+
+End
+
+'' A list of names in a ComboBox, sNow picked (added when it is not installed, so it is shown as it is)
+Private Sub Fill(hCombo As ComboBox, aNames As String[], sNow As String)
+
+  If sNow And If Not aNames.Exist(sNow) Then aNames.Add(sNow, 0)
+  hCombo.List = aNames
+  hCombo.Index = Max(0, aNames.Find(sNow))
+
+End
+
+'' The value behind a ComboBox's choice
+Private Sub Value(hCombo As ComboBox) As String
+
+  Return Split(hCombo.Tag)[hCombo.Index]
+
+End
+
+'' gb.gtk3 draws a button's own text in the theme's selected colour under the pointer: give it a colour of its own
+Private Sub Look(hButton As Button)
+
+  hButton.Foreground = Color.ButtonForeground
+
+End

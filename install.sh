@@ -14,6 +14,7 @@
 #                                   (passwords, SSH keys, certificates), the on-screen keyboard and the screen reader
 #                                   (these two when turned on in the accessibility settings)
 #   share/desksettings/*         -> ~/.local/share/gsh-desktop/desksettings: desksettings' plugins
+#   share/deskprefs/*            -> ~/.local/share/gsh-desktop/deskprefs: the gsh Settings window's pages
 #   share/applications/*.desktop -> ~/.local/share/applications: menu entries (Screensaver, Displays), and the
 #                                   window manager desksession starts (its Session/Required): deskwm
 #   share/dbus/*.service         -> ~/.local/share/dbus-1/services: D-Bus starts the notification pop-ups at the
@@ -47,6 +48,8 @@ APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 APPFILES=$(cd share/applications && ls *.desktop)
 PLUGINS="${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/desksettings"
 PLUGINFILES=$(cd share/desksettings && ls)
+PAGES="${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/deskprefs"
+PAGEFILES=$(cd share/deskprefs && ls)
 KEEP="$HOME/.gshdesktop"                                # the desktop's own data (kept at --uninstall)
 PORTALS="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal"
 PORTALFILES=$(cd share/xdg-desktop-portal && ls)
@@ -64,7 +67,8 @@ if [ "$1" = "--uninstall" ]; then
     for a in $APPFILES; do rm -f "$APPS/$a"; done
     for p in $PLUGINFILES; do rm -f "$PLUGINS/$p"; done
     for p in $PORTALFILES; do rm -f "$PORTALS/$p"; done
-    rmdir "$PLUGINS" 2>/dev/null || true
+    for p in $PAGEFILES; do rm -f "$PAGES/$p"; done
+    rmdir "$PLUGINS" "$PAGES" 2>/dev/null || true
     rm -f "$ICONS/gsh-desktop.svg"
     echo "removed: $(echo $PROGRAMS) from $BIN, $(echo $ENTRIES) from $AUTO, $(echo $DBUSFILES) from $SERVICES"
     GONE=""
@@ -79,13 +83,14 @@ if [ "$1" = "--uninstall" ]; then
 fi
 [ -n "$1" ] && { echo "install.sh [--uninstall]" >&2; exit 2; }
 
-mkdir -p "$BIN" "$AUTO" "$SERVICES" "$APPS" "$PLUGINS" "$KEEP" "$PORTALS"
+mkdir -p "$BIN" "$AUTO" "$SERVICES" "$APPS" "$PLUGINS" "$PAGES" "$KEEP" "$PORTALS"
 MATENOTIFY=$(grep -h '^Exec=' $(grep -l '^Name=org.freedesktop.Notifications' /usr/share/dbus-1/services/*.service 2>/dev/null) 2>/dev/null | head -1 | cut -d= -f2-)
 for p in $PROGRAMS; do install -m 755 "bin/$p" "$BIN/$p"; done
 for e in $ENTRIES; do sed "s#@BINDIR@#$BIN#g" "share/$e" > "$AUTO/$e"; done
 for d in $DBUSFILES; do sed "s#@BINDIR@#$BIN#g; s#@MATENOTIFY@#$MATENOTIFY#g; s# --mate \$##" "share/dbus/$d" > "$SERVICES/$d"; done
 for a in $APPFILES; do sed "s#@BINDIR@#$BIN#g" "share/applications/$a" > "$APPS/$a"; done
 for p in $PLUGINFILES; do install -m 644 "share/desksettings/$p" "$PLUGINS/$p"; done
+for p in $PAGEFILES; do install -m 644 "share/deskprefs/$p" "$PAGES/$p"; done
 for p in $PORTALFILES; do install -m 644 "share/xdg-desktop-portal/$p" "$PORTALS/$p"; done
 mkdir -p "$ICONS" && install -m 644 share/icons/gsh-desktop.svg "$ICONS/gsh-desktop.svg"
 

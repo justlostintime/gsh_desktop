@@ -1,0 +1,81 @@
+' drives - a page of the gsh Settings window (deskprefs): what happens when a drive is plugged in. The settings are
+' desksettings' automount plugin's, in ~/.gshdesktop/config/desksettings.conf, section [automount]; the plugin reads
+' the file again when it changed, so a change counts from the next drive.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Private $hHost As Object
+Private $hMount As CheckBox
+Private $hOpen As CheckBox
+Private $hMountMore As Panel                            ' its Open, shown only while Mount is on
+Private $hAtLogin As CheckBox
+Private $hLoginOpen As CheckBox
+Private $hLoginMore As Panel                            ' its Open, shown only while AtLogin is on
+Private $bFilling As Boolean                            ' a CheckBox raises Click when its Value is set from here
+
+Public Sub PageName() As String
+
+  Return "Drives"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hConf As Settings = hHost.Conf("desksettings")
+
+  $hHost = hHost
+  hHost.Heading("Drives", "USB sticks, SD cards and external disks, when they are plugged in. Every partition on the drive that can be mounted is mounted (not those the system marks to be left alone, such as boot partitions), each announced by a notification with Open and Eject: eject the drive there before you pull it out.")
+  $bFilling = True
+  $hMount = NewCheck(hHost.Page, "Mount drives when they are plugged in")
+  $hMount.Value = hConf["automount/Mount", True]
+  $hMountMore = hHost.Indented(hHost.Page)
+  $hOpen = NewCheck($hMountMore, "Open them in the default file manager")
+  $hOpen.Value = hConf["automount/Open", False]
+  $hMountMore.Visible = $hMount.Value
+  $hAtLogin = NewCheck(hHost.Page, "Mount the drives already plugged in at login")
+  $hAtLogin.Value = hConf["automount/AtLogin", True]
+  $hLoginMore = hHost.Indented(hHost.Page)
+  $hLoginOpen = NewCheck($hLoginMore, "Open them in the default file manager")
+  $hLoginOpen.Value = hConf["automount/AtLoginOpen", False]
+  $hLoginMore.Visible = $hAtLogin.Value
+  $bFilling = False
+
+End
+
+Private Sub NewCheck(hParent As Panel, sText As String) As CheckBox
+
+  Dim hCheck As CheckBox
+
+  hCheck = New CheckBox(hParent) As "Check"
+  hCheck.Text = sText
+  hCheck.Height = 28
+  If hParent.Arrangement = Arrange.Horizontal Then hCheck.Expand = True   ' (in a column, Expand would stretch it down)
+  Return hCheck
+
+End
+
+Public Sub Check_Click()
+
+  Dim hConf As Settings
+
+  If $bFilling Then Return
+  hConf = $hHost.Conf("desksettings")
+  hConf["automount/Mount"] = $hMount.Value
+  hConf["automount/Open"] = $hOpen.Value
+  hConf["automount/AtLogin"] = $hAtLogin.Value
+  hConf["automount/AtLoginOpen"] = $hLoginOpen.Value
+  hConf.Save()
+  $hMountMore.Visible = $hMount.Value                   ' each Open only while its mounting is on
+  $hLoginMore.Visible = $hAtLogin.Value
+  $hHost.Fit()
+
+Catch
+  $hHost.Problem("drives: the settings could not be saved: " & Error.Text)
+
+End

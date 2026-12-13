@@ -1,0 +1,409 @@
+' keyboard - a page of the gsh Settings window (deskprefs): key repeat, click, bell, Num Lock, the keyboard layouts,
+' the key that switches between them and the keyboard model. MATE's settings (org.mate.peripherals-keyboard,
+' org.mate.peripherals-keyboard-xkb.kbd), which desksettings' keyboard plugin sets at once. The names of layouts,
+' variants, models and options come from XKB's list, /usr/share/X11/xkb/rules/evdev.lst.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Private Const Keys As String = "org.mate.peripherals-keyboard"
+Private Const Xkb As String = "org.mate.peripherals-keyboard-xkb.kbd"
+Private Const RulesList As String = "/usr/share/X11/xkb/rules/evdev.lst"
+Private Const LabelWidth As Integer = 200
+
+Private $hHost As Object
+Private $bFilling As Boolean
+Private $aRepeatRows As New Panel[]                     ' shown only while keys repeat
+
+Private $cModels As New Collection                      ' name -> description
+Private $cLayouts As New Collection                     ' "layout" or "layout<tab>variant" -> description
+Private $aLayoutOrder As New String[]                   ' the same, by description
+Private $aSwitch As New String[]                        ' the grp: options, "option<tab>description"
+
+Private $hLayouts As ListBox
+Private $hAddLayout As ComboBox
+Private $hRemove As Button
+Private $hUp As Button
+Private $hSwitch As ComboBox
+Private $hModel As ComboBox
+
+Public Sub PageName() As String
+
+  Return "Keyboard"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow, hCol As Panel
+  Dim hCheck As CheckBox
+  Dim hButton As Button
+  Dim hTry As TextBox
+
+  $hHost = hHost
+  ReadRules()
+  hHost.Heading("Keyboard")
+
+  hHost.Section("Typing")
+  hHost.Check(hHost.Page, "A key held down repeats", "gs", Keys, "repeat")
+  hRow = hHost.Row(hHost.Page, "Repeats after", LabelWidth)
+  hHost.Spin(hRow, 100, 2000, "gs", Keys, "delay", "i", "milliseconds")
+  $aRepeatRows.Add(hRow)
+  hRow = hHost.Row(hHost.Page, "Repeats", LabelWidth)
+  hHost.Spin(hRow, 1, 100, "gs", Keys, "rate", "i", "times a second")
+  $aRepeatRows.Add(hRow)
+  ShowRepeat()
+  hRow = hHost.Row(hHost.Page, "Try it here", LabelWidth)
+  hTry = New TextBox(hRow)
+  hTry.Expand = True
+  hHost.Check(hHost.Page, "Keys click", "gs", Keys, "click")
+  hCheck = hHost.Check(hHost.Page, "The bell sounds (when a program rings it)", "gs", Keys, "bell-mode")
+  Object.Attach(hCheck, Me, "Bell")                    ' bell-mode is "on" or "off", not a boolean
+  $bFilling = True
+  hCheck.Value = hHost.Gs(Keys, "bell-mode") <> "off"
+  $bFilling = False
+  hHost.Check(hHost.Page, "Num Lock stays as it was left (at login too)", "gs", Keys, "remember-numlock-state")
+
+  hHost.Section("Layouts")
+  hHost.Note(hHost.Page, "The first is used at login. With none, the system's own (" & SystemLayout() & ").")
+  hRow = hHost.Row(hHost.Page, "", 0, 130)
+  $hLayouts = New ListBox(hRow) As "Layouts"
+  $hLayouts.Expand = True
+  hCol = New Panel(hRow)
+  hCol.Arrangement = Arrange.Vertical
+  hCol.Spacing = True
+  hCol.Width = 110
+  $hUp = NewButton(hCol, "Move up", "Up")
+  $hRemove = NewButton(hCol, "Remove", "Remove")
+  hRow = hHost.Row(hHost.Page, "Add", 60)
+  $hAddLayout = New ComboBox(hRow) As "AddLayout"
+  $hAddLayout.ReadOnly = True
+  $hAddLayout.Expand = True
+  $hAddLayout.List = DescriptionsSorted()
+  $hAddLayout.Index = -1
+  hButton = NewButton(hRow, "Add", "Add")
+  hButton.Width = 80
+  ShowLayouts()
+
+  hRow = hHost.Row(hHost.Page, "Switch layouts with", LabelWidth)
+  $hSwitch = New ComboBox(hRow) As "Switch"
+  $hSwitch.ReadOnly = True
+  $hSwitch.Expand = True
+  ShowSwitch()
+
+  hRow = hHost.Row(hHost.Page, "Keyboard model", LabelWidth)
+  $hModel = New ComboBox(hRow) As "Model"
+  $hModel.ReadOnly = True
+  $hModel.Expand = True
+  ShowModel()
+
+End
+
+Public Sub Changed(sKey As String)
+
+  If sKey = "repeat" Then ShowRepeat()
+
+End
+
+Private Sub ShowRepeat()
+
+  Dim hRow As Panel
+
+  For Each hRow In $aRepeatRows
+    hRow.Visible = $hHost.GsBool(Keys, "repeat")
+  Next
+  $hHost.Fit()
+
+End
+
+Public Sub Bell_Click()
+
+  Dim hCheck As CheckBox = Last
+
+  If $bFilling Then Return
+  If hCheck.Value Then
+    $hHost.GsSetString(Keys, "bell-mode", "on")
+  Else
+    $hHost.GsSetString(Keys, "bell-mode", "off")
+  Endif
+
+End
+
+' ---------------------------------------------------------------- layouts
+
+'' XKB's list: the models, layouts with their variants, and the options that switch layouts
+Private Sub ReadRules()
+
+  Dim sLine, sSection, sName, sRest As String
+  Dim i As Integer
+
+  If Not Exist(RulesList) Then Return
+  For Each sLine In Split(File.Load(RulesList), "\n")
+    If sLine Begins "! " Then
+      sSection = Mid(sLine, 3)
+      Continue
+    Endif
+    sLine = Trim(sLine)
+    If Not sLine Then Continue
+    i = InStr(sLine, " ")
+    If i = 0 Then Continue
+    sName = Left(sLine, i - 1)
+    sRest = Trim(Mid(sLine, i + 1))
+    Select Case sSection
+      Case "model"
+        $cModels[sName] = sRest
+      Case "layout"
+        $cLayouts[sName] = sRest
+      Case "variant"                                    ' "plisi  al: Albanian (Plisi)"
+        i = InStr(sRest, ":")
+        If i Then $cLayouts[Left(sRest, i - 1) & "\t" & sName] = Trim(Mid(sRest, i + 1))
+      Case "option"
+        If sName Begins "grp:" Then $aSwitch.Add(sName & "\t" & sRest)
+    End Select
+  Next
+
+End
+
+'' Every layout and variant, by description
+Private Sub DescriptionsSorted() As String[]
+
+  Dim aBoth As New String[]                             ' "description<0>key"
+  Dim aNames As New String[]
+  Dim sDesc As String
+  Dim i As Integer
+
+  For Each sDesc In $cLayouts
+    aBoth.Add(sDesc & "\x00" & $cLayouts.Key)
+  Next
+  aBoth.Sort(gb.IgnoreCase)
+  $aLayoutOrder.Clear()
+  For Each sDesc In aBoth
+    i = InStr(sDesc, "\x00")
+    aNames.Add(Left(sDesc, i - 1))
+    $aLayoutOrder.Add(Mid(sDesc, i + 1))
+  Next
+  Return aNames
+
+End
+
+Private Sub ShowLayouts()
+
+  Dim sItem As String
+  Dim iKeep As Integer = $hLayouts.Index
+
+  $hLayouts.Clear()
+  For Each sItem In $hHost.GsList(Xkb, "layouts")       ' "layout<tab>variant" (MATE's form; the tab may be missing)
+    $hLayouts.Add(LayoutName(sItem))
+  Next
+  If $hLayouts.Count = 0 Then $hLayouts.Add("(the system's own: " & SystemLayout() & ")")
+  $hLayouts.Index = Min(iKeep, $hLayouts.Count - 1)
+  Buttons()
+
+End
+
+'' A layout's description from MATE's form
+Private Sub LayoutName(sItem As String) As String
+
+  Dim sKey As String = Replace(sItem, "\\t", "\t")
+
+  If Right(sKey) = "\t" Then sKey = Left(sKey, -1)
+  If $cLayouts.Exist(sKey) Then Return $cLayouts[sKey]
+  Return Replace(sKey, "\t", " ")
+
+End
+
+'' /etc/default/keyboard's layout
+Private Sub SystemLayout() As String
+
+  Dim sLine As String
+
+  For Each sLine In Split(File.Load("/etc/default/keyboard"), "\n")
+    If sLine Begins "XKBLAYOUT=" Then Return LayoutName(Replace(Mid(sLine, 11), "\"", ""))
+  Next
+
+Catch
+
+End
+
+Private Sub Layouts() As String[]
+
+  Return $hHost.GsList(Xkb, "layouts")
+
+End
+
+'' Store the layout list, each "layout<tab>variant" (a real tab, as MATE stores them)
+Private Sub SaveLayouts(aList As String[])
+
+  Dim aQuoted As New String[]
+  Dim sItem As String
+
+  For Each sItem In aList
+    sItem = Replace(sItem, "\\t", "\t")
+    aQuoted.Add("'" & Replace(Replace(sItem, "'", "\\'"), "\t", "\\t") & "'")
+  Next
+  If aList.Count = 0 Then
+    $hHost.GsSet(Xkb, "layouts", "@as []")
+  Else
+    $hHost.GsSet(Xkb, "layouts", "[" & aQuoted.Join(", ") & "]")
+  Endif
+  ShowLayouts()
+
+End
+
+Public Sub Add_Click()
+
+  Dim aList As String[] = Layouts()
+  Dim sKey As String
+
+  If $hAddLayout.Index < 0 Then Return
+  sKey = $aLayoutOrder[$hAddLayout.Index]
+  If InStr(sKey, "\t") = 0 Then sKey &= "\t"
+  If aList.Exist(sKey) Then Return
+  aList.Add(sKey)
+  SaveLayouts(aList)
+
+End
+
+Public Sub Remove_Click()
+
+  Dim aList As String[] = Layouts()
+
+  If $hLayouts.Index < 0 Or If $hLayouts.Index >= aList.Count Then Return
+  aList.Remove($hLayouts.Index)
+  SaveLayouts(aList)
+
+End
+
+Public Sub Up_Click()
+
+  Dim aList As String[] = Layouts()
+  Dim i As Integer = $hLayouts.Index
+
+  If i < 1 Or If i >= aList.Count Then Return
+  aList.Add(aList[i], i - 1)
+  aList.Remove(i + 1)
+  SaveLayouts(aList)
+  $hLayouts.Index = i - 1
+
+End
+
+Public Sub Layouts_Click()
+
+  Buttons()
+
+End
+
+Private Sub Buttons()
+
+  Dim iCount As Integer = Layouts().Count
+
+  $hRemove.Enabled = $hLayouts.Index >= 0 And $hLayouts.Index < iCount
+  $hUp.Enabled = $hLayouts.Index > 0 And $hLayouts.Index < iCount
+
+End
+
+' ---------------------------------------------------------------- the switch key and the model
+
+Private Sub ShowSwitch()
+
+  Dim aNames As String[] = ["No key (one layout)"]
+  Dim sItem, sNow As String
+  Dim iNow As Integer
+
+  For Each sItem In $hHost.GsList(Xkb, "options")       ' "grp<tab>grp:win_space_toggle"
+    sItem = Replace(sItem, "\\t", "\t")
+    If InStr(sItem, "grp:") Then sNow = Mid(sItem, InStr(sItem, "grp:"))
+  Next
+  For Each sItem In $aSwitch
+    aNames.Add(Split(sItem, "\t")[1])
+    If Split(sItem, "\t")[0] = sNow Then iNow = aNames.Max
+  Next
+  $bFilling = True
+  $hSwitch.List = aNames
+  $hSwitch.Index = iNow
+  $bFilling = False
+
+End
+
+Public Sub Switch_Click()
+
+  Dim aKeep As New String[]
+  Dim sItem As String
+  Dim aQuoted As New String[]
+
+  If $bFilling Then Return
+  For Each sItem In $hHost.GsList(Xkb, "options")       ' the other options stay
+    sItem = Replace(sItem, "\\t", "\t")
+    If Not (sItem Begins "grp\t") Then aKeep.Add(sItem)
+  Next
+  If $hSwitch.Index > 0 Then aKeep.Add("grp\t" & Split($aSwitch[$hSwitch.Index - 1], "\t")[0])
+  For Each sItem In aKeep
+    aQuoted.Add("'" & Replace(Replace(sItem, "'", "\\'"), "\t", "\\t") & "'")
+  Next
+  If aKeep.Count = 0 Then
+    $hHost.GsSet(Xkb, "options", "@as []")
+  Else
+    $hHost.GsSet(Xkb, "options", "[" & aQuoted.Join(", ") & "]")
+  Endif
+
+End
+
+Private Sub ShowModel()
+
+  Dim aNames As String[] = ["The system's own"]
+  Dim sNow As String = $hHost.Gs(Xkb, "model")
+  Dim sDesc As String
+  Dim iNow As Integer
+
+  For Each sDesc In $cModels
+    aNames.Add(sDesc)
+    If $cModels.Key = sNow Then iNow = aNames.Max
+  Next
+  $bFilling = True
+  $hModel.List = aNames
+  $hModel.Index = iNow
+  $bFilling = False
+
+End
+
+Public Sub Model_Click()
+
+  Dim sDesc As String
+
+  If $bFilling Then Return
+  If $hModel.Index = 0 Then
+    $hHost.GsSetString(Xkb, "model", "")
+    Return
+  Endif
+  For Each sDesc In $cModels
+    If sDesc = $hModel.Text Then
+      $hHost.GsSetString(Xkb, "model", $cModels.Key)
+      Return
+    Endif
+  Next
+
+End
+
+Private Sub NewButton(hParent As Panel, sText As String, sEvent As String) As Button
+
+  Dim hButton As Button
+
+  Select Case sEvent
+    Case "Up"
+      hButton = New Button(hParent) As "Up"
+    Case "Remove"
+      hButton = New Button(hParent) As "Remove"
+    Case "Add"
+      hButton = New Button(hParent) As "Add"
+  End Select
+  hButton.Text = sText
+  hButton.Height = 30
+  hButton.Foreground = Color.ButtonForeground           ' gb.gtk3 draws a button's own text dark under the pointer
+  Return hButton
+
+End
