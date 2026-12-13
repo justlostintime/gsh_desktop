@@ -1,0 +1,13 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+[Desktop Entry]
+Type=Application
+Name=gsh desktop notifications
+Comment=The notification pop-ups of the gsh desktop: started at login so it holds the notification name before any program sends one
+Exec=@BINDIR@/desknotify
+Icon=gsh-desktop
+Terminal=false
+OnlyShowIn=GSH;
+X-MATE-Autostart-enabled=true
+X-MATE-Autostart-Delay=1
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=1

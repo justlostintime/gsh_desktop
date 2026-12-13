@@ -24,7 +24,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   light/dark theme), publishes the state as variables in the desktop's segment and runs handler scripts in
   `~/.gshdesktop/handlers/` when something happens. `deskd [-v] [segment]` runs it, `deskd -q [segment]` stops it,
   `deskd -p [segment]` prints what it publishes. It refuses a Wayland session. It also keeps the desktop running:
-  when desksettings, deskpolkit, deskicons, deskpanel, deskmenu, desklaunch or deskscreen ends without being stopped (its pid file is still there, its
+  when desksettings, deskpolkit, desknotify, deskicons, deskpanel, deskmenu, desklaunch or deskscreen ends without being stopped (its pid file is still there, its
   process gone: a crash or a kill), deskd starts it again with the session's environment, at most three times in a
   minute, then gives up with a notification until the program is started again (`Keep/Programs` in
   `config/desktop.conf` lists them). Each restart is in `deskd.log`, with what the program printed as it died. The
@@ -195,8 +195,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   screen, in the desktop's colour mode, newest nearest the corner, at most 6. A click runs the notification's
   default action and closes it, a button runs its action, a right click only closes it. It closes after its time
   (the program's, else `Notify/Timeout`, 6000 ms); a critical one (red edge) stays until clicked; the pointer over
-  it holds it. It never takes the keyboard focus. D-Bus starts it with the first notification (the service file
-  below); `desknotify -q` stops it. When another daemon has the name it says which and ends. Settings in
+  it holds it. It never takes the keyboard focus. Its startup entry starts it 1 s into the login, before any
+  notification, so it holds the name (deskd's keeper starts it again if it crashes); `desknotify -q` stops it. When another daemon has the name it says which and ends. Settings in
   `config/desknotify.conf`: `Notify/Timeout` (6000), `Notify/Corner` (`top-right`, `top-left`, `bottom-right`,
   `bottom-left`).
 - `bin/deskpolkit` - the password box (a polkit authentication agent), in place of MATE's: when a program needs the
@@ -211,9 +211,6 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   (and serves objects on the system bus only after taking a name, which users may not). `deskpolkit -q` stops it;
   `deskpolkit --process PID` is the agent of that one process only, for tests. When another agent has the session
   it says so and ends. Log: `~/.gshdesktop/deskpolkit.log` (each request's action and program, how it ended).
-- `share/dbus/org.freedesktop.Notifications.service` - installed in `~/.local/share/dbus-1/services`, where D-Bus
-  finds it before the system's: in the gsh desktop D-Bus starts desknotify, in MATE mate-notification-daemon
-  (through deskchoose: D-Bus has one file for every session).
 - `bin/deskicons` - the desktop: one window under all others across every screen, with the background (MATE's
   background settings: colour, picture and how it is placed; any screen can have a picture of its own, by its
   connector: `Picture/<connector>` (a file, or `none`: the colour) and `Placed/<connector>` (default stretched) in
@@ -269,9 +266,6 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   also when the keyring still runs from the last login. Qt programs are told to take the GTK theme
   (`QT_QPA_PLATFORMTHEME=gtk3`: they do so by themselves only in desktops they know). Log:
   `~/.gshdesktop/desksession.log`.
-- `bin/deskchoose` - runs a program in one kind of session only: `deskchoose --gsh PROG ARGS... [--mate PROG ARGS...]`.
-  The login manager names the session (`DESKTOP_SESSION=gshdesktop` for ours); the program of this session's kind
-  takes deskchoose's place, with none it ends quietly. Used by the notification service only.
 - `share/xsessions/gshdesktop.desktop` - the "gsh desktop" choice at the login screen (it starts desksession;
   its desktop name `GSH`),
   installed by root to `/usr/share/xsessions`; `share/icons/gsh-desktop.svg` is its icon there, installed to
@@ -292,10 +286,11 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 - `share/gsh-deskicons.desktop` - starts the desktop at login, after 3 s.
 - `share/gsh-deskpanel.desktop` - starts the panel at login, after 4 s.
 - `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
+- `share/gsh-desknotify.desktop` - starts the notification pop-ups at login, after 1 s.
 - `share/gsh-deskd.desktop` - the autostart entry: deskd starts at login, 2 s after the session, once the window
   manager runs.
 - `install.sh` - copies `bin/*` to `~/.local/bin`, the autostart entries to `~/.config/autostart`, the session
-  component to `~/.local/share/applications`, the D-Bus service file to `~/.local/share/dbus-1/services` and the
+  component to `~/.local/share/applications` and the
   portal settings to `~/.config/xdg-desktop-portal`. It changes nothing of MATE's: MATE's own programs (settings
   daemon, screensaver, power manager, volume and network icons, password box) say they are for MATE only, so they
   never start in the gsh desktop. `install.sh --uninstall` stops the programs and removes the files, and prints the

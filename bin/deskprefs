@@ -7,7 +7,8 @@
 '   Public Sub PageName() As String                  its name in the list
 '   Public Sub Build(hHost As Object)                its controls, made in hHost.Page (a column); hHost is a PrefsHost
 ' and may have Public Sub PageLeave() (another page is shown or the window closes). Pages are found in
-' ~/.gshdesktop/prefs, ~/.local/share/gsh-desktop/deskprefs, then share/deskprefs beside this program, as
+' ~/.gshdesktop/prefs, share/deskprefs beside this program, ~/.local/share/gsh-desktop/deskprefs, then
+' <$XDG_DATA_DIRS>/gsh-desktop/deskprefs (the package), as
 ' <name>-page (a script's class takes its file's name: a page called panel would clash with the class Panel); the
 ' list shows those of Order that exist, in that order.
 '
@@ -359,12 +360,20 @@ End
 Private Sub PagePath(sName As String) As String
 
   Dim sData As String = User.Home &/ ".local/share"
-  Dim sPath As String
+  Dim sPath, sDir, sDirs As String
+  Dim aPaths As String[]
 
   If Env["XDG_DATA_HOME"] Then sData = Env["XDG_DATA_HOME"]
+  sDirs = Env["XDG_DATA_DIRS"]
+  If Not sDirs Then sDirs = "/usr/local/share:/usr/share"
   sName &= "-page"                                      ' (a script's class takes its file's name: "panel" would be Panel)
   ' your own first; then the pages beside this script (a source folder: its own pages), then the installed ones
-  For Each sPath In [User.Home &/ ".gshdesktop/prefs" &/ sName, File.Dir(File.Dir(ScriptPath())) &/ "share/deskprefs" &/ sName, sData &/ "gsh-desktop/deskprefs" &/ sName]
+  ' (yours, then the package's: /usr/share/gsh-desktop/deskprefs)
+  aPaths = [User.Home &/ ".gshdesktop/prefs" &/ sName, File.Dir(File.Dir(ScriptPath())) &/ "share/deskprefs" &/ sName, sData &/ "gsh-desktop/deskprefs" &/ sName]
+  For Each sDir In Split(sDirs, ":", "", True)
+    aPaths.Add(sDir &/ "gsh-desktop/deskprefs" &/ sName)
+  Next
+  For Each sPath In aPaths
     If Exist(sPath) And If Not IsDir(sPath) Then Return sPath
   Next
 

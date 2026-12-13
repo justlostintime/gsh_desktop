@@ -35,7 +35,8 @@
 '                                       clipboard: Status; housekeeping: Disks, Thumbnails)
 '
 ' Where a plugin is found, the first that exists: ~/.gshdesktop/plugins/<name> (your own, or your copy of one),
-' ~/.local/share/gsh-desktop/desksettings/<name> (installed), share/desksettings/<name> beside bin/ (the source).
+' ~/.local/share/gsh-desktop/desksettings/<name> (installed for you), <$XDG_DATA_DIRS>/gsh-desktop/desksettings/<name>
+' (the package: /usr/share/gsh-desktop/desksettings), share/desksettings/<name> beside bin/ (the source).
 '
 ' Settings, ~/.gshdesktop/config/desksettings.conf:
 '   Plugins/Active    the plugins loaded, in order, with commas
@@ -180,13 +181,30 @@ Private Sub ActiveNames() As String[]
 
 End
 
-'' Where a plugin is: your own first, then the installed one, then the source beside this program
+'' $XDG_DATA_DIRS, or its default
+Private Sub EnvOrData() As String
+
+  If Env["XDG_DATA_DIRS"] Then Return Env["XDG_DATA_DIRS"]
+  Return "/usr/local/share:/usr/share"
+
+End
+
+'' Where a plugin is: your own first, then the installed one (yours, then the system's), then the source beside this
+'' program
 Private Sub PluginPath(sName As String) As String
 
   Dim sData As String = If(Env["XDG_DATA_HOME"], Env["XDG_DATA_HOME"], User.Home &/ ".local/share")
   Dim sPath As String
 
-  For Each sPath In [DeskDir() &/ "plugins" &/ sName, sData &/ "gsh-desktop/desksettings" &/ sName, File.Dir(Application.Path) &/ "share/desksettings" &/ sName]
+  Dim aPaths As String[]
+  Dim sDir As String
+
+  aPaths = [DeskDir() &/ "plugins" &/ sName, sData &/ "gsh-desktop/desksettings" &/ sName]
+  For Each sDir In Split(EnvOrData(), ":", "", True)      ' a package's: /usr/share/gsh-desktop/desksettings
+    aPaths.Add(sDir &/ "gsh-desktop/desksettings" &/ sName)
+  Next
+  aPaths.Add(File.Dir(Application.Path) &/ "share/desksettings" &/ sName)
+  For Each sPath In aPaths
     If Exist(sPath) And If Not IsDir(sPath) Then Return sPath
   Next
 

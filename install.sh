@@ -6,7 +6,7 @@
 #   bin/*                        -> ~/.local/bin
 #   share/icons/gsh-desktop.svg  -> ~/.local/share/icons/hicolor/scalable/apps, the gsh logo as the icon gsh-desktop
 #   share/*.desktop              -> ~/.config/autostart, in the gsh desktop only (OnlyShowIn=GSH): the settings daemon
-#                                   desksettings and the password box deskpolkit start at login after 1 s, deskd after 2 s, the desktop deskicons and
+#                                   desksettings, the password box deskpolkit and the notification pop-ups desknotify start at login after 1 s, deskd after 2 s, the desktop deskicons and
 #                                   the screensaver deskscreen after 3 s, the panel deskpanel after 4 s, the launcher
 #                                   desklaunch and the menu deskmenu hidden after 5 s. The window list desklist is
 #                                   installed but not started: run it when you want it. And what the gsh desktop
@@ -17,8 +17,6 @@
 #   share/deskprefs/*            -> ~/.local/share/gsh-desktop/deskprefs: the gsh Settings window's pages
 #   share/applications/*.desktop -> ~/.local/share/applications: menu entries (Screensaver, Displays: pages of gsh Settings), and the
 #                                   window manager desksession starts (its Session/Required): deskwm
-#   share/dbus/*.service         -> ~/.local/share/dbus-1/services: D-Bus starts the notification pop-ups at the
-#                                   first notification: desknotify in the gsh desktop session, MATE's in the MATE one
 #   share/xdg-desktop-portal/*   -> ~/.config/xdg-desktop-portal: which portals answer for the desktop name GSH
 #                                   (file dialogs, settings, secrets), the same as MATE's
 #   share/xsessions/*.desktop: the "gsh desktop" choice at the login screen (desksession, the gsh desktop's own
@@ -40,11 +38,12 @@ cd "$(dirname "$(readlink -f "$0")")"
 BIN="${XDG_BIN_HOME:-$HOME/.local/bin}"
 AUTO="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
 PROGRAMS=$(ls bin)
-GONEPROGRAMS="deskdisplay"                              # programs of earlier versions, now pages of gsh Settings
+GONEPROGRAMS="deskdisplay deskchoose"                   # programs of earlier versions: deskdisplay is a page of gsh Settings,
+                                                        # deskchoose chose the notification daemon (desknotify now starts at login)
+GONEDBUS="org.freedesktop.Notifications.service"        # the D-Bus file that ran deskchoose (in MATE D-Bus now uses MATE's own)
 ENTRIES=$(cd share && ls *.desktop)
 ICONS="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 SERVICES="${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services"
-DBUSFILES=$(cd share/dbus && ls *.service)
 APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 APPFILES=$(cd share/applications && ls *.desktop)
 PLUGINS="${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/desksettings"
@@ -64,14 +63,14 @@ if [ "$1" = "--uninstall" ]; then
     [ -n "$XDG_RUNTIME_DIR" ] && [ -f "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid" ] && kill "$(cat "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid")" 2>/dev/null || true
     for p in $PROGRAMS $GONEPROGRAMS; do rm -f "$BIN/$p"; done
     for e in $ENTRIES; do rm -f "$AUTO/$e"; done
-    for d in $DBUSFILES; do rm -f "$SERVICES/$d"; done
+    for d in $GONEDBUS; do rm -f "$SERVICES/$d"; done
     for a in $APPFILES; do rm -f "$APPS/$a"; done
     for p in $PLUGINFILES; do rm -f "$PLUGINS/$p"; done
     for p in $PORTALFILES; do rm -f "$PORTALS/$p"; done
     for p in $PAGEFILES; do rm -f "$PAGES/$p"; done
     rmdir "$PLUGINS" "$PAGES" 2>/dev/null || true
     rm -f "$ICONS/gsh-desktop.svg"
-    echo "removed: $(echo $PROGRAMS) from $BIN, $(echo $ENTRIES) from $AUTO, $(echo $DBUSFILES) from $SERVICES"
+    echo "removed: $(echo $PROGRAMS) from $BIN, $(echo $ENTRIES) from $AUTO"
     GONE=""
     for f in share/xsessions/*.desktop; do
         n=$(basename "$f" .desktop)
@@ -84,19 +83,18 @@ if [ "$1" = "--uninstall" ]; then
 fi
 [ -n "$1" ] && { echo "install.sh [--uninstall]" >&2; exit 2; }
 
-mkdir -p "$BIN" "$AUTO" "$SERVICES" "$APPS" "$PLUGINS" "$PAGES" "$KEEP" "$PORTALS"
-MATENOTIFY=$(grep -h '^Exec=' $(grep -l '^Name=org.freedesktop.Notifications' /usr/share/dbus-1/services/*.service 2>/dev/null) 2>/dev/null | head -1 | cut -d= -f2-)
+mkdir -p "$BIN" "$AUTO" "$APPS" "$PLUGINS" "$PAGES" "$KEEP" "$PORTALS"
 for p in $PROGRAMS; do install -m 755 "bin/$p" "$BIN/$p"; done
 for p in $GONEPROGRAMS; do rm -f "$BIN/$p"; done
 for e in $ENTRIES; do sed "s#@BINDIR@#$BIN#g" "share/$e" > "$AUTO/$e"; done
-for d in $DBUSFILES; do sed "s#@BINDIR@#$BIN#g; s#@MATENOTIFY@#$MATENOTIFY#g; s# --mate \$##" "share/dbus/$d" > "$SERVICES/$d"; done
+for d in $GONEDBUS; do rm -f "$SERVICES/$d"; done
 for a in $APPFILES; do sed "s#@BINDIR@#$BIN#g" "share/applications/$a" > "$APPS/$a"; done
 for p in $PLUGINFILES; do install -m 644 "share/desksettings/$p" "$PLUGINS/$p"; done
 for p in $PAGEFILES; do install -m 644 "share/deskprefs/$p" "$PAGES/$p"; done
 for p in $PORTALFILES; do install -m 644 "share/xdg-desktop-portal/$p" "$PORTALS/$p"; done
 mkdir -p "$ICONS" && install -m 644 share/icons/gsh-desktop.svg "$ICONS/gsh-desktop.svg"
 
-echo "installed: $(echo $PROGRAMS) in $BIN, $(echo $ENTRIES) in $AUTO, $(echo $DBUSFILES) in $SERVICES"
+echo "installed: $(echo $PROGRAMS) in $BIN, $(echo $ENTRIES) in $AUTO"
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "note: $BIN is not in PATH" ;; esac
 for f in share/xsessions/*.desktop; do                   # each choice at the login screen, with the gsh logo beside it
     n=$(basename "$f" .desktop)
