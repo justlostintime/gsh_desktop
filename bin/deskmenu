@@ -15,6 +15,7 @@
 '
 ' Keys: type to search (a regular expression, in names, descriptions, keywords and commands), Up and Down choose,
 ' Right goes into a category's programs and Left back, Enter starts, Escape clears the search, then closes.
+' Settings, above the session buttons, opens the gsh Settings window (deskprefs).
 ' The session buttons along the bottom: lock, switch user, log out, suspend, restart, shut down, each asked first
 ' where it ends the session.
 '
@@ -73,6 +74,7 @@ Private $hMain As Window
 Private $hBox As TextBox
 Private $hCats As GridView
 Private $hFoot As Panel
+Private $hPrefs As GridView                             ' Settings: one row above the session buttons
 Private $hSub As Window
 Private $hProgs As GridView
 
@@ -211,6 +213,20 @@ Private Sub MakeWindows()
   hLine.Height = 1
   hLine.Background = Color.Merge(Color.Foreground, Color.Background, 0.8)
 
+  $hPrefs = New GridView($hMain) As "Prefs"             ' a row as the categories' rows, opening gsh Settings
+  $hPrefs.Columns.Count = 2
+  $hPrefs.Header = GridView.None
+  $hPrefs.Grid = False
+  $hPrefs.Mode = Select.Single
+  $hPrefs.ScrollBar = Scroll.None
+  $hPrefs.Columns[0].Width = $iIconSize + 12
+  $hPrefs.Columns[1].Expand = True
+  $hPrefs.Rows.Count = 1
+  $hPrefs.Rows.Height = $iRowH
+  $hPrefs.Height = $iRowH + 2
+  $hPrefs[0, 1].Text = "Settings"
+  $hPrefs.Tooltip = "gsh Settings: the desktop's settings"
+
   $hFoot = New Panel($hMain) As "Foot"
   $hFoot.Arrangement = Arrange.Horizontal
   $hFoot.Height = $iIconSize + 12
@@ -270,7 +286,7 @@ Private Sub Open()
   $hBox.Text = ""
   FillCats()
   SessionButtons()
-  $hMain.Resize($iMainW, Max($iMinH, $hBox.Height + $hCats.Rows.Count * $iRowH + 4 + 1 + $hFoot.Height + 5 * Desktop.Scale + 4))
+  $hMain.Resize($iMainW, Max($iMinH, $hBox.Height + $hCats.Rows.Count * $iRowH + 4 + 1 + $hPrefs.Height + $hFoot.Height + 6 * Desktop.Scale + 4))
   Place(sAt)
   $iCategory = -1
   $bInProgs = False
@@ -368,6 +384,11 @@ Private Sub LoadLook()
   $hProgs.Rows.Height = $iRowH
   $hProgs.Columns[0].Width = $iIconSize + 12
   $hFoot.Height = Max(22, Min($iIconSize, 32)) + 12
+  $hPrefs.Rows.Height = $iRowH
+  $hPrefs.Height = $iRowH + 2
+  $hPrefs.Columns[0].Width = $iIconSize + 12
+  Try $hPrefs[0, 0].Picture = Icon("preferences-system")
+  If Not $hPrefs[0, 0].Picture Then Try $hPrefs[0, 0].Picture = Icon("preferences-desktop")
 
 End
 
@@ -539,6 +560,14 @@ Public Sub Cats_Click()
   OpenCategory($hCats.Row)
   $bInProgs = False
   $hBox.SetFocus()
+
+End
+
+Public Sub Prefs_Click()
+
+  $hPrefs.Row = -1                                      ' not left drawn picked
+  Close()
+  Start(["deskprefs"])
 
 End
 
