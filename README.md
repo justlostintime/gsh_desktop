@@ -4,7 +4,7 @@
 
 A Linux desktop environment scripted with gsh, for X11. The login screen offers two desktops: **gsh desktop**, made
 only of these programs (its own window manager, panel, menu, desktop icons, settings daemon, screensaver,
-notifications), and **MATE**, MATE's own desktop as it was, with none of them. Both run on MATE's session manager
+notifications, password box), and **MATE**, MATE's own desktop as it was, with none of them. Both run on MATE's session manager
 (mate-session); a third choice, **gsh desktop (desksession)**, is the gsh desktop with its own session manager in
 its place, while that is tried. MATE's settings (theme, keys, mouse, screens) are shared by them all.
 
@@ -23,7 +23,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   light/dark theme), publishes the state as variables in the desktop's segment and runs handler scripts in
   `~/.gshdesktop/handlers/` when something happens. `deskd [-v] [segment]` runs it, `deskd -q [segment]` stops it,
   `deskd -p [segment]` prints what it publishes. It refuses a Wayland session. It also keeps the desktop running:
-  when desksettings, deskicons, deskpanel, deskmenu, desklaunch or deskscreen ends without being stopped (its pid file is still there, its
+  when desksettings, deskpolkit, deskicons, deskpanel, deskmenu, desklaunch or deskscreen ends without being stopped (its pid file is still there, its
   process gone: a crash or a kill), deskd starts it again with the session's environment, at most three times in a
   minute, then gives up with a notification until the program is started again (`Keep/Programs` in
   `config/desktop.conf` lists them). Each restart is in `deskd.log`, with what the program printed as it died. The
@@ -154,6 +154,18 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   below); `desknotify -q` stops it. When another daemon has the name it says which and ends. Settings in
   `config/desknotify.conf`: `Notify/Timeout` (6000), `Notify/Corner` (`top-right`, `top-left`, `bottom-right`,
   `bottom-left`).
+- `bin/deskpolkit` - the password box (a polkit authentication agent), in place of MATE's: when a program needs the
+  administrator (updates, Synaptic, `pkexec`, a printer, a disk), polkit asks it to check who is at the keyboard. A
+  dark box, as tall as what it shows, on the screen the pointer is on: polkit's message, the program and the action,
+  who may answer (a choice when there are several administrators), the password. It never checks the password
+  itself: polkit's own helper (`polkit-agent-helper-1`, setuid root) gets the request's cookie and the password
+  through a pipe, asks PAM and tells polkit. The password is never logged or kept. A wrong one asks again; Cancel,
+  Escape or closing refuses; a request polkit withdraws (the program asking ended) closes the box; several requests
+  are shown one after the other; when polkit restarts it registers again. Its connection to the system bus is
+  libdbus-1 by Extern: polkit waits while the box is open, and gb.dbus can answer a call only inside its handler
+  (and serves objects on the system bus only after taking a name, which users may not). `deskpolkit -q` stops it;
+  `deskpolkit --process PID` is the agent of that one process only, for tests. When another agent has the session
+  it says so and ends. Log: `~/.gshdesktop/deskpolkit.log` (each request's action and program, how it ended).
 - `share/dbus/org.freedesktop.Notifications.service` - installed in `~/.local/share/dbus-1/services`, where D-Bus
   finds it before the system's: in the gsh desktop D-Bus starts desknotify, in MATE mate-notification-daemon
   (through deskchoose).
@@ -213,6 +225,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `/usr/share/slick-greeter/badges/<name>.svg`.
 - `share/applications/gsh-window-manager.desktop`, `gsh-file-manager.desktop` - the session's window manager
   (deskwmstart) and file manager (caja, without its desktop in ours) components, for mate-session and desksession.
+- `share/gsh-deskpolkit.desktop` - starts the password box at login, after 1 s.
 - `share/gsh-deskicons.desktop` - starts the desktop at login, after 3 s.
 - `share/gsh-deskpanel.desktop` - starts the panel at login, after 4 s.
 - `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
@@ -221,7 +234,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 - `install.sh` - copies `bin/*` to `~/.local/bin`, the autostart entries to `~/.config/autostart`, the session
   components to `~/.local/share/applications` and the D-Bus service file to `~/.local/share/dbus-1/services`. It
   sets up the two sessions: MATE's own programs that ours replace (mate-settings-daemon, mate-screensaver,
-  mate-power-manager, the volume and network icons, mate-panel) get user copies of their autostart entries run
+  mate-power-manager, the volume and network icons, MATE's password box, mate-panel) get user copies of their autostart entries run
   through `deskchoose --mate`, and mate-session's window manager and file manager become the components above (mate-panel
   leaves its required components and starts from its copy). What it changes is kept in `~/.gshdesktop`
   (`*.before-gsh`); `install.sh --uninstall` stops the programs, puts it all back and removes the files, and prints the
@@ -286,8 +299,7 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
 
 - Dark mode is required throughout.
 - X11 only. Sessions at login: ours, MATE's untouched, and ours with desksession while it is tried. Next toward a
-  desktop that installs without MATE: desksession as the gsh desktop's session manager, a password box for
-  administrator actions (polkit), its own settings schemas.
+  desktop that installs without MATE: desksession as the gsh desktop's session manager, its own settings schemas.
 
 ## Status
 
@@ -311,6 +323,9 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
   released and dropped with their program, logout asked, told and stopped, a refusal, a forced logout); two real
   logins to "gsh desktop (desksession)" (everything up in 5 s, no mate-session) and a logout from the menu by the
   user. Restart, Shut Down and the power button's box under desksession not yet tried.
+- deskpolkit: tested as the agent of one test process (polkit's call received, a password accepted, a withdrawn
+  request closing the box, Cancel refusing, `-q`), then as the session's agent from a login: Synaptic's password
+  asked and accepted. A wrong password's second try not yet tried by the user.
 - Not packaged yet, and not part of the gsh package.
 
 
