@@ -2186,7 +2186,10 @@ Private Sub Hover(iFrame As Long, iX As Integer, iY As Integer)
   If iFrame = iOld And sRegion = $sHover Then Return
   $iHoverFrame = If(hClient, iFrame, 0)
   $sHover = sRegion
-  If iOld And If iOld <> iFrame And If $cFrames.Exist(CStr(iOld)) Then DrawFrame($cFrames[CStr(iOld)])
+  If iOld And If iOld <> iFrame And If $cFrames.Exist(CStr(iOld)) Then   ' left it (into its window, too):
+    XDefineCursor($pDisplay, iOld, $cCursors["arrow"])  ' the arrow again, as the window inherits the frame's
+    DrawFrame($cFrames[CStr(iOld)])
+  Endif
   If hClient Then
     XDefineCursor($pDisplay, iFrame, If(IsDigit(sRegion), $cCursors[sRegion], $cCursors["arrow"]))
     DrawFrame(hClient)
