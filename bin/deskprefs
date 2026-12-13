@@ -363,7 +363,8 @@ Private Sub PagePath(sName As String) As String
 
   If Env["XDG_DATA_HOME"] Then sData = Env["XDG_DATA_HOME"]
   sName &= "-page"                                      ' (a script's class takes its file's name: "panel" would be Panel)
-  For Each sPath In [User.Home &/ ".gshdesktop/prefs" &/ sName, sData &/ "gsh-desktop/deskprefs" &/ sName, File.Dir(File.Dir(ScriptPath())) &/ "share/deskprefs" &/ sName]
+  ' your own first; then the pages beside this script (a source folder: its own pages), then the installed ones
+  For Each sPath In [User.Home &/ ".gshdesktop/prefs" &/ sName, File.Dir(File.Dir(ScriptPath())) &/ "share/deskprefs" &/ sName, sData &/ "gsh-desktop/deskprefs" &/ sName]
     If Exist(sPath) And If Not IsDir(sPath) Then Return sPath
   Next
 
@@ -600,6 +601,9 @@ Class PrefsHost
   Public TextWidth As Integer                           ' the width text wraps at
   Public Owner As Object                                ' the page's object: its Changed(sKey) is called after a change
   Private $bFilling As Boolean                          ' controls raise their events when set from here
+  Private $hPick As Window                              ' the colour chooser's pop-up, for $hPickBox
+  Private $hPickBox As Panel
+  Private $hChooser As ColorChooser
 
   Public Sub _new(hPage As Panel, iWidth As Integer, hOwner As Object)
     Page = hPage
@@ -978,6 +982,135 @@ Class PrefsHost
 
   Public Sub Problem(sText As String)
     MMain.Problem(sText)
+  End
+
+  ' ---------------------------------------------------------------- choosing a colour
+
+  '' A box showing a colour (its Tag); a click opens a colour chooser in a pop-up with a light frame (gb.form's
+  '' ColorButton pop-up has none: its edges vanished on the dark page). A choice calls the page's sMethod(colour).
+  Public Function ColourBox(hParent As Panel, iValue As Integer, Optional sMethod As String = "Colour_Change") As Panel
+
+    Dim hBox As Panel
+
+    hBox = New Panel(hParent) As "ColourBox"
+    hBox.Border = Border.Plain
+    hBox.Width = 100
+    hBox.Background = iValue
+    hBox.Tag = [iValue, sMethod]
+    hBox.Mouse = Mouse.Pointing
+    hBox.Tooltip = "Click to choose the colour"
+    Return hBox
+
+  End
+
+  '' Its colour
+  Public Function ColourOf(hBox As Panel) As Integer
+
+    Return hBox.Tag[0]
+
+  End
+
+  '' Its colour set from the page (no call back)
+  Public Sub SetColour(hBox As Panel, iValue As Integer)
+
+    hBox.Tag[0] = iValue
+    hBox.Background = iValue
+
+  End
+
+  Public Sub ColourBox_MouseDown()
+
+    Dim hBox As Panel = Last
+    Dim hInner, hRow, hSpring As Panel
+    Dim hButton As Button
+    Dim iX, iY As Integer
+    Dim hScreen As Screen
+
+    If $hPick Then $hPick.Close()
+    $hPickBox = hBox
+    $hPick = New Window As "Pick"
+    $hPick.Border = False
+    $hPick.SkipTaskbar = True
+    $hPick.Stacking = Window.Above
+    $hPick.Arrangement = Arrange.Fill
+    $hPick.Background = Color.Merge(Color.Foreground, Color.Background, 0.45)   ' the frame: light against the page
+    $hPick.Padding = 2
+    hInner = New Panel($hPick)
+    hInner.Background = Color.Background
+    hInner.Arrangement = Arrange.Vertical
+    hInner.Margin = True
+    hInner.Spacing = True
+    $hChooser = New ColorChooser(hInner) As "Chooser"
+    $hChooser.Expand = True
+    $hChooser.Value = hBox.Tag[0]
+    hRow = New Panel(hInner)
+    hRow.Arrangement = Arrange.Horizontal
+    hRow.Spacing = True
+    hRow.Height = 32
+    hSpring = New Panel(hRow)
+    hSpring.Expand = True
+    hButton = New Button(hRow) As "PickCancel"
+    hButton.Text = "Cancel"
+    hButton.Width = 100
+    hButton.Foreground = Color.ButtonForeground        ' gb.gtk3 draws a button's own text dark under the pointer
+    hButton.Cancel = True
+    hButton = New Button(hRow) As "PickOK"
+    hButton.Text = "OK"
+    hButton.Width = 100
+    hButton.Foreground = Color.ButtonForeground
+    hButton.Default = True
+    $hPick.Resize(460, 340)
+    iX = hBox.ScreenX                                   ' under the box, kept on its screen
+    iY = hBox.ScreenY + hBox.Height + 2
+    For Each hScreen In Screens
+      If hBox.ScreenX >= hScreen.X And hBox.ScreenX < hScreen.X + hScreen.Width And hBox.ScreenY >= hScreen.Y And hBox.ScreenY < hScreen.Y + hScreen.Height Then
+        If iX + $hPick.Width > hScreen.X + hScreen.Width Then iX = hScreen.X + hScreen.Width - $hPick.Width
+        If iY + $hPick.Height > hScreen.Y + hScreen.Height Then iY = hBox.ScreenY - $hPick.Height - 2
+      Endif
+    Next
+    $hPick.Move(iX, iY)
+    $hPick.Show()
+    $hPick.Activate()
+
+  Catch
+    Problem("the colour chooser: " & Error.Text)
+
+  End
+
+  Public Sub Chooser_Activate()
+
+    PickOK_Click()
+
+  End
+
+  Public Sub PickOK_Click()
+
+    Dim hBox As Panel = $hPickBox
+    Dim iColour As Integer = $hChooser.Value
+
+    $hPick.Close()
+    $hPick = Null
+    If Not hBox Then Return
+    SetColour(hBox, iColour)
+    Try Object.Call(Owner, hBox.Tag[1], [iColour])
+    If Error Then Problem("the colour chosen: " & Error.Text)
+
+  End
+
+  Public Sub PickCancel_Click()
+
+    $hPick.Close()
+    $hPick = Null
+
+  End
+
+  Public Sub Pick_Deactivate()                          ' a click elsewhere: as Cancel
+
+    If $hPick Then
+      $hPick.Close()
+      $hPick = Null
+    Endif
+
   End
 
   '' Rows were shown or hidden: the page's height again

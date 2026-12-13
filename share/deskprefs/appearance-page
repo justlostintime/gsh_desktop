@@ -46,11 +46,14 @@ Private $hHint As ComboBox
 Private $hOrder As ComboBox
 Private $hOrderRow As Panel
 Private $hDpi As SpinBox
-Private $hPicture As Button
-Private $hNoPicture As Button
+Private $hPicture As ComboBox                           ' None, the picture, Choose a picture… (a screen: As all screens first)
+Private $aPicValues As New String[]                     ' behind each choice: "same", "none", the file, "choose"
 Private $hPlace As ComboBox
 Private $hPlaceRow As Panel
-Private $hColour As ColorButton
+Private $hColour As Panel                               ' the host's colour box
+Private $hColourRow As Panel
+Private $hScreen As ComboBox                            ' the background: all screens, or one (its own picture)
+Private $aConnectors As New String[]                    ' the screens' connectors, as the list shows them ("" all)
 
 Public Sub PageName() As String
 
@@ -100,7 +103,7 @@ Public Sub Build(hHost As Object)
   $hOrderRow.Visible = hHost.Gs(Rendering, "antialiasing") = "rgba"
   hRow = hHost.Row(hHost.Page, "Hinting", LabelWidth)
   $hHint = Combo(hRow, "Hint", HintNames, HintValues, hHost.Gs(Rendering, "hinting"))
-  hRow = hHost.Row(hHost.Page, "Dots per inch (0: the screen's)", LabelWidth)
+  hRow = hHost.Row(hHost.Page, "Dots per inch (0: automatic)", LabelWidth)
   $hDpi = New SpinBox(hRow) As "Dpi"
   $hDpi.MinValue = 0
   $hDpi.MaxValue = 400
@@ -108,20 +111,16 @@ Public Sub Build(hHost As Object)
   $hDpi.Value = CInt(hHost.GsNumber(Rendering, "dpi"))
 
   hHost.Section("Desktop background")
+  hRow = hHost.Row(hHost.Page, "For", LabelWidth)
+  $hScreen = Combo(hRow, "Screen", "", "", "")
+  FillScreens()
   hRow = hHost.Row(hHost.Page, "Picture", LabelWidth)
-  $hPicture = New Button(hRow) As "Picture"
-  $hPicture.Expand = True
-  Look($hPicture)
-  $hNoPicture = New Button(hRow) As "NoPicture"
-  $hNoPicture.Text = "None"
-  $hNoPicture.Width = 80
-  Look($hNoPicture)
+  $hPicture = Combo(hRow, "Picture", "", "", "")
   $hPlaceRow = hHost.Row(hHost.Page, "Placed", LabelWidth)
   $hPlace = Combo($hPlaceRow, "Place", PlaceNames, PlaceValues, hHost.Gs(Back, "picture-options"))
-  hRow = hHost.Row(hHost.Page, "Colour (around the picture)", LabelWidth)
-  $hColour = New ColorButton(hRow) As "Colour"
-  $hColour.Width = 100
-  $hColour.Value = ParseColour(hHost.Gs(Back, "primary-color"))
+  $hColourRow = hHost.Row(hHost.Page, "Background colour", LabelWidth)
+  hRow = $hColourRow
+  $hColour = hHost.ColourBox(hRow, ParseColour(hHost.Gs(Back, "primary-color")))
   ShowPicture()
   $bFilling = False
 
@@ -320,60 +319,193 @@ End
 
 ' ---------------------------------------------------------------- the background
 
+'' The screens (xrandr, by connector, the primary first) after "All screens"
+Private Sub FillScreens()
+
+  Dim sOut, sLine As String
+  Dim aField, aSize As String[]
+  Dim aNames As New String[]
+  Dim sName As String
+
+  aNames.Add("All screens")
+  $aConnectors = [""]
+  Try Exec ["xrandr", "--listmonitors"] To sOut
+  For Each sLine In Split(sOut, "\n")
+    aField = Split(Trim(sLine), " ", "", True)
+    If aField.Count < 4 Or If Not (aField[0] Ends ":") Then Continue
+    aSize = Split(Replace(Replace(aField[2], "x", "+"), "/", "+"), "+")   ' 1920/480x1080/270+0+0
+    If aSize.Count < 6 Then Continue
+    sName = aField[aField.Max] & "  (" & aSize[0] & "×" & aSize[2] & " at " & aSize[4] & "," & aSize[5] & ")"
+    If InStr(aField[1], "*") Then sName &= ", primary"
+    If $hHost.Conf("deskicons")["Picture/" & aField[aField.Max], ""] Then sName &= ": its own picture"
+    aNames.Add(sName)
+    $aConnectors.Add(aField[aField.Max])
+  Next
+  $hScreen.List = aNames
+  $hScreen.Index = 0
+
+End
+
+'' The connector of the screen picked ("" all screens)
+Private Sub Picked() As String
+
+  If $hScreen.Index < 0 Then Return ""
+  Return $aConnectors[$hScreen.Index]
+
+End
+
+Public Sub Screen_Click()
+
+  If $bFilling Then Return
+  ShowPicture()
+
+End
+
+'' The picture and its place for all screens (MATE's settings), or for the screen picked (deskicons.conf); the colour
+'' when there is no picture
 Private Sub ShowPicture()
 
-  Dim sFile As String = $hHost.Gs(Back, "picture-filename")
+  Dim sScreen As String = Picked()
+  Dim sFile, sOwn, sPlaced, sNow As String
+  Dim aNames As New String[]
+  Dim bWas As Boolean = $bFilling
+  Dim bPicture As Boolean
 
-  If sFile Then
-    $hPicture.Text = File.Name(sFile)
-    $hPicture.Tooltip = sFile
+  sFile = $hHost.Gs(Back, "picture-filename")
+  If $hHost.Gs(Back, "picture-options") = "none" Then sFile = ""
+  $bFilling = True
+  $aPicValues = New String[]
+  If sScreen Then
+    sOwn = $hHost.Conf("deskicons")["Picture/" & sScreen, ""]
+    If sFile Then
+      aNames.Add("As all screens (" & File.Name(sFile) & ")")
+    Else
+      aNames.Add("As all screens (none)")
+    Endif
+    $aPicValues.Add("same")
+    sNow = "same"
+    If sOwn = "none" Then sNow = "none"
+    If sOwn And If sOwn <> "none" Then
+      sNow = sOwn
+      bPicture = True
+    Endif
+    If sNow = "same" Then bPicture = sFile <> ""
   Else
-    $hPicture.Text = "Choose a picture…"
-    $hPicture.Tooltip = ""
+    sNow = "none"
+    If sFile Then
+      sNow = sFile
+      bPicture = True
+    Endif
   Endif
-  $hNoPicture.Visible = sFile <> ""
-  $hPlaceRow.Visible = sFile <> ""
+  aNames.Add("None: a colour")
+  $aPicValues.Add("none")
+  If sNow <> "none" And sNow <> "same" Then
+    aNames.Add(File.Name(sNow))
+    $aPicValues.Add(sNow)
+  Endif
+  aNames.Add("Choose a picture…")
+  $aPicValues.Add("choose")
+  $hPicture.List = aNames
+  $hPicture.Index = Max(0, $aPicValues.Find(sNow))
+  $hPicture.Tooltip = ""
+  If sNow <> "none" And sNow <> "same" Then $hPicture.Tooltip = sNow
+  If sScreen Then
+    sPlaced = $hHost.Conf("deskicons")["Placed/" & sScreen, "stretched"]
+    If sPlaced = "spanned" Then sPlaced = "stretched"
+    $hPlaceRow.Visible = sOwn <> "" And sOwn <> "none"   ' (as all screens: placed as all screens)
+  Else
+    sPlaced = $hHost.Gs(Back, "picture-options")
+    $hPlaceRow.Visible = bPicture
+  Endif
+  $hPlace.Index = Max(0, Split(PlaceValues).Find(sPlaced))
+  $hColourRow.Visible = Not bPicture                    ' (one colour for every screen)
+  $bFilling = bWas
   $hHost.Fit()
 
 End
 
 Public Sub Picture_Click()
 
+  Dim sScreen As String = Picked()
+  Dim sWant As String
   Dim sFile As String = $hHost.Gs(Back, "picture-filename")
 
-  Dialog.Title = "Background picture"
-  Dialog.Filter = ["*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.svg;*.gif;*.JPG;*.JPEG;*.PNG", "Pictures", "*", "All files"]
-  If sFile Then
-    Dialog.Path = sFile
-  Else If IsDir("/usr/share/backgrounds") Then
-    Dialog.Path = "/usr/share/backgrounds/"
-  Endif
-  If Dialog.OpenFile() Then Return                      ' cancelled
-  $hHost.GsSetString(Back, "picture-filename", Dialog.Path)
-  ShowPicture()
-
-End
-
-Public Sub NoPicture_Click()
-
-  $hHost.GsSetString(Back, "picture-filename", "")
-  ShowPicture()
+  If $bFilling Then Return
+  If $hPicture.Index < 0 Then Return
+  sWant = $aPicValues[$hPicture.Index]
+  Select Case sWant
+    Case "same"
+      SetOwn(sScreen, "")
+    Case "none"
+      If sScreen Then
+        SetOwn(sScreen, "none")
+      Else
+        $hHost.GsSetString(Back, "picture-filename", "")
+      Endif
+    Case "choose"
+      If sScreen And If $hHost.Conf("deskicons")["Picture/" & sScreen, ""] <> "none" And If $hHost.Conf("deskicons")["Picture/" & sScreen, ""] Then sFile = $hHost.Conf("deskicons")["Picture/" & sScreen, ""]
+      Dialog.Title = "Background picture"
+      Dialog.Filter = ["*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.svg;*.gif;*.JPG;*.JPEG;*.PNG", "Pictures", "*", "All files"]
+      If sFile Then
+        Dialog.Path = sFile
+      Else If IsDir("/usr/share/backgrounds") Then
+        Dialog.Path = "/usr/share/backgrounds/"
+      Endif
+      If Not Dialog.OpenFile() Then
+        If sScreen Then
+          SetOwn(sScreen, Dialog.Path)
+        Else
+          If Not $hHost.Gs(Back, "picture-filename") Or $hHost.Gs(Back, "picture-options") = "none" Then $hHost.GsSetString(Back, "picture-options", "stretched")   ' a first picture fills the screen
+          $hHost.GsSetString(Back, "picture-filename", Dialog.Path)
+        Endif
+      Endif
+  End Select
+  ShowPicture()                                         ' (a cancelled choice: back as it was)
 
 End
 
 Public Sub Place_Click()
 
+  Dim sScreen As String = Picked()
+  Dim hConf As Settings
+
   If $bFilling Then Return
-  $hHost.GsSetString(Back, "picture-options", Value($hPlace))
+  If sScreen Then
+    hConf = $hHost.Conf("deskicons")
+    hConf["Placed/" & sScreen] = Value($hPlace)
+    hConf.Save()
+    $hHost.Tell("deskicons", "USR2")
+  Else
+    $hHost.GsSetString(Back, "picture-options", Value($hPlace))
+  Endif
 
 End
 
-Public Sub Colour_Change()
+'' A screen's own picture in deskicons.conf ("none": only the colour, "": as all screens), deskicons told
+Private Sub SetOwn(sScreen As String, sFile As String)
 
-  Dim iColour As Integer
+  Dim hConf As Settings = $hHost.Conf("deskicons")
+  Dim i As Integer
+
+  If sFile Then
+    hConf["Picture/" & sScreen] = sFile
+  Else
+    hConf.Clear("Picture/" & sScreen)
+    hConf.Clear("Placed/" & sScreen)
+  Endif
+  hConf.Save()
+  $hHost.Tell("deskicons", "USR2")
+  i = $hScreen.Index                                    ' the list says which screens have their own
+  $bFilling = True
+  FillScreens()
+  $hScreen.Index = i
+  $bFilling = False
+
+End
+
+Public Sub Colour_Change(iColour As Integer)
 
   If $bFilling Then Return
-  iColour = $hColour.Value
   $hHost.GsSetString(Back, "primary-color", "rgb(" & CStr(Color[iColour].Red) & "," & CStr(Color[iColour].Green) & "," & CStr(Color[iColour].Blue) & ")")
 
 End
@@ -425,6 +557,10 @@ Private Sub Combo(hRow As Panel, sEvent As String, sNames As String, sValues As 
       hCombo = New ComboBox(hRow) As "Hint"
     Case "Place"
       hCombo = New ComboBox(hRow) As "Place"
+    Case "Screen"
+      hCombo = New ComboBox(hRow) As "Screen"
+    Case "Picture"
+      hCombo = New ComboBox(hRow) As "Picture"
   End Select
   hCombo.ReadOnly = True
   hCombo.Expand = True

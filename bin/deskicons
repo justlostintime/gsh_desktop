@@ -1,6 +1,6 @@
 #!/usr/bin/env -S gsh -u --
 ' deskicons: the desktop of the gsh desktop. One window under all the others, across every screen, with the
-' background (MATE's background settings) and an icon for each file in your Desktop folder, plus Computer, Home,
+' background (MATE's background settings, a picture of its own for any screen) and an icon for each file in your Desktop folder, plus Computer, Home,
 ' Network and Trash. It replaces caja's desktop in the gsh desktop session (caja's own desktop is turned off:
 ' org.mate.background show-desktop-icons).
 '
@@ -17,6 +17,11 @@
 '
 ' Places are kept in ~/.gshdesktop/config/deskicons.conf (Icons/Names, Icons/Places). The first time, the places
 ' caja had are taken over where they are on a screen and free.
+'
+' The background is MATE's (org.mate.background: a picture, how it is placed, a colour around it); a screen can have
+' a picture of its own, by its connector, in the same file: Picture/<connector> (a file, or "none": only the colour)
+' and Placed/<connector> (wallpaper, centered, scaled, stretched, zoom; empty: stretched), set on the gsh Settings
+' window's Appearance page. A screen with none of its own shows MATE's picture (spanned: its part of it).
 '
 ' The menus follow the desktop's colour mode (deskmode in the desktop's segment); the labels are light with a
 ' shadow, as on any background.
@@ -63,6 +68,7 @@ Private $iBackColor As Integer
 Private $iRootW As Integer
 Private $iRootH As Integer
 Private $aScreens As New Integer[][]                    ' x, y, w, h of each screen, the primary first
+Private $aConnectors As New String[]                    ' each screen's connector (HDMI-A-1...), in the same order
 Private $aStruts As New Integer[][]                     ' x, y, w, h the docks keep
 Private $sLayout As String                              ' screens and struts as text: lay out again when it changes
 
@@ -205,6 +211,7 @@ Private Sub ReadLayout() As Boolean
   Dim iWin As Integer
 
   $aScreens = New Integer[][]
+  $aConnectors = New String[]
   Try Exec ["xrandr", "--listmonitors"] To sOut
   For Each sLine In Split(sOut, "\n")
     aField = Split(Trim(sLine), " ", "", True)
@@ -214,11 +221,16 @@ Private Sub ReadLayout() As Boolean
     aRect = [CInt(aSize[4]), CInt(aSize[5]), CInt(aSize[0]), CInt(aSize[2])]
     If InStr(aField[1], "*") Then
       $aScreens.Add(aRect, 0)
+      $aConnectors.Add(aField[aField.Max], 0)
     Else
       $aScreens.Add(aRect)
+      $aConnectors.Add(aField[aField.Max])
     Endif
   Next
-  If $aScreens.Count = 0 Then $aScreens.Add([0, 0, Screens[0].Width, Screens[0].Height])
+  If $aScreens.Count = 0 Then
+    $aScreens.Add([0, 0, Screens[0].Width, Screens[0].Height])
+    $aConnectors.Add("")
+  Endif
   $iRootW = 0
   $iRootH = 0
   For Each aRect In $aScreens
@@ -261,55 +273,45 @@ End
 
 ' ---------------------------------------------------------------- the background
 
-'' MATE's background settings: a colour, and a picture placed as picture-options says
+'' MATE's background settings: a colour, and a picture placed as picture-options says; a screen with a picture of its
+'' own (Picture/<connector>, Placed/<connector> in deskicons.conf) shows that one
 Private Sub LoadBackground()
 
-  Dim sFile, sOption As String
-  Dim hPicture, hScaled As Image
+  Dim sFile, sOption, sOwn, sOwnPlaced As String
+  Dim cPictures As New Collection
   Dim aRect As Integer[]
-  Dim fScale As Float
-  Dim iW, iH, iX, iY As Integer
+  Dim bAny As Boolean
+  Dim i As Integer
 
   $iBackColor = ParseColor(GSetting("org.mate.background", "primary-color"))
   sFile = GSetting("org.mate.background", "picture-filename")
   sOption = GSetting("org.mate.background", "picture-options")
+  If sOption = "none" Or Not Exist(sFile) Then sFile = ""
   $hBack = Null
-  If sFile And If sOption <> "none" And If Exist(sFile) Then Try hPicture = Image.Load(sFile)
-  If hPicture Then
+  bAny = sFile <> ""
+  For i = 0 To $aScreens.Max
+    If $hConf["Picture/" & $aConnectors[i], ""] Then bAny = True
+  Next
+  If bAny Then
     $hBack = New Image($iRootW, $iRootH, $iBackColor)
     Paint.Begin($hBack)
-    If sOption = "spanned" Then
-      Paint.DrawImage(hPicture, 0, 0, $iRootW, $iRootH)
-    Else
-      For Each aRect In $aScreens
-        Paint.Save()
-        Paint.Rectangle(aRect[0], aRect[1], aRect[2], aRect[3])
-        Paint.Clip()
-        Select Case sOption
-          Case "wallpaper"                              ' tiled
-            For iY = aRect[1] To aRect[1] + aRect[3] Step hPicture.Height
-              For iX = aRect[0] To aRect[0] + aRect[2] Step hPicture.Width
-                Paint.DrawImage(hPicture, iX, iY)
-              Next
-            Next
-          Case "centered"
-            Paint.DrawImage(hPicture, aRect[0] + (aRect[2] - hPicture.Width) \ 2, aRect[1] + (aRect[3] - hPicture.Height) \ 2)
-          Case "stretched"
-            Paint.DrawImage(hPicture, aRect[0], aRect[1], aRect[2], aRect[3])
-          Case Else                                     ' zoom (fills, cut), scaled (whole picture)
-            If sOption = "scaled" Then
-              fScale = Min(aRect[2] / hPicture.Width, aRect[3] / hPicture.Height)
-            Else
-              fScale = Max(aRect[2] / hPicture.Width, aRect[3] / hPicture.Height)
-            Endif
-            iW = CInt(hPicture.Width * fScale)
-            iH = CInt(hPicture.Height * fScale)
-            hScaled = hPicture.Stretch(iW, iH)
-            Paint.DrawImage(hScaled, aRect[0] + (aRect[2] - iW) \ 2, aRect[1] + (aRect[3] - iH) \ 2)
-        End Select
-        Paint.Restore()
-      Next
+    If sFile And If sOption = "spanned" Then
+      If Picture(cPictures, sFile) Then Paint.DrawImage(cPictures[sFile], 0, 0, $iRootW, $iRootH)
     Endif
+    For i = 0 To $aScreens.Max
+      aRect = $aScreens[i]
+      sOwn = $hConf["Picture/" & $aConnectors[i], ""]
+      sOwnPlaced = $hConf["Placed/" & $aConnectors[i], ""]
+      If sOwn = "none" Then                             ' this screen: only the colour
+        Paint.FillRect(aRect[0], aRect[1], aRect[2], aRect[3], $iBackColor)
+      Else If sOwn Then
+        If Not sOwnPlaced Or sOwnPlaced = "spanned" Or sOwnPlaced = "none" Then sOwnPlaced = "stretched"
+        Paint.FillRect(aRect[0], aRect[1], aRect[2], aRect[3], $iBackColor)
+        If Picture(cPictures, sOwn) Then PlacePicture(cPictures[sOwn], sOwnPlaced, aRect)
+      Else If sFile And If sOption <> "spanned" Then
+        If Picture(cPictures, sFile) Then PlacePicture(cPictures[sFile], sOption, aRect)
+      Endif
+    Next
     Paint.End()
   Endif
   If $hWin Then
@@ -317,6 +319,56 @@ Private Sub LoadBackground()
     $hArea.Background = $iBackColor
     $hArea.Refresh()
   Endif
+
+End
+
+'' A picture loaded once (False when it cannot be)
+Private Sub Picture(cPictures As Collection, sFile As String) As Boolean
+
+  Dim hPicture As Image
+
+  If cPictures.Exist(sFile) Then Return True
+  If Not Exist(sFile) Then Return False
+  Try hPicture = Image.Load(sFile)
+  If Not hPicture Then Return False
+  cPictures[sFile] = hPicture
+  Return True
+
+End
+
+'' A picture on one screen, placed as picture-options says (wallpaper: tiled)
+Private Sub PlacePicture(hPicture As Image, sOption As String, aRect As Integer[])
+
+  Dim hScaled As Image
+  Dim fScale As Float
+  Dim iW, iH, iX, iY As Integer
+
+  Paint.Save()
+  Paint.Rectangle(aRect[0], aRect[1], aRect[2], aRect[3])
+  Paint.Clip()
+  Select Case sOption
+    Case "wallpaper"                                    ' tiled
+      For iY = aRect[1] To aRect[1] + aRect[3] Step hPicture.Height
+        For iX = aRect[0] To aRect[0] + aRect[2] Step hPicture.Width
+          Paint.DrawImage(hPicture, iX, iY)
+        Next
+      Next
+    Case "centered"
+      Paint.DrawImage(hPicture, aRect[0] + (aRect[2] - hPicture.Width) \ 2, aRect[1] + (aRect[3] - hPicture.Height) \ 2)
+    Case "stretched"
+      Paint.DrawImage(hPicture, aRect[0], aRect[1], aRect[2], aRect[3])
+    Case Else                                           ' zoom (fills, cut), scaled (whole picture)
+      If sOption = "scaled" Then
+        fScale = Min(aRect[2] / hPicture.Width, aRect[3] / hPicture.Height)
+      Else
+        fScale = Max(aRect[2] / hPicture.Width, aRect[3] / hPicture.Height)
+      Endif
+      iW = CInt(hPicture.Width * fScale)
+      iH = CInt(hPicture.Height * fScale)
+      hScaled = hPicture.Stretch(iW, iH)
+      Paint.DrawImage(hScaled, aRect[0] + (aRect[2] - iW) \ 2, aRect[1] + (aRect[3] - iH) \ 2)
+  End Select
+  Paint.Restore()
 
 End
 
@@ -1970,6 +2022,7 @@ Public Sub Application_Signal(iSignal As Integer)
     $hConf.Reload()
     iSize = $hConf["Icons/Size", 48]
     If iSize <> $iIconSize Then Resize(iSize)
+    LoadBackground()                                    ' (a screen's own picture may have changed)
     Return
   Endif
   Finish()

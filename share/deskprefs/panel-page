@@ -20,7 +20,7 @@ Private $aSides As New String[]
 Private $hScreen As ComboBox
 Private $hSide As ComboBox
 Private $hBack As ComboBox
-Private $hColour As ColorButton
+Private $hColour As Panel                               ' the host's colour box
 Private $hClock As ComboBox
 Private $hOwn As TextBox
 Private $hTell As Timer                                 ' the panel is told once changes stop for a moment
@@ -65,7 +65,7 @@ Public Sub Build(hHost As Object)
   $hBack.ReadOnly = True
   $hBack.Expand = True
   $hBack.List = ["The colour mode's", "The programs' theme", "A colour of its own"]
-  $hColour = New ColorButton(hRow) As "Colour"
+  $hColour = hHost.ColourBox(hRow, &H303030)
   $hColour.Width = 90
   iBack = hConf["Panel/Background", -1]
   Select Case iBack
@@ -75,7 +75,7 @@ Public Sub Build(hHost As Object)
       $hBack.Index = 1
     Case Else
       $hBack.Index = 2
-      $hColour.Value = iBack
+      hHost.SetColour($hColour, iBack)
   End Select
   $hColour.Visible = $hBack.Index = 2
 
@@ -211,15 +211,15 @@ Public Sub Back_Click()
     Case 1
       Store("Panel/Background", -2)
     Case Else
-      Store("Panel/Background", $hColour.Value)
+      Store("Panel/Background", $hHost.ColourOf($hColour))
   End Select
 
 End
 
-Public Sub Colour_Change()
+Public Sub Colour_Change(iColour As Integer)
 
   If $bFilling Then Return
-  Store("Panel/Background", $hColour.Value)
+  Store("Panel/Background", iColour)
 
 End
 
