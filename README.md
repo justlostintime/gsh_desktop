@@ -75,6 +75,12 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   warns when a disk is nearly full (MATE's settings: under 5 % and under 2 GB free; each disk read by its own `df`,
   so a hung network share holds up nothing else; buttons Examine, Empty Trash, Ignore) and trims
   `~/.cache/thumbnails` hourly (older than 180 days, then over 512 MB); `--run housekeeping Disks`, `Thumbnails`.
+  The `automount` plugin mounts drives when they are plugged in (USB sticks, SD cards, external disks: every
+  partition that can be mounted, not those udisks2 marks to be ignored) through udisks2, each announced for 30 s
+  with Open and Eject (Eject unmounts every partition of the drive, then powers it off); the drives already plugged
+  in at login are mounted without a notification. Each may also be opened in the default file manager. Its own
+  settings, set in the gsh Settings window: `automount/Mount`, `Open`, `AtLogin`, `AtLoginOpen`;
+  `--run automount Drives` lists what it would mount.
   Started 1 s after login.
 - `bin/deskcolors` - the colours of a GTK theme as GTK draws them (`GTK_THEME=Adwaita:dark deskcolors`), one
   `NAME #rrggbb` line each, with the names of the X resources templates; the xrdb plugin uses it.
@@ -83,6 +89,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   primary, exact position. Apply sets the layout with xrandr and asks to keep it; with no answer in 15 s the layout
   before comes back. Identify shows each screen's name on it. Opened from the panel's right click (Displays…) or
   Displays under Preferences in the menu; desksettings' display plugin remembers what it sets.
+- `bin/deskprefs` - the gsh Settings window: a list of pages, each change taking effect at once. Its first page,
+  Drives: mount drives when they are plugged in, and open them in the default file manager; the same for the drives
+  already plugged in at login (the automount plugin's settings). gsh Settings in the menu.
 - `bin/deskwin` - window actions, straight through X11 (deskd does not have to run):
   `list`, `activate`, `close`, `minimize|maximize|fullscreen|sticky|shade <window> [on|off|toggle]`,
   `move <window> x y [w h]`, `resize <window> w h`, `send <window> <workspace>`, `workspace [n]`,
@@ -351,6 +360,9 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
 - deskpolkit: tested as the agent of one test process (polkit's call received, a password accepted, a withdrawn
   request closing the box, Cancel refusing, `-q`), then as the session's agent from a login: Synaptic's password
   asked and accepted. A wrong password's second try not yet tried by the user.
+- automount: the stick in use here mounted at a restart (no notification) and when plugged in (opened, the
+  notification's Eject unmounted and powered it off). gsh Settings: the Drives page tried by the user; a change
+  there reaching the running plugin not yet tried.
 - Not packaged yet, and not part of the gsh package.
 
 
