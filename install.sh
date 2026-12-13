@@ -15,8 +15,7 @@
 #                                   (these two when turned on in the accessibility settings)
 #   share/desksettings/*         -> ~/.local/share/gsh-desktop/desksettings: desksettings' plugins
 #   share/applications/*.desktop -> ~/.local/share/applications: menu entries (Screensaver, Displays), and the
-#                                   window manager and file manager desksession starts (its Session/Required): deskwm,
-#                                   and caja without its desktop
+#                                   window manager desksession starts (its Session/Required): deskwm
 #   share/dbus/*.service         -> ~/.local/share/dbus-1/services: D-Bus starts the notification pop-ups at the
 #                                   first notification: desknotify in the gsh desktop session, MATE's in the MATE one
 #   share/xdg-desktop-portal/*   -> ~/.config/xdg-desktop-portal: which portals answer for the desktop name GSH

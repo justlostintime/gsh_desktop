@@ -8,7 +8,7 @@
 ' $XDG_CONFIG_DIRS/autostart, /etc/xdg/autostart: one of a name, the first found) that apply to this desktop
 ' (OnlyShowIn, NotShowIn against $XDG_CURRENT_DESKTOP; not Hidden, not turned off; TryExec there; AutostartCondition
 ' GSettings, if-exists, unless-exists), and the session's required components, desktop entries in the applications
-' folders (Session/Required: the window manager and the file manager). An entry's delay starts it that much later;
+' folders (Session/Required: the window manager). An entry's delay starts it that much later;
 ' one marked AutoRestart is started again when it ends (unless it ended well within 5 s of its start), at most 3
 ' times a minute. The desktop's name is GSH (the login file's DesktopNames): entries for other desktops only, such as
 ' MATE's own programs, do not start; the gsh desktop's own entries say OnlyShowIn=GSH. Each runs in the home folder with DESKTOP_AUTOSTART_ID, so it can
@@ -32,7 +32,7 @@
 '
 ' Settings, ~/.gshdesktop/config/desksession.conf:
 '   Session/Required        the required components, desktop entry names with commas
-'                           (gsh-window-manager.desktop,gsh-file-manager.desktop)
+'                           (gsh-window-manager.desktop)
 '   Session/Skip            startup entries never started, names with commas (nm-applet.desktop: the panel's
 '                           network button does its work; its entry is for every desktop but KDE and GNOME)
 ' Log: ~/.gshdesktop/desksession.log (each program started, ended, restarted, registered; the end).
@@ -164,7 +164,7 @@ Private Sub LoadApps()
     Next
   Next
 
-  For Each sName In Split($hConf["Session/Required", "gsh-window-manager.desktop,gsh-file-manager.desktop"], ",", "", True)
+  For Each sName In Split($hConf["Session/Required", "gsh-window-manager.desktop"], ",", "", True)
     sFile = FindApplication(sName)
     If Not sFile Then
       Problem("required component not found: " & sName)
@@ -349,7 +349,13 @@ Private Sub Launch(hApp As SmApp)
   hApp.StartupId = Hex$(Rand(0, &H7FFFFFFF), 8) & Hex$(Rand(0, &H7FFFFFFF), 8) & Hex$(Rand(0, &H7FFFFFFF), 8)
   aCmd = ["env", "-C", User.Home, "DESKTOP_AUTOSTART_ID=" & hApp.StartupId]
   aCmd.Insert(hApp.Args)
-  Try hProcess = Exec aCmd As "App"
+  ' The keyring answers with the variables programs need (SSH_AUTH_SOCK=...): read, set for the programs after it.
+  ' A keyring still running from the last login does not tell the session itself, only this answer does
+  If File.Name(hApp.Args[0]) = "gnome-keyring-daemon" Then
+    Try hProcess = Exec aCmd For Read As "App"
+  Else
+    Try hProcess = Exec aCmd As "App"
+  Endif
   If Error Then
     Problem("could not start " & hApp.Name & ": " & Error.Text)
     Return
@@ -360,6 +366,25 @@ Private Sub Launch(hApp As SmApp)
   hApp.Started = Timer
   $cByPid[CStr(hApp.Pid)] = hApp
   Note("started " & hApp.Name & " (pid " & CStr(hApp.Pid) & "): " & hApp.Args.Join(" "))
+
+End
+
+'' A line of the keyring's answer: NAME=value
+Public Sub App_Read()
+
+  Dim sLine, sName As String
+  Dim iPos As Integer
+
+  Line Input #Last, sLine
+  iPos = InStr(sLine, "=")
+  If iPos < 2 Then Return
+  sName = Left(sLine, iPos - 1)
+  If sName Not Match "^[A-Z_]+$" Then Return
+  If Env[sName] = Mid(sLine, iPos + 1) Then Return
+  Setenv(sName, Mid(sLine, iPos + 1))
+
+Catch
+  Problem("error: " & Error.Text & " in App_Read")
 
 End
 

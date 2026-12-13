@@ -1,8 +1,8 @@
 #!/usr/bin/env -S gsh -u --
 ' deskicons: the desktop of the gsh desktop. One window under all the others, across every screen, with the
 ' background (MATE's background settings) and an icon for each file in your Desktop folder, plus Computer, Home,
-' Network and Trash. It replaces caja's desktop in the gsh desktop session, where the session starts caja with
-' --no-desktop (share/applications/gsh-file-manager.desktop); caja stays as the file manager.
+' Network and Trash. It replaces caja's desktop in the gsh desktop session (caja's own desktop is turned off:
+' org.mate.background show-desktop-icons).
 '
 ' Usage:  deskicons [segment]     run it
 '         deskicons -q [segment]  stop it
