@@ -746,6 +746,12 @@ Class AuthBox
 
   Public Request As AuthRequest
 
+  Private Const BoxWidth As Integer = 500               ' the box: its width, margin, rows, labels' width
+  Private Const Pad As Integer = 16
+  Private Const RowHeight As Integer = 28
+  Private Const ButtonHeight As Integer = 30
+  Private Const LabelWidth As Integer = 80
+
   Private $hWin As Window
   Private $hWho As ComboBox
   Private $hPrompt As Label
@@ -759,13 +765,16 @@ Class AuthBox
   Private $bDone As Boolean
   Private $bFailed As Boolean
   Private $bReady As Boolean                            ' built: a ComboBox raises Click as its first item is chosen
+  Private $hTop As Panel
+  Private $hTitle As Label
+  Private $hMessage As TextLabel
+  Private $hProgram As TextLabel
 
   Public Sub _new(hReq As AuthRequest, aColours As Integer[])
 
-    Dim hTop, hRow, hText, hButtons, hSpring As Panel
+    Dim hRow, hText, hButtons, hSpring As Panel
     Dim hIcon As PictureBox
-    Dim hTitle, hLabel As Label
-    Dim hMessage, hProgram As TextLabel
+    Dim hLabel As Label
     Dim sName As String
     Dim hPicture As Picture
 
@@ -777,50 +786,46 @@ Class AuthBox
     $hWin.Stacking = Window.Above
     $hWin.Sticky = True
     $hWin.Arrangement = Arrange.Vertical
-    $hWin.Padding = 28                                  ' room left and right of the text
+    $hWin.Padding = Pad
     $hWin.Spacing = True
     $hWin.Background = aColours[0]
     $hWin.Foreground = aColours[1]
-    $hWin.Resize(520, 320)
+    $hWin.Width = BoxWidth
 
-    hTop = New Panel($hWin)                             ' takes the room the rows below leave
-    hTop.Arrangement = Arrange.Horizontal
-    hTop.Spacing = True
-    hTop.Expand = True
-    hIcon = New PictureBox(hTop)
+    $hTop = New Panel($hWin)                            ' its height: the texts', measured (Fit)
+    $hTop.Arrangement = Arrange.Horizontal
+    $hTop.Spacing = True
+    hIcon = New PictureBox($hTop)
     hIcon.Resize(48, 48)
     hIcon.Alignment = Align.Top
     Try hPicture = Stock["48/lock"]
     If hPicture Then hIcon.Picture = hPicture
-    hText = New Panel(hTop)
+    hText = New Panel($hTop)
     hText.Expand = True
     hText.Arrangement = Arrange.Vertical
-    hTitle = New Label(hText)
-    hTitle.Text = "Authentication required"
-    hTitle.Font = Font["Bold,+2"]
-    hTitle.Height = 28
-    hTitle.Foreground = aColours[1]
-    hMessage = New TextLabel(hText)
-    hMessage.Text = hReq.Message
-    hMessage.Wrap = True
-    hMessage.Alignment = Align.TopLeft
-    hMessage.Expand = True
-    hMessage.Foreground = aColours[1]
-    hProgram = New TextLabel(hText)
-    hProgram.Text = "Program: " & hReq.Program() & "\nAction: " & hReq.Action
-    hProgram.Wrap = True
-    hProgram.Alignment = Align.TopLeft
-    hProgram.Height = 44
-    hProgram.Foreground = aColours[2]
-    hProgram.Font = Font["-1"]
+    $hTitle = New Label(hText)
+    $hTitle.Text = "Authentication required"
+    $hTitle.Font = Font["Bold,+2"]
+    $hTitle.Foreground = aColours[1]
+    $hMessage = New TextLabel(hText)
+    $hMessage.Text = Html$(hReq.Message)
+    $hMessage.Wrap = True
+    $hMessage.Alignment = Align.TopLeft
+    $hMessage.Foreground = aColours[1]
+    $hProgram = New TextLabel(hText)
+    $hProgram.Text = Html$("Program: " & hReq.Program()) & "<br>" & Html$("Action: " & hReq.Action)
+    $hProgram.Wrap = True
+    $hProgram.Alignment = Align.TopLeft
+    $hProgram.Foreground = aColours[2]
+    $hProgram.Font = Font["-1"]
 
     hRow = New Panel($hWin)
     hRow.Arrangement = Arrange.Horizontal
     hRow.Spacing = True
-    hRow.Height = 30
+    hRow.Height = RowHeight
     hLabel = New Label(hRow)
     hLabel.Text = "As"
-    hLabel.Width = 90
+    hLabel.Width = LabelWidth
     hLabel.Foreground = aColours[1]
     If hReq.Users.Count > 1 Then
       $hWho = New ComboBox(hRow) As "Who"
@@ -844,10 +849,10 @@ Class AuthBox
     hRow = New Panel($hWin)
     hRow.Arrangement = Arrange.Horizontal
     hRow.Spacing = True
-    hRow.Height = 30
+    hRow.Height = RowHeight
     $hPrompt = New Label(hRow)
     $hPrompt.Text = "Password"
-    $hPrompt.Width = 90
+    $hPrompt.Width = LabelWidth
     $hPrompt.Foreground = aColours[1]
     $hField = New TextBox(hRow) As "Field"
     $hField.Password = True
@@ -859,13 +864,13 @@ Class AuthBox
     $hInfo = New TextLabel($hWin)
     $hInfo.Wrap = True
     $hInfo.Alignment = Align.TopLeft
-    $hInfo.Height = 22
     $hInfo.Foreground = aColours[5]
+    $hInfo.Visible = False                              ' only when it says something (ShowInfo)
 
     hButtons = New Panel($hWin)
     hButtons.Arrangement = Arrange.Horizontal
     hButtons.Spacing = True
-    hButtons.Height = 32
+    hButtons.Height = ButtonHeight
     hSpring = New Panel(hButtons)
     hSpring.Expand = True
     $hCancel = New Button(hButtons) As "Cancel"
@@ -882,11 +887,45 @@ Class AuthBox
     $hOk.Background = aColours[3]
     $hOk.Foreground = aColours[1]
 
+    Fit()
     Place()
     $bReady = True
     $hWin.Show
     $hWin.Activate
     StartHelper()
+
+  End
+
+  '' As tall as what it shows: the texts measured at the width they wrap to
+  Private Sub Fit()
+
+    Dim iSpace As Integer = Desktop.Scale
+    Dim iTextWidth As Integer = BoxWidth - 2 * Pad - 48 - iSpace
+    Dim iInner As Integer = BoxWidth - 2 * Pad
+    Dim iTop, iHeight As Integer
+
+    $hTitle.Height = $hTitle.Font.Height + 2
+    $hMessage.Height = $hMessage.Font.RichTextHeight($hMessage.Text, iTextWidth) + 2
+    $hProgram.Height = $hProgram.Font.RichTextHeight($hProgram.Text, iTextWidth) + 2
+    iTop = Max(48, $hTitle.Height + $hMessage.Height + $hProgram.Height)
+    $hTop.Height = iTop
+    iHeight = 2 * Pad + iTop + 2 * RowHeight + ButtonHeight + 3 * iSpace
+    If $hInfo.Visible Then
+      $hInfo.Height = $hInfo.Font.RichTextHeight($hInfo.Text, iInner) + 2
+      iHeight += $hInfo.Height + iSpace
+    Endif
+    $hWin.Height = iHeight
+
+  End
+
+  '' The red line under the password: shown only with something to say
+  Private Sub ShowInfo(sText As String)
+
+    Dim bWas As Boolean = $hInfo.Visible
+
+    $hInfo.Text = Html$(sText)
+    $hInfo.Visible = sText <> ""
+    If bWas <> $hInfo.Visible Or If $hInfo.Visible Then Fit()
 
   End
 
@@ -972,15 +1011,15 @@ Catch
       $hField.Enabled = True
       $hOk.Enabled = True
       $hField.SetFocus
-      If Not $bFailed Then $hInfo.Text = ""
+      If Not $bFailed Then ShowInfo("")
       $bFailed = False
     Else If sLine Begins "PAM_ERROR_MSG " Or If sLine Begins "PAM_TEXT_INFO " Then
-      $hInfo.Text = Trim(Mid(sLine, InStr(sLine, " ") + 1))
+      ShowInfo(Trim(Mid(sLine, InStr(sLine, " ") + 1)))
     Else If sLine = "SUCCESS" Then
       Request.AnsweredAs = Who()
       Finish(True)
     Else If sLine = "FAILURE" Then
-      $hInfo.Text = "That did not work. Try again."
+      ShowInfo("That did not work. Try again.")
       $hField.Text = ""
       $bFailed = True
       StartHelper()                                     ' a new try with the same request
@@ -995,7 +1034,7 @@ Catch
     $hField.Text = ""
     $hField.Enabled = False
     $hOk.Enabled = False
-    $hInfo.Text = ""
+    ShowInfo("")
 Catch
     MMain.Note("error in the box: " & Error.Text & " (" & Error.Where & ")")
     Finish(False)
@@ -1014,7 +1053,7 @@ Catch
     $hField.Text = ""
     $hField.Enabled = False
     $hOk.Enabled = False
-    $hInfo.Text = ""
+    ShowInfo("")
     StartHelper()
 Catch
     MMain.Note("error in the box: " & Error.Text & " (" & Error.Where & ")")
