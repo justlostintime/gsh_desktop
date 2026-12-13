@@ -763,7 +763,7 @@ End
 Private Sub PropertyNotify(iWin As Long, iAtom As Long)
 
   Dim hClient As Client
-  Dim sName As String
+  Dim sName, sKind As String
 
   If iWin = $iRoot Then Return
   If Not $cClients.Exist(CStr(iWin)) Then Return
@@ -782,6 +782,14 @@ Private Sub PropertyNotify(iWin As Long, iAtom As Long)
     Case "_NET_WM_STRUT", "_NET_WM_STRUT_PARTIAL"
       ReadStrut(hClient)
       WorkAreas()
+    Case "_NET_WM_WINDOW_TYPE"                          ' a panel shown first, then made a dock: taken again as one
+      sKind = hClient.Kind
+      ReadKind(hClient)
+      If (sKind = "dock" Or sKind = "desktop") <> (hClient.Kind = "dock" Or hClient.Kind = "desktop") Then
+        Note("type of " & Hex$(iWin) & " now " & hClient.Kind & ": taken again")
+        Unmanage(hClient, False)
+        Manage(iWin, False)
+      Endif
     Case "WM_TRANSIENT_FOR"
       ReadTransient(hClient)
     Case "_NET_WM_ICON"
@@ -912,6 +920,13 @@ Private Sub Manage(iWin As Long, bStarting As Boolean)
   XAddToSaveSet($pDisplay, iWin)
   XReparentWindow($pDisplay, iWin, hClient.Frame, hClient.L, hClient.T)
   XSelectInput($pDisplay, iWin, PropertyChangeMask Or StructureNotifyMask Or FocusChangeMask)
+  ReadKind(hClient)                                     ' again: a type set before we listened (the panel) is missed
+  If hClient.Kind = "dock" Or hClient.Kind = "desktop" Then
+    Note("type of " & Hex$(iWin) & " now " & hClient.Kind & ": taken again")
+    Unmanage(hClient, False)
+    Manage(iWin, False)
+    Return
+  Endif
   GrabMoveButtons(hClient)
   GrabClick(hClient)
   XMapWindow($pDisplay, iWin)
@@ -1209,6 +1224,13 @@ Private Sub ReadStrut(hClient As Client)
   If hClient.Strut Then
     If hClient.Strut[0] + hClient.Strut[1] + hClient.Strut[2] + hClient.Strut[3] = 0 Then hClient.Strut = Null
   Endif
+  If hClient.Kind = "dock" Then
+    If hClient.Strut Then
+      Note("strip of " & Hex$(hClient.Win) & ": left " & CStr(hClient.Strut[0]) & ", right " & CStr(hClient.Strut[1]) & ", top " & CStr(hClient.Strut[2]) & ", bottom " & CStr(hClient.Strut[3]))
+    Else
+      Note("strip of " & Hex$(hClient.Win) & ": none")
+    Endif
+  Endif
 
 End
 
@@ -1437,6 +1459,7 @@ Private Sub WorkAreas()
     aArea.Add($iRootH - iT - iB)
   Next
   SetLongs($iRoot, Atom("_NET_WORKAREA"), Atom("CARDINAL"), aArea)
+  If aArea.Count >= 4 Then Note("work area " & CStr(aArea[0]) & "," & CStr(aArea[1]) & " " & CStr(aArea[2]) & "x" & CStr(aArea[3]))
   For Each hClient In $aManaged
     If hClient.Fullscreen Then
       aWork = $aMonitors[MonitorAt(hClient.X + hClient.W \ 2, hClient.Y + hClient.H \ 2)]
