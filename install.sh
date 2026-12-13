@@ -100,4 +100,5 @@ for f in share/xsessions/*.desktop; do                   # each choice at the lo
 done
 echo "log out and choose \"gsh desktop\" or \"MATE\" at the login screen; the window list starts when you run it: $BIN/desklist &"
 command -v xrandr > /dev/null || echo "note: the Displays window (deskdisplay) and the screen layout need xrandr: sudo apt install x11-xserver-utils"
+command -v picom > /dev/null || echo "note: the gsh desktop's compositor is picom: sudo apt install picom"
 command -v xsecurelock > /dev/null || echo "note: the gsh desktop locks the screen with xsecurelock: sudo apt install xsecurelock"
