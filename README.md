@@ -362,7 +362,7 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
   asked and accepted. A wrong password's second try not yet tried by the user.
 - automount: the stick in use here mounted at a restart (no notification) and when plugged in (opened, the
   notification's Eject unmounted and powered it off). gsh Settings: the Drives page tried by the user; a change
-  there reaching the running plugin not yet tried.
+  there reaches the running plugin (Open ticked, the stick plugged in: it opened).
 - Not packaged yet, and not part of the gsh package.
 
 
