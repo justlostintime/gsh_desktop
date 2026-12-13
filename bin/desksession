@@ -134,7 +134,7 @@ Private Sub LoadApps()
   Dim hApp As SmApp
 
   aDirs.Add(ConfigHome() &/ "autostart")
-  For Each sDir In Split(If(Env["XDG_CONFIG_DIRS"], Env["XDG_CONFIG_DIRS"], "/etc/xdg"), ":", "", True)
+  For Each sDir In Split(EnvOr("XDG_CONFIG_DIRS", "/etc/xdg"), ":", "", True)
     aDirs.Add(sDir &/ "autostart")
   Next
   For Each sDir In aDirs
@@ -207,7 +207,7 @@ End
 '' Why an autostart entry is not for this session, or ""
 Private Sub Excluded(cEntry As Collection) As String
 
-  Dim aDesktops As String[] = Split(If(Env["XDG_CURRENT_DESKTOP"], Env["XDG_CURRENT_DESKTOP"], "MATE"), ":", "", True)
+  Dim aDesktops As String[] = Split(EnvOr("XDG_CURRENT_DESKTOP", "MATE"), ":", "", True)
   Dim sList, sName, sTry, sCondition As String
   Dim bFound As Boolean
 
@@ -437,6 +437,7 @@ Public Sub RegisterClient(sAppId As String, sStartupId As String) As String
 
   Dim hClient As New SmClient
   Dim hApp As SmApp
+  Dim sName As String
 
   Inc $iClients
   hClient.Path = BusPath &/ "Client" & CStr($iClients)
@@ -453,7 +454,9 @@ Public Sub RegisterClient(sAppId As String, sStartupId As String) As String
   Next
   DBus.Register(hClient, hClient.Path, ["org.gnome.SessionManager.Client", ClientIface])
   $cClients[hClient.Path] = hClient
-  Note("registered: " & If(hClient.AppId, hClient.AppId, "?") & " as " & hClient.Path & " (" & Caller & ")")
+  sName = hClient.AppId
+  If Not sName Then sName = "?"
+  Note("registered: " & sName & " as " & hClient.Path & " (" & Caller & ")")
   Emit(BusPath, BusName, "ClientAdded", "o", [hClient.Path])
   If $iPhase >= 0 And If $iPhase <= 4 Then Phase_Timer()
   Return hClient.Path
@@ -594,7 +597,10 @@ End
 '' Logout (mode 0: ask first; 1: no question; 2: whatever holds it back), shutdown, reboot
 Public Sub Request(sWhat As String, iMode As Integer)
 
-  Note("asked: " & sWhat & If(iMode, " (mode " & CStr(iMode) & ")", "") & " by " & Caller)
+  Dim sMode As String
+
+  If iMode Then sMode = " (mode " & CStr(iMode) & ")"
+  Note("asked: " & sWhat & sMode & " by " & Caller)
   If iMode = 0 Then
     If AskMenu() Then Return
   Endif
@@ -636,7 +642,11 @@ Public Sub EndSession(sAfter As String, bForce As Boolean)
   Endif
   $bEnding = True
   $sAfter = sAfter
-  Note("ending the session (" & sAfter & If(bForce, ", forced", "") & ")")
+  If bForce Then
+    Note("ending the session (" & sAfter & ", forced)")
+  Else
+    Note("ending the session (" & sAfter & ")")
+  Endif
   For Each hDelay In $aDelays
     hDelay.Stop()
   Next
@@ -663,14 +673,18 @@ Private Sub Step(iStep As Integer)
 
   Dim hClient As SmClient
   Dim hApp As SmApp
-  Dim iFlags As Integer = If(iStep = 2 And $iEndStep <> 1, 1, 0)   ' forceful when nothing was asked before
+  Dim iFlags As Integer
+  Dim sSignal As String = "EndSession"
+
+  If iStep = 2 And $iEndStep <> 1 Then iFlags = 1         ' forceful when nothing was asked before
+  If iStep = 1 Then sSignal = "QueryEndSession"
 
   $iEndStep = iStep
   Select Case iStep
     Case 1, 2
       For Each hClient In $cClients
         hClient.Answered = False
-        Emit(hClient.Path, ClientIface, If(iStep = 1, "QueryEndSession", "EndSession"), "u", [iFlags])
+        Emit(hClient.Path, ClientIface, sSignal, "u", [iFlags])
       Next
       $fStepEnd = Timer + AnswerSeconds
     Case 3
@@ -709,7 +723,13 @@ Private Sub EndCheck()
     Case 1, 2
       For Each hClient In $cClients
         If Not hClient.Answered Then aWaiting.Add(hClient.AppId)
-        If $iEndStep = 1 And If hClient.Answered And If Not hClient.Agreed Then aRefused.Add(hClient.AppId & If(hClient.Reason, ": " & hClient.Reason, ""))
+        If $iEndStep = 1 And If hClient.Answered And If Not hClient.Agreed Then
+          If hClient.Reason Then
+            aRefused.Add(hClient.AppId & ": " & hClient.Reason)
+          Else
+            aRefused.Add(hClient.AppId)
+          Endif
+        Endif
       Next
       If aWaiting.Count > 0 And If Timer < $fStepEnd Then Return
       If aWaiting.Count > 0 Then Note("no answer from " & aWaiting.Join(", "))
@@ -773,7 +793,11 @@ End
 
 Private Sub Finish()
 
-  Note("the session is over" & If($sAfter <> "logout", ": " & $sAfter, ""))
+  If $sAfter = "logout" Then
+    Note("the session is over")
+  Else
+    Note("the session is over: " & $sAfter)
+  Endif
   Emit(BusPath, BusName, "SessionOver", "", [])
   Try DBus.Session._ReleaseName(BusName)
   Select Case $sAfter
@@ -933,7 +957,7 @@ Private Sub FindApplication(sName As String) As String
   Dim sDir As String
 
   If Exist(DataHome() &/ "applications" &/ sName) Then Return DataHome() &/ "applications" &/ sName
-  For Each sDir In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share"), ":", "", True)
+  For Each sDir In Split(EnvOr("XDG_DATA_DIRS", "/usr/local/share:/usr/share"), ":", "", True)
     If Exist(sDir &/ "applications" &/ sName) Then Return sDir &/ "applications" &/ sName
   Next
 
@@ -944,7 +968,10 @@ Private Sub InPath(sProgram As String) As String
 
   Dim sDir As String
 
-  If InStr(sProgram, "/") Then Return If(Exist(sProgram), sProgram, "")
+  If InStr(sProgram, "/") Then
+    If Exist(sProgram) Then Return sProgram
+    Return ""
+  Endif
   For Each sDir In Split(Env["PATH"], ":", "", True)
     If Exist(sDir &/ sProgram) Then Return sDir &/ sProgram
   Next
@@ -953,13 +980,21 @@ End
 
 Private Sub ConfigHome() As String
 
-  Return If(Env["XDG_CONFIG_HOME"], Env["XDG_CONFIG_HOME"], User.Home &/ ".config")
+  Return EnvOr("XDG_CONFIG_HOME", User.Home &/ ".config")
 
 End
 
 Private Sub DataHome() As String
 
-  Return If(Env["XDG_DATA_HOME"], Env["XDG_DATA_HOME"], User.Home &/ ".local/share")
+  Return EnvOr("XDG_DATA_HOME", User.Home &/ ".local/share")
+
+End
+
+'' An environment variable, or the default when it is not set or empty
+Private Sub EnvOr(sName As String, sDefault As String) As String
+
+  If Env[sName] Then Return Env[sName]
+  Return sDefault
 
 End
 
