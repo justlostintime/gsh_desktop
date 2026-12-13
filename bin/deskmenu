@@ -862,7 +862,8 @@ Private Sub ReadAppDir(sDir As String, sPrefix As String, cApps As Collection)
 
 End
 
-'' [Name, Icon, Categories, search text, Comment] of a program to show; Null for one MATE's menu does not show
+'' [Name, Icon, Categories, search text, Comment] of a program to show; Null for one not shown in the gsh desktop or in MATE
+'' (the gsh desktop uses MATE's programs: its settings windows, caja)
 Private Sub AppEntry(sPath As String) As String[]
 
   Dim cKeys As Collection = EntryKeys(sPath)
@@ -875,13 +876,13 @@ Private Sub AppEntry(sPath As String) As String[]
   If InStr(";" & cKeys["Categories"], ";Screensaver;") Then Return
   If cKeys["OnlyShowIn"] Then
     For Each sDesktop In Split(cKeys["OnlyShowIn"], ";", "", True)
-      If sDesktop = "MATE" Then bShow = True
+      If sDesktop = "MATE" Or If sDesktop = "GSH" Then bShow = True
     Next
     If Not bShow Then Return
   Endif
   If cKeys["NotShowIn"] Then
     For Each sDesktop In Split(cKeys["NotShowIn"], ";", "", True)
-      If sDesktop = "MATE" Then Return
+      If sDesktop = "MATE" Or If sDesktop = "GSH" Then Return
     Next
   Endif
   sTry = cKeys["TryExec"]

@@ -11,8 +11,7 @@
 ' clipboard (keeps what you copied when the program closes), housekeeping (the low disk space warning, the
 ' thumbnail cleanup).
 '
-' It replaces mate-settings-daemon in the gsh desktop session, where that does not start (deskchoose: MATE's runs in
-' the MATE session only). Should it run all the same, each plugin waits while MATE's own for its area is on. Elsewhere: airplane mode (MATE's rfkill plugin) is the media-keys
+' It replaces mate-settings-daemon in the gsh desktop session, where that does not start (it is for MATE only: OnlyShowIn). Should it run all the same, each plugin waits while MATE's own for its area is on. Elsewhere: airplane mode (MATE's rfkill plugin) is the media-keys
 ' plugin's radio keys and deskpanel's switch; the background is deskicons'. Not done, of mate-settings-daemon's
 ' plugins (none in use here, 2026-12-11):
 '   a11y-keyboard   sticky, slow, bounce, mouse and toggle keys (XKB AccessX) from org.mate.accessibility-keyboard;

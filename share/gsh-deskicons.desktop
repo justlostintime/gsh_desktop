@@ -3,9 +3,10 @@
 Type=Application
 Name=gsh desktop icons
 Comment=The desktop of the gsh desktop: the background and the icons of your Desktop folder
-Exec=@BINDIR@/deskchoose --gsh @BINDIR@/deskicons
+Exec=@BINDIR@/deskicons
 Icon=gsh-desktop
 Terminal=false
+OnlyShowIn=GSH;
 X-MATE-Autostart-enabled=true
 X-MATE-Autostart-Delay=3
 X-GNOME-Autostart-enabled=true

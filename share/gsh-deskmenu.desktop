@@ -3,9 +3,10 @@
 Type=Application
 Name=gsh desktop menu
 Comment=The applications menu of the gsh desktop, waiting in the background for the panel's logo
-Exec=@BINDIR@/deskchoose --gsh @BINDIR@/deskmenu --hidden
+Exec=@BINDIR@/deskmenu --hidden
 Icon=gsh-desktop
 Terminal=false
+OnlyShowIn=GSH;
 X-MATE-Autostart-enabled=true
 X-MATE-Autostart-Delay=5
 X-GNOME-Autostart-enabled=true

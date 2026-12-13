@@ -771,6 +771,7 @@ Private Sub ReadEntry(sPath As String) As Collection
   If Not cKeys["Exec"] Then Return
   If InStr(";" & cKeys["Categories"], ";Screensaver;") Then Return   ' not in MATE's menu either
   aShow = Split(Env["XDG_CURRENT_DESKTOP"], ":", "", True)
+  If aShow.Exist("GSH") And If Not aShow.Exist("MATE") Then aShow.Add("MATE")   ' the gsh desktop uses MATE's programs (settings windows, caja)
   If cKeys["OnlyShowIn"] Then
     For Each sDesktop In Split(cKeys["OnlyShowIn"], ";", "", True)
       If aShow.Exist(sDesktop) Then Break

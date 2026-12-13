@@ -3,9 +3,10 @@
 Type=Application
 Name=gsh desktop settings
 Comment=The settings daemon of the gsh desktop: the theme, fonts and cursor programs read (xsettings), through its plugins
-Exec=@BINDIR@/deskchoose --gsh @BINDIR@/desksettings
+Exec=@BINDIR@/desksettings
 Icon=preferences-desktop
 Terminal=false
+OnlyShowIn=GSH;
 X-MATE-Autostart-enabled=true
 X-MATE-Autostart-Delay=1
 X-GNOME-Autostart-enabled=true

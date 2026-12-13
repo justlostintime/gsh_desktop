@@ -9,8 +9,9 @@
 ' (OnlyShowIn, NotShowIn against $XDG_CURRENT_DESKTOP; not Hidden, not turned off; TryExec there; AutostartCondition
 ' GSettings, if-exists, unless-exists), and the session's required components, desktop entries in the applications
 ' folders (Session/Required: the window manager and the file manager). An entry's delay starts it that much later;
-' one marked AutoRestart is started again when it ends (unless it ended well within 5 s of its start: deskchoose for
-' the other session), at most 3 times a minute. Each runs in the home folder with DESKTOP_AUTOSTART_ID, so it can
+' one marked AutoRestart is started again when it ends (unless it ended well within 5 s of its start), at most 3
+' times a minute. The desktop's name is GSH (the login file's DesktopNames): entries for other desktops only, such as
+' MATE's own programs, do not start; the gsh desktop's own entries say OnlyShowIn=GSH. Each runs in the home folder with DESKTOP_AUTOSTART_ID, so it can
 ' register.
 '
 ' On the session D-Bus it is org.gnome.SessionManager, as mate-session is: programs register (RegisterClient: the
@@ -32,6 +33,8 @@
 ' Settings, ~/.gshdesktop/config/desksession.conf:
 '   Session/Required        the required components, desktop entry names with commas
 '                           (gsh-window-manager.desktop,gsh-file-manager.desktop)
+'   Session/Skip            startup entries never started, names with commas (nm-applet.desktop: the panel's
+'                           network button does its work; its entry is for every desktop but KDE and GNOME)
 ' Log: ~/.gshdesktop/desksession.log (each program started, ended, restarted, registered; the end).
 '
 ' Copyright (C) 2026 Brian G
@@ -98,6 +101,8 @@ Public Sub Main()
   $hConf = New Settings(User.Home &/ ".gshdesktop/config/desksession.conf")
   Note("starting: session " & Env["DESKTOP_SESSION"] & ", desktop " & Env["XDG_CURRENT_DESKTOP"] & ", display " & Env["DISPLAY"])
   Env["SESSION_MANAGER"] = ""                           ' no XSMP here
+  ' Qt programs take the GTK theme (dark or light, as GTK programs) only in desktops they know, such as MATE: here too
+  If Not Env["QT_QPA_PLATFORMTHEME"] Then Env["QT_QPA_PLATFORMTHEME"] = "gtk3"
 
   $hManager = New SmManager
   DBus.Register($hManager, BusPath, [BusName])
@@ -135,6 +140,7 @@ Private Sub LoadApps()
   Dim sDir, sFile, sName, sWhy As String
   Dim cEntry As Collection
   Dim hApp As SmApp
+  Dim aSkip As String[] = Split($hConf["Session/Skip", "nm-applet.desktop"], ",", "", True)
 
   aDirs.Add(ConfigHome() &/ "autostart")
   For Each sDir In Split(EnvOr("XDG_CONFIG_DIRS", "/etc/xdg"), ":", "", True)
@@ -148,6 +154,7 @@ Private Sub LoadApps()
       cEntry = ReadEntry(sDir &/ sFile)
       If Not cEntry Then Continue
       sWhy = Excluded(cEntry)
+      If aSkip.Exist(sFile) Then sWhy = "in Session/Skip"
       If sWhy Then
         Note("not started: " & sFile & " (" & sWhy & ")")
         Continue
@@ -210,7 +217,7 @@ End
 '' Why an autostart entry is not for this session, or ""
 Private Sub Excluded(cEntry As Collection) As String
 
-  Dim aDesktops As String[] = Split(EnvOr("XDG_CURRENT_DESKTOP", "MATE"), ":", "", True)
+  Dim aDesktops As String[] = Split(EnvOr("XDG_CURRENT_DESKTOP", "GSH"), ":", "", True)
   Dim sList, sName, sTry, sCondition As String
   Dim bFound As Boolean
 

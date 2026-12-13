@@ -1,0 +1,10 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+# The on-screen keyboard, when it is turned on in the accessibility settings: the system's entry of the same program is for other desktops (OnlyShowIn), this one for the gsh desktop
+[Desktop Entry]
+Type=Application
+Name=Onboard
+Exec=onboard --startup-delay=3.0
+Terminal=false
+NoDisplay=true
+OnlyShowIn=GSH;
+AutostartCondition=GSettings org.gnome.desktop.a11y.applications screen-keyboard-enabled

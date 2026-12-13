@@ -3,9 +3,10 @@
 Type=Application
 Name=gsh desktop panel
 Comment=The panel of the gsh desktop: launcher, pinned programs, windows, workspaces, clock
-Exec=@BINDIR@/deskchoose --gsh @BINDIR@/deskpanel
+Exec=@BINDIR@/deskpanel
 Icon=gsh-desktop
 Terminal=false
+OnlyShowIn=GSH;
 X-MATE-Autostart-enabled=true
 X-MATE-Autostart-Delay=4
 X-GNOME-Autostart-enabled=true

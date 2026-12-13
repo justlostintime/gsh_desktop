@@ -1,12 +1,12 @@
 # gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
 # The "gsh desktop" choice at the login screen (installed by hand to /usr/share/xsessions, see install.sh). It starts
 # the gsh desktop's own session manager, desksession, found in the PATH ~/.profile sets (~/.local/bin). The login
-# manager names this session gshdesktop (DESKTOP_SESSION), so deskchoose runs the gsh desktop's programs in it,
-# and none of MATE's own
+# manager names this session gshdesktop (DESKTOP_SESSION). Its desktop name is GSH (XDG_CURRENT_DESKTOP): startup
+# entries marked OnlyShowIn=GSH start in it, those for other desktops (MATE's own programs) do not
 [Desktop Entry]
 Type=Application
 Name=gsh desktop
 Comment=The gsh desktop, with its own session manager and window manager
 Exec=desksession
-DesktopNames=MATE
+DesktopNames=GSH
 Keywords=launch;gsh;desktop;session;

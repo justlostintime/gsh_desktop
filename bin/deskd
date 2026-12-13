@@ -51,7 +51,7 @@
 ' minute and deskd gives up on it, with a notification, until it runs again. Every restart is in the log; what the
 ' program printed as it died is there too (its output goes to the log). The panel does the same for deskd.
 '
-' The power keys, in place of mate-power-manager (which starts in the MATE session only, deskchoose): deskd holds
+' The power keys, in place of mate-power-manager (which starts in the MATE session only): deskd holds
 ' logind's lock on the power, suspend and hibernate keys (systemd-inhibit, so logind does not act on them itself) and
 ' watches them on X. The power button asks what to do (deskmenu's Power box); the suspend and hibernate keys do
 ' Power/SuspendKey and Power/HibernateKey in desktop.conf: suspend, hibernate, ask or nothing (at first what MATE's
