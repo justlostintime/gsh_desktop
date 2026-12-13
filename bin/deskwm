@@ -8,7 +8,10 @@
 ' (followed as they are plugged in or out). A window dragged to the top edge of a screen is maximized there, to the
 ' left or right edge it takes that half (an outline shows where while it is dragged). Programs and the rest of the desktop talk to it by the standard window
 ' manager hints (EWMH, ICCCM): the window list, the active window, states, workspaces, moving and sizing for windows
-' that draw their own title bar. The colours are the desktop colour mode's (deskcolors), followed as it changes.
+' that draw their own title bar. The title bar's look is the window theme's (marco's theme setting, as the gsh Settings
+' window's Appearance page sets it): its colours (the GTK theme's wm_* colours), the button pictures its metacity-1
+' frame styles draw (else its xfwm4 pictures), the title centred or not, the line along the top; followed as it
+' changes. What a theme lacks is the desktop colour mode's (deskcolors, followed as it changes), buttons drawn as lines.
 '
 ' Keys: marco's own settings (org.mate.Marco global-keybindings, window-keybindings, keybinding-commands, the mouse
 ' modifier), followed as they change (dconf watch). Alt+Tab shows the windows with their icons, the last used first
@@ -34,6 +37,9 @@
 
 Use "gb.signal"
 Use "gb.dbus"
+Use "gb.image"
+Use "gb.image.io"
+Use "gb.xml"
 
 Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
 Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
@@ -198,6 +204,17 @@ Private $sColourOut As String
 Private $hLook As Timer                                 ' every 2 seconds: the colour mode changed?
 Private $sModeStamp As String
 Private $cCursors As New Collection
+' the window theme (org.mate.Marco.general theme)
+Private $sThemeName As String
+Private $bThemeRead As Boolean
+Private $bThemeLook As Boolean                          ' its title bar colours (THEME_BG...) in use
+Private $bCentred As Boolean                            ' its title centred
+Private $bTopLine As Boolean                            ' its line along a focused title bar's top (THEME_LINE)
+Private $cPics As New Collection                        ' "close:yes:normal:prelight" (button, focused, window, state) -> [w, h, pixels]
+Private $cPicBlend As New Collection                    ' those on a background colour, as X wants them
+Private $iButtonW As Integer = ButtonW                  ' a title bar button's width: the pictures' and a margin
+Private $cOps As Collection                             ' while a metacity theme is read: its draw_ops and frame styles
+Private $cStyles As Collection
 Private $iHoverFrame As Long
 Private $sHover As String
 Private $iPressFrame As Long
@@ -492,6 +509,7 @@ Private Sub Setup()
   XSetLineAttributes($pDisplay, $pGC, 2, 0, 2, 1)       ' 2 pixels, solid, round caps and joins
   SetColours(["BACKGROUND #353535", "FOREGROUND #eeeeec", "WINDOW_BACKGROUND #2d2d2d", "INACTIVE_FOREGROUND #919190", "HIGHLIGHT #4a4a4a", "SELECT_BACKGROUND #15539e", "SELECT_FOREGROUND #ffffff"])
   FetchColours()
+  LoadTheme()
   $hLook = New Timer As "Look"
   $hLook.Delay = 2000
   $hLook.Start()
@@ -2139,14 +2157,14 @@ Private Sub Region(hClient As Client, iX As Integer, iY As Integer) As String
   Endif
   If iY < hClient.T Then
     iRight = iFW - hClient.R
-    If iX >= iRight - ButtonW Then Return "close"
+    If iX >= iRight - $iButtonW Then Return "close"
     If CanMaximize(hClient) Then
-      iRight -= ButtonW
-      If iX >= iRight - ButtonW Then Return "max"
+      iRight -= $iButtonW
+      If iX >= iRight - $iButtonW Then Return "max"
     Endif
     If CanMinimize(hClient) Then
-      iRight -= ButtonW
-      If iX >= iRight - ButtonW Then Return "min"
+      iRight -= $iButtonW
+      If iX >= iRight - $iButtonW Then Return "min"
     Endif
     Return "title"
   Endif
@@ -2582,6 +2600,7 @@ Public Sub Regrab_Timer()
 
   $hRegrab.Stop()
   GrabKeys()
+  LoadTheme()                                           ' (marco's settings changed: perhaps its theme)
 
 
 Catch
@@ -3597,9 +3616,9 @@ End
 
 Private Sub DrawFrame(hClient As Client)
 
-  Dim bActive As Boolean
-  Dim iFW, iBX, iCX, iCY, iRight, iAvail As Integer
-  Dim sTitle, sText As String
+  Dim bActive, bMax, bLit As Boolean
+  Dim iFW, iBX, iCX, iCY, iRight, iAvail, iTextW, iTitleX As Integer
+  Dim sTitle, sText, sKey, sFocus, sState, sLit, sBack, sFore As String
   Dim aButtons As New String[]
   Dim sButton As String
   Dim pExt As Pointer
@@ -3608,43 +3627,84 @@ Private Sub DrawFrame(hClient As Client)
   If Not hClient.Framed Or hClient.T = 0 Then Return
   If Not hClient.Draw Then Return                      ' (a Pointer cannot be part of an Or)
   bActive = hClient = $hActive
+  bMax = hClient.MaxH And hClient.MaxV
   iFW = hClient.W + hClient.L + hClient.R
-  iBack = Pixel(If(bActive, "BACKGROUND", "WINDOW_BACKGROUND"))
+  ' the colours: the window theme's, else the colour mode's
+  If $bThemeLook Then
+    sBack = "THEME_BG_OFF"
+    sFore = "THEME_FG_OFF"
+    If bActive Then
+      sBack = "THEME_BG"
+      sFore = "THEME_FG"
+    Endif
+  Else
+    sBack = "WINDOW_BACKGROUND"
+    sFore = "INACTIVE_FOREGROUND"
+    If bActive Then
+      sBack = "BACKGROUND"
+      sFore = "FOREGROUND"
+    Endif
+  Endif
+  iBack = Pixel(sBack)
   XSetWindowBackground($pDisplay, hClient.Frame, iBack)
   XSetForeground($pDisplay, $pGC, iBack)
   XFillRectangle($pDisplay, hClient.Frame, $pGC, 0, 0, iFW, hClient.H + hClient.T + hClient.B)
+  If $bTopLine And bActive And Not bMax Then            ' the theme's light line along the top
+    XSetForeground($pDisplay, $pGC, Pixel("THEME_LINE"))
+    XFillRectangle($pDisplay, hClient.Frame, $pGC, 2, 0, iFW - 4, 1)
+  Endif
   ' the buttons, right to left
   aButtons.Add("close")
   If CanMaximize(hClient) Then aButtons.Add("max")
   If CanMinimize(hClient) Then aButtons.Add("min")
+  sFocus = "no"
+  If bActive Then sFocus = "yes"
+  sState = "normal"
+  If bMax Then sState = "maximized"
   iRight = iFW - hClient.R
   For Each sButton In aButtons
-    iBX = iRight - ButtonW
-    If ($iHoverFrame = hClient.Frame And $sHover = sButton) Or ($iPressFrame = hClient.Frame And $sPress = sButton) Then
-      XSetForeground($pDisplay, $pGC, If(sButton = "close", Pixel("CLOSE"), Pixel("HIGHLIGHT")))
-      XFillRectangle($pDisplay, hClient.Frame, $pGC, iBX + 2, 3, ButtonW - 4, hClient.T - 6)
-    Endif
-    XSetForeground($pDisplay, $pGC, Pixel(If(bActive, "FOREGROUND", "INACTIVE_FOREGROUND")))
-    iCX = iBX + ButtonW \ 2
-    iCY = hClient.T \ 2
-    Select Case sButton
-      Case "close"
-        XDrawLine($pDisplay, hClient.Frame, $pGC, iCX - 5, iCY - 5, iCX + 5, iCY + 5)
-        XDrawLine($pDisplay, hClient.Frame, $pGC, iCX + 5, iCY - 5, iCX - 5, iCY + 5)
-      Case "max"
-        If hClient.MaxH And hClient.MaxV Then
-          XDrawRectangle($pDisplay, hClient.Frame, $pGC, iCX - 5, iCY - 2, 7, 7)
-          XDrawLine($pDisplay, hClient.Frame, $pGC, iCX - 2, iCY - 5, iCX + 5, iCY - 5)
-          XDrawLine($pDisplay, hClient.Frame, $pGC, iCX + 5, iCY - 5, iCX + 5, iCY + 2)
+    iBX = iRight - $iButtonW
+    sLit = "normal"
+    If $iHoverFrame = hClient.Frame And $sHover = sButton Then sLit = "prelight"
+    If $iPressFrame = hClient.Frame And $sPress = sButton Then sLit = "pressed"
+    sKey = sButton
+    If sButton = "max" Then sKey = "maximize"
+    If sButton = "min" Then sKey = "minimize"
+    sKey &= ":" & sFocus & ":" & sState & ":" & sLit
+    If $cPics.Exist(sKey) Then                          ' the theme's picture, in the middle of the button
+      DrawPic(hClient.Frame, sKey, iBX + ($iButtonW - $cPics[sKey][0]) \ 2, (hClient.T - $cPics[sKey][1] + 1) \ 2, iBack)
+    Else                                                ' drawn with lines
+      bLit = sLit <> "normal"
+      If bLit Then
+        If sButton = "close" Then
+          XSetForeground($pDisplay, $pGC, Pixel("CLOSE"))
         Else
-          XDrawRectangle($pDisplay, hClient.Frame, $pGC, iCX - 5, iCY - 5, 10, 10)
+          XSetForeground($pDisplay, $pGC, Pixel("HIGHLIGHT"))
         Endif
-      Case "min"
-        XDrawLine($pDisplay, hClient.Frame, $pGC, iCX - 5, iCY + 4, iCX + 5, iCY + 4)
-    End Select
+        XFillRectangle($pDisplay, hClient.Frame, $pGC, iBX + 2, 3, $iButtonW - 4, hClient.T - 6)
+      Endif
+      XSetForeground($pDisplay, $pGC, Pixel(sFore))
+      iCX = iBX + $iButtonW \ 2
+      iCY = hClient.T \ 2
+      Select Case sButton
+        Case "close"
+          XDrawLine($pDisplay, hClient.Frame, $pGC, iCX - 5, iCY - 5, iCX + 5, iCY + 5)
+          XDrawLine($pDisplay, hClient.Frame, $pGC, iCX + 5, iCY - 5, iCX - 5, iCY + 5)
+        Case "max"
+          If bMax Then
+            XDrawRectangle($pDisplay, hClient.Frame, $pGC, iCX - 5, iCY - 2, 7, 7)
+            XDrawLine($pDisplay, hClient.Frame, $pGC, iCX - 2, iCY - 5, iCX + 5, iCY - 5)
+            XDrawLine($pDisplay, hClient.Frame, $pGC, iCX + 5, iCY - 5, iCX + 5, iCY + 2)
+          Else
+            XDrawRectangle($pDisplay, hClient.Frame, $pGC, iCX - 5, iCY - 5, 10, 10)
+          Endif
+        Case "min"
+          XDrawLine($pDisplay, hClient.Frame, $pGC, iCX - 5, iCY + 4, iCX + 5, iCY + 4)
+      End Select
+    Endif
     iRight = iBX
   Next
-  ' the title, cut with an ellipsis to fit
+  ' the title, cut with an ellipsis to fit; centred in the frame when the theme says so, never under the buttons
   If Not $hFont Then Return
   If Not hClient.Title Then Return
   iAvail = iRight - 10 - 6
@@ -3658,8 +3718,535 @@ Private Sub DrawFrame(hClient As Client)
     sText = RTrim(sTitle) & "…"
     XftTextExtentsUtf8($pDisplay, $hFont, sText, Len(sText), pExt)
   Wend
+  iTextW = Short@(pExt + 8)
   Free(pExt)
-  XftDrawStringUtf8(hClient.Draw, Colour(If(bActive, "FOREGROUND", "INACTIVE_FOREGROUND")), $hFont, 10, (hClient.T - Int@($hFont + 8)) \ 2 + Int@($hFont), sText, Len(sText))
+  iTitleX = 10
+  If $bCentred Then iTitleX = Max(10, Min((iFW - iTextW) \ 2, iRight - 6 - iTextW))
+  XftDrawStringUtf8(hClient.Draw, Colour(sFore), $hFont, iTitleX, (hClient.T - Int@($hFont + 8)) \ 2 + Int@($hFont), sText, Len(sText))
+
+End
+
+' ---------------------------------------------------------------- the window theme: the title bar's look
+
+'' The window theme marco is set to (org.mate.Marco.general theme): the title bar's colours from its GTK theme
+'' (wm_bg, wm_title...), its buttons' pictures from metacity-1 (the pictures its frame styles draw), else from xfwm4,
+'' whether the title is centred and the top line. What a theme lacks stays the desktop's own: the colour mode's
+'' colours, buttons drawn with lines.
+Private Sub LoadTheme()
+
+  Dim sName As String = Gs("org.mate.Marco.general", "theme")
+  Dim sBase, sDir As String
+  Dim hClient As Client
+
+  If sName = $sThemeName And $bThemeRead Then Return
+  $sThemeName = sName
+  $bThemeRead = True
+  $cPics.Clear()
+  $cPicBlend.Clear()
+  $bThemeLook = False
+  $bCentred = False
+  $bTopLine = False
+  $iButtonW = ButtonW
+  For Each sBase In [User.Home &/ ".themes", User.Home &/ ".local/share/themes", "/usr/share/themes"]
+    If sName And If IsDir(sBase &/ sName) Then
+      sDir = sBase &/ sName
+      Break
+    Endif
+  Next
+  If sDir Then
+    ThemeColours(sDir &/ "gtk-3.0/gtk.css")
+    If Not MetacityLook(sDir &/ "metacity-1") Then Xfwm4Look(sDir &/ "xfwm4")
+    If Not $bThemeLook Then $bTopLine = False           ' its line's colour is the theme's
+  Endif
+  sBase = "the colour mode's"
+  If $bThemeLook Then sBase = "the theme's"
+  sDir = "on the left"
+  If $bCentred Then sDir = "centred"
+  Note("window theme " & sName & ": colours " & sBase & ", " & CStr($cPics.Count) & " button pictures, title " & sDir)
+  For Each hClient In $aManaged
+    DrawFrame(hClient)
+  Next
+
+Catch
+  Problem("the window theme " & $sThemeName & ": " & Error.Text)
+
+End
+
+'' The title bar's colours: GTK's wm_* colours of the theme (as marco's metacity themes use them)
+Private Sub ThemeColours(sCss As String)
+
+  Dim cDefs As New Collection
+  Dim sLine, sText As String
+  Dim iBg, iBgOff, iFg, iFgOff, iLine As Integer
+  Dim i As Integer
+
+  If Not Exist(sCss) Then Return
+  sText = File.Load(sCss)
+  For Each sLine In Split(sText, "\n")
+    sLine = Trim(sLine)
+    If Not (sLine Begins "@define-color ") Then Continue
+    sLine = Mid(sLine, 15)
+    i = InStr(sLine, " ")
+    If i = 0 Then Continue
+    cDefs[Left(sLine, i - 1)] = Trim(Replace(Mid(sLine, i + 1), ";", ""))
+  Next
+  If Not cDefs.Exist("wm_bg") Then Return
+  iBg = CssColour(cDefs["wm_bg"], cDefs, 0)
+  If iBg < 0 Then Return
+  iBgOff = iBg
+  If cDefs.Exist("wm_bg_unfocused") Then iBgOff = CssColour(cDefs["wm_bg_unfocused"], cDefs, iBg)
+  If iBgOff < 0 Then iBgOff = iBg
+  iFg = -1
+  iFgOff = -1
+  If cDefs.Exist("wm_title") Then iFg = CssColour(cDefs["wm_title"], cDefs, iBg)
+  If cDefs.Exist("wm_unfocused_title") Then iFgOff = CssColour(cDefs["wm_unfocused_title"], cDefs, iBgOff)
+  If iFg < 0 Then Return
+  If iFgOff < 0 Then iFgOff = iFg
+  iLine = -1
+  If cDefs.Exist("wm_highlight") Then iLine = CssColour(cDefs["wm_highlight"], cDefs, iBg)
+  SetColours(["THEME_BG " & HexColour(iBg), "THEME_BG_OFF " & HexColour(iBgOff), "THEME_FG " & HexColour(iFg), "THEME_FG_OFF " & HexColour(iFgOff)])
+  If iLine >= 0 Then
+    SetColours(["THEME_LINE " & HexColour(iLine)])
+    $bTopLine = True                                    ' (kept only if the frame style draws it)
+  Endif
+  $bThemeLook = True
+
+End
+
+Private Sub HexColour(iRGB As Integer) As String
+
+  Return "#" & Hex(iRGB, 6)
+
+End
+
+'' A GTK CSS colour as &HRRGGBB, -1 when not understood: #rgb, #rrggbb, rgb(), rgba(), white, black, @name,
+'' alpha(c, a) (on iUnder), shade(c, f), mix(a, b, f)
+Private Sub CssColour(sExpr As String, cDefs As Collection, iUnder As Integer, Optional iDepth As Integer) As Integer
+
+  Dim sName, sArgs As String
+  Dim aArgs As String[]
+  Dim iA, iB As Integer
+  Dim fF As Float
+  Dim i As Integer
+
+  sExpr = Trim(sExpr)
+  If iDepth > 10 Or sExpr = "" Then Return -1
+  If sExpr Begins "@" Then
+    If Not cDefs.Exist(Mid(sExpr, 2)) Then Return -1
+    Return CssColour(cDefs[Mid(sExpr, 2)], cDefs, iUnder, iDepth + 1)
+  Endif
+  If sExpr Begins "#" Then
+    If Len(sExpr) = 4 Then sExpr = "#" & Mid(sExpr, 2, 1) & Mid(sExpr, 2, 1) & Mid(sExpr, 3, 1) & Mid(sExpr, 3, 1) & Mid(sExpr, 4, 1) & Mid(sExpr, 4, 1)
+    If Len(sExpr) <> 7 Then Return -1
+    Try i = Val("&H" & Mid(sExpr, 2) & "&")
+    If Error Then Return -1
+    Return i
+  Endif
+  Select Case LCase(sExpr)
+    Case "white"
+      Return &HFFFFFF
+    Case "black"
+      Return 0
+  End Select
+  i = InStr(sExpr, "(")
+  If i = 0 Or Right(sExpr) <> ")" Then Return -1
+  sName = LCase(Trim(Left(sExpr, i - 1)))
+  sArgs = Mid(sExpr, i + 1, Len(sExpr) - i - 1)
+  aArgs = CssArgs(sArgs)
+  Select Case sName
+    Case "rgb", "rgba"
+      If aArgs.Count < 3 Then Return -1
+      iA = Shl(CssByte(aArgs[0]), 16) Or Shl(CssByte(aArgs[1]), 8) Or CssByte(aArgs[2])
+      If aArgs.Count = 4 Then Return Blend(iA, iUnder, CFloat(aArgs[3]))
+      Return iA
+    Case "alpha"
+      If aArgs.Count <> 2 Then Return -1
+      iA = CssColour(aArgs[0], cDefs, iUnder, iDepth + 1)
+      If iA < 0 Then Return -1
+      Return Blend(iA, iUnder, CFloat(aArgs[1]))
+    Case "shade"
+      If aArgs.Count <> 2 Then Return -1
+      iA = CssColour(aArgs[0], cDefs, iUnder, iDepth + 1)
+      If iA < 0 Then Return -1
+      fF = CFloat(aArgs[1])
+      Return Shl(Min(255, CInt((Shr(iA, 16) And 255) * fF)), 16) Or Shl(Min(255, CInt((Shr(iA, 8) And 255) * fF)), 8) Or Min(255, CInt((iA And 255) * fF))
+    Case "mix"
+      If aArgs.Count <> 3 Then Return -1
+      iA = CssColour(aArgs[0], cDefs, iUnder, iDepth + 1)
+      iB = CssColour(aArgs[1], cDefs, iUnder, iDepth + 1)
+      If iA < 0 Or iB < 0 Then Return -1
+      Return Blend(iB, iA, CFloat(aArgs[2]))
+  End Select
+  Return -1
+
+Catch
+  Return -1
+
+End
+
+'' A CSS function's arguments, split at the commas outside brackets
+Private Sub CssArgs(sArgs As String) As String[]
+
+  Dim aArgs As New String[]
+  Dim iLevel, i As Integer
+  Dim sPart, sChar As String
+
+  For i = 1 To Len(sArgs)
+    sChar = Mid(sArgs, i, 1)
+    If sChar = "(" Then Inc iLevel
+    If sChar = ")" Then Dec iLevel
+    If sChar = "," And iLevel = 0 Then
+      aArgs.Add(Trim(sPart))
+      sPart = ""
+    Else
+      sPart &= sChar
+    Endif
+  Next
+  aArgs.Add(Trim(sPart))
+  Return aArgs
+
+End
+
+Private Sub CssByte(sValue As String) As Integer
+
+  sValue = Trim(sValue)
+  If Right(sValue) = "%" Then Return Max(0, Min(255, CInt(CFloat(Left(sValue, -1)) * 2.55)))
+  Return Max(0, Min(255, CInt(CFloat(sValue))))
+
+End
+
+'' iTop over iUnder at strength fAlpha
+Private Sub Blend(iTop As Integer, iUnder As Integer, fAlpha As Float) As Integer
+
+  Dim iR, iG, iB As Integer
+
+  fAlpha = Max(0.0, Min(1.0, fAlpha))
+  iR = CInt((Shr(iTop, 16) And 255) * fAlpha + (Shr(iUnder, 16) And 255) * (1 - fAlpha))
+  iG = CInt((Shr(iTop, 8) And 255) * fAlpha + (Shr(iUnder, 8) And 255) * (1 - fAlpha))
+  iB = CInt((iTop And 255) * fAlpha + (iUnder And 255) * (1 - fAlpha))
+  Return Shl(iR, 16) Or Shl(iG, 8) Or iB
+
+End
+
+'' The buttons from a metacity theme: the frame style set of normal windows, its styles for focused and not, normal
+'' and maximized, each button's draw_ops (in the style or its parents), the pictures they draw. Only pictures:
+'' a button drawn with lines or coloured pictures leaves the whole theme's buttons to xfwm4 or to the lines.
+Private Sub MetacityLook(sDir As String) As Boolean
+
+  Dim hDoc As New XmlDocument
+  Dim hRoot, hEl, hSet As XmlElement
+  Dim sFile, sSet, sStyle, sFocus, sState, sFunc, sButton As String
+  Dim aFiles As String[]
+  Dim cPics As New Collection
+  Dim aPic As Variant[]
+
+  For Each sFile In ["metacity-theme-3.xml", "metacity-theme-2.xml", "metacity-theme-1.xml"]
+    If Exist(sDir &/ sFile) Then Break
+    sFile = ""
+  Next
+  If Not sFile Then Return False
+  hDoc.Open(sDir &/ sFile)
+  hRoot = hDoc.Root
+  $cOps = New Collection
+  $cStyles = New Collection
+  For Each hEl In hRoot.ChildElements
+    If hEl.TagName = "draw_ops" Then $cOps[hEl.GetAttribute("name")] = hEl
+    If hEl.TagName = "frame_style" Then $cStyles[hEl.GetAttribute("name")] = hEl
+    If hEl.TagName = "window" And If hEl.GetAttribute("type") = "normal" Then sSet = hEl.GetAttribute("style_set")
+  Next
+  For Each hEl In hRoot.ChildElements
+    If hEl.TagName = "frame_style_set" And If hEl.GetAttribute("name") = sSet Then hSet = hEl
+  Next
+  If Not hSet Then Return False
+  For Each hEl In hSet.ChildElements
+    If hEl.TagName <> "frame" Then Continue
+    sState = hEl.GetAttribute("state")
+    If sState <> "normal" And sState <> "maximized" Then Continue
+    If hEl.GetAttribute("resize") And If hEl.GetAttribute("resize") <> "both" Then Continue
+    sFocus = hEl.GetAttribute("focus")
+    sStyle = hEl.GetAttribute("style")
+    If sFocus = "yes" And sState = "normal" Then
+      $bCentred = Centred(PieceOps(sStyle, "title"))
+      If Not TopLine(PieceOps(sStyle, "titlebar")) Then $bTopLine = False
+    Endif
+    For Each sFunc In ["close", "maximize", "minimize"]
+      For Each sButton In ["normal", "prelight", "pressed"]
+        aFiles = Images(ButtonOps(sStyle, sFunc, sButton))
+        If aFiles.Count = 0 Then Return False
+        aPic = PicOf(sDir, aFiles)
+        If Not aPic Then Return False
+        cPics[sFunc & ":" & sFocus & ":" & sState & ":" & sButton] = aPic
+      Next
+    Next
+  Next
+  If cPics.Count < 36 Then Return False                 ' (focused and not, normal and maximized: 3 buttons, 3 states)
+  UsePics(cPics)
+  $cOps = Null
+  $cStyles = Null
+  Return True
+
+Catch
+  Problem("the window theme's " & sDir &/ sFile & ": " & Error.Text)
+  Return False
+
+End
+
+'' A button's draw_ops in a frame style or its parents
+Private Sub ButtonOps(sStyle As String, sFunc As String, sState As String) As XmlElement
+
+  Dim hStyle, hEl As XmlElement
+  Dim iDepth As Integer
+
+  While sStyle And $cStyles.Exist(sStyle) And iDepth < 10
+    hStyle = $cStyles[sStyle]
+    For Each hEl In hStyle.ChildElements
+      If hEl.TagName = "button" And If hEl.GetAttribute("function") = sFunc And If hEl.GetAttribute("state") = sState Then Return OpsOf(hEl)
+    Next
+    sStyle = hStyle.GetAttribute("parent")
+    Inc iDepth
+  Wend
+
+End
+
+'' A piece's draw_ops (title, titlebar...) in a frame style or its parents
+Private Sub PieceOps(sStyle As String, sPosition As String) As XmlElement
+
+  Dim hStyle, hEl As XmlElement
+  Dim iDepth As Integer
+
+  While sStyle And $cStyles.Exist(sStyle) And iDepth < 10
+    hStyle = $cStyles[sStyle]
+    For Each hEl In hStyle.ChildElements
+      If hEl.TagName = "piece" And If hEl.GetAttribute("position") = sPosition Then Return OpsOf(hEl)
+    Next
+    sStyle = hStyle.GetAttribute("parent")
+    Inc iDepth
+  Wend
+
+End
+
+'' The draw_ops of a button or a piece: by name, or inside it
+Private Sub OpsOf(hEl As XmlElement) As XmlElement
+
+  Dim hChild As XmlElement
+
+  If hEl.GetAttribute("draw_ops") Then
+    If $cOps.Exist(hEl.GetAttribute("draw_ops")) Then Return $cOps[hEl.GetAttribute("draw_ops")]
+    Return
+  Endif
+  For Each hChild In hEl.ChildElements
+    If hChild.TagName = "draw_ops" Then Return hChild
+  Next
+
+End
+
+'' The picture files a draw_ops draws, its includes followed; empty when it draws anything else
+Private Sub Images(hOps As XmlElement, Optional iDepth As Integer) As String[]
+
+  Dim aFiles As New String[]
+  Dim aMore As String[]
+  Dim hEl As XmlElement
+
+  If Not hOps Or iDepth > 8 Then Return aFiles
+  For Each hEl In hOps.ChildElements
+    Select Case hEl.TagName
+      Case "image"
+        If hEl.GetAttribute("colorize") Then Return New String[]
+        aFiles.Add(hEl.GetAttribute("filename"))
+      Case "include"
+        If Not $cOps.Exist(hEl.GetAttribute("name")) Then Return New String[]
+        aMore = Images($cOps[hEl.GetAttribute("name")], iDepth + 1)
+        If aMore.Count = 0 Then Return aMore
+        aFiles.Insert(aMore)
+      Case Else
+        Return New String[]
+    End Select
+  Next
+  Return aFiles
+
+End
+
+'' The title centred? (its x divides by 2)
+Private Sub Centred(hOps As XmlElement, Optional iDepth As Integer) As Boolean
+
+  Dim hEl As XmlElement
+
+  If Not hOps Or iDepth > 8 Then Return False
+  For Each hEl In hOps.ChildElements
+    If hEl.TagName = "title" Then Return InStr(Replace(hEl.GetAttribute("x"), " ", ""), "/2") > 0
+    If hEl.TagName = "include" And If $cOps.Exist(hEl.GetAttribute("name")) Then
+      If Centred($cOps[hEl.GetAttribute("name")], iDepth + 1) Then Return True
+    Endif
+  Next
+  Return False
+
+End
+
+'' A line along the title bar's top (y1 0)?
+Private Sub TopLine(hOps As XmlElement, Optional iDepth As Integer) As Boolean
+
+  Dim hEl As XmlElement
+
+  If Not hOps Or iDepth > 8 Then Return False
+  For Each hEl In hOps.ChildElements
+    If hEl.TagName = "line" And If hEl.GetAttribute("y1") = "0" Then Return True
+    If hEl.TagName = "include" And If $cOps.Exist(hEl.GetAttribute("name")) Then
+      If TopLine($cOps[hEl.GetAttribute("name")], iDepth + 1) Then Return True
+    Endif
+  Next
+  Return False
+
+End
+
+'' The buttons from an xfwm4 theme: close/maximize/hide, -active/-inactive, -prelight/-pressed (either focus),
+'' maximize-toggled-* for a maximized window; .png, .svg or .xpm; themerc's title_alignment
+Private Sub Xfwm4Look(sDir As String)
+
+  Dim cPics As New Collection
+  Dim sFunc, sName, sFocus, sState, sButton, sFile, sLine As String
+  Dim aPic As Variant[]
+
+  If Not IsDir(sDir) Then Return
+  For Each sFunc In ["close", "maximize", "minimize"]
+    For Each sFocus In ["yes", "no"]
+      For Each sState In ["normal", "maximized"]
+        For Each sButton In ["normal", "prelight", "pressed"]
+          sName = sFunc
+          If sFunc = "minimize" Then sName = "hide"
+          If sFunc = "maximize" And sState = "maximized" Then sName = "maximize-toggled"
+          If sButton = "normal" Then
+            If sFocus = "yes" Then sName &= "-active" Else sName &= "-inactive"
+          Else
+            sName &= "-" & sButton
+          Endif
+          sFile = ""
+          For Each sLine In [".png", ".svg", ".xpm"]
+            If Exist(sDir &/ sName & sLine) Then
+              sFile = sName & sLine
+              Break
+            Endif
+          Next
+          If Not sFile Then Return                      ' (every picture, or none)
+          aPic = PicOf(sDir, [sFile])
+          If Not aPic Then Return
+          cPics[sFunc & ":" & sFocus & ":" & sState & ":" & sButton] = aPic
+        Next
+      Next
+    Next
+  Next
+  If Exist(sDir &/ "themerc") Then
+    For Each sLine In Split(File.Load(sDir &/ "themerc"), "\n")
+      If Trim(sLine) Begins "title_alignment=" Then $bCentred = Trim(Mid(Trim(sLine), 17)) = "center"
+    Next
+  Endif
+  $bTopLine = False
+  UsePics(cPics)
+
+Catch
+  Problem("the window theme's " & sDir & ": " & Error.Text)
+
+End
+
+'' The pictures in use; the buttons as wide as the widest picture and a margin
+Private Sub UsePics(cPics As Collection)
+
+  Dim aPic As Variant[]
+  Dim iW As Integer
+
+  $cPics = cPics
+  For Each aPic In cPics
+    iW = Max(iW, aPic[0])
+  Next
+  $iButtonW = Max(20, iW + 6)
+
+End
+
+'' One picture made of the files drawn one over the other: [width, height, pixels: blue, green, red, alpha each];
+'' shrunk to fit the title bar
+Private Sub PicOf(sDir As String, aFiles As String[]) As Variant[]
+
+  Dim hImage As Image
+  Dim sFile As String
+  Dim iW, iH, iX, iY, iColour, iA, iOldA, iOutA, i As Integer
+  Dim aPx As Byte[]
+  Dim fScale As Float
+
+  For Each sFile In aFiles
+    If Not Exist(sDir &/ sFile) Then Return
+    hImage = Image.Load(sDir &/ sFile)
+    If hImage.Height > $iTitleH - 4 Then
+      fScale = ($iTitleH - 4) / hImage.Height
+      hImage = hImage.Stretch(Max(1, CInt(hImage.Width * fScale)), Max(1, CInt(hImage.Height * fScale)))
+    Endif
+    If Not aPx Then
+      iW = hImage.Width
+      iH = hImage.Height
+      aPx = New Byte[iW * iH * 4]
+    Endif
+    For iY = 0 To Min(iH, hImage.Height) - 1
+      For iX = 0 To Min(iW, hImage.Width) - 1
+        iColour = hImage[iX, iY]
+        iA = 255 - (Shr(iColour, 24) And 255)           ' Gambas: 0 is opaque
+        If iA = 0 Then Continue
+        i = (iY * iW + iX) * 4
+        iOldA = aPx[i + 3]
+        iOutA = iA + iOldA * (255 - iA) \ 255
+        aPx[i] = ((iColour And 255) * iA + aPx[i] * iOldA * (255 - iA) \ 255) \ Max(1, iOutA)
+        aPx[i + 1] = ((Shr(iColour, 8) And 255) * iA + aPx[i + 1] * iOldA * (255 - iA) \ 255) \ Max(1, iOutA)
+        aPx[i + 2] = ((Shr(iColour, 16) And 255) * iA + aPx[i + 2] * iOldA * (255 - iA) \ 255) \ Max(1, iOutA)
+        aPx[i + 3] = iOutA
+      Next
+    Next
+  Next
+  If Not aPx Then Return
+  Return [iW, iH, aPx]
+
+End
+
+'' A button's picture on the title bar's colour, at that place
+Private Sub DrawPic(iDrawable As Long, sKey As String, iX As Integer, iY As Integer, iBack As Long) As Boolean
+
+  Dim aPic As Variant[]
+  Dim aPx As Byte[]
+  Dim sOut, sBlendKey As String
+  Dim iW, iH, iA, i As Integer
+  Dim iBR, iBG, iBB As Integer
+  Dim aRows As New String[]
+  Dim sRow As String
+  Dim pData, pImage As Pointer
+
+  If Not $cPics.Exist(sKey) Then Return False
+  If XDefaultDepth($pDisplay, $iScreen) < 24 Then Return False
+  aPic = $cPics[sKey]
+  iW = aPic[0]
+  iH = aPic[1]
+  sBlendKey = sKey & ":" & CStr(iBack)
+  If $cPicBlend.Exist(sBlendKey) Then
+    sOut = $cPicBlend[sBlendKey]
+  Else
+    aPx = aPic[2]
+    iBR = Shr(iBack, 16) And 255
+    iBG = Shr(iBack, 8) And 255
+    iBB = iBack And 255
+    For i = 0 To iW * iH - 1                            ' (Byte[].ToString stops at a zero byte: built with Chr$)
+      iA = aPx[i * 4 + 3]
+      sRow &= Chr$((aPx[i * 4] * iA + iBB * (255 - iA)) \ 255) & Chr$((aPx[i * 4 + 1] * iA + iBG * (255 - iA)) \ 255) & Chr$((aPx[i * 4 + 2] * iA + iBR * (255 - iA)) \ 255) & Chr$(0)
+      If (i + 1) Mod iW = 0 Then
+        aRows.Add(sRow)
+        sRow = ""
+      Endif
+    Next
+    sOut = aRows.Join("")
+    $cPicBlend[sBlendKey] = sOut
+  Endif
+  pData = Alloc(sOut)
+  pImage = XCreateImage($pDisplay, $pVisual, XDefaultDepth($pDisplay, $iScreen), 2, 0, pData, iW, iH, 32, iW * 4)   ' ZPixmap
+  If pImage Then
+    XPutImage($pDisplay, iDrawable, $pGC, pImage, 0, 0, iX, iY, iW, iH)
+    XFree(pImage)                                       ' the structure only: the pixels are ours
+  Endif
+  Free(pData)
+  Return True
 
 End
 
