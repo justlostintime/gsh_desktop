@@ -1,0 +1,1062 @@
+#!/usr/bin/env -S gsh -u --
+' deskpolkit: the password box of the gsh desktop (a polkit authentication agent). When a program asks for something
+' only the administrator may do (installing updates, pkexec, a printer, a system-wide network connection, mounting an
+' internal disk...), polkit asks the session's agent to check that someone allowed is at the keyboard: deskpolkit
+' shows a box with polkit's message, who may answer (you, or another administrator), and a password field.
+'
+' Usage:  deskpolkit [segment]                run it, as the agent of this login session
+'         deskpolkit -q [segment]             stop it
+'         deskpolkit --process PID [segment]  the agent of that one process only (a test: the session keeps its own)
+'
+' deskpolkit never checks a password: polkit's own helper (polkit-agent-helper-1, setuid root) is given the request's
+' cookie and the password through a pipe, asks PAM, and tells polkit itself. The password is never written to the
+' log or kept: the field is cleared once it is sent. A wrong password says so and asks again; Cancel, Escape or
+' closing the box refuses; polkit can withdraw a request (the program asking ended), and the box closes. Several
+' requests at once are shown one after the other.
+'
+' D-Bus: polkit calls the agent on the system bus and waits while the box is open, so each call is answered later.
+' gb.dbus answers a call only inside its handler, and serves an object only after taking a bus name, which the
+' system bus refuses to users: this one connection is libdbus-1 by Extern (read every 100 ms by a timer). When
+' polkit restarts, deskpolkit registers again.
+'
+' Only one agent per session: when another one has it (MATE's polkit-mate-authentication-agent-1), deskpolkit
+' says so and ends. Colours follow the desktop's colour mode (deskmode, as for the other programs; without deskd:
+' dark). Log: ~/.gshdesktop/deskpolkit.log (each request's action and program, and how it ended).
+'
+' Needs X11, gb.gtk3, gb.form, gb.desktop, gb.desktop.x11, gb.signal, libdbus-1, polkit (polkitd and its helper).
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+ClassRef Shm
+ClassRef ShmMem
+Use "gb.gtk3", "gb.form", "gb.desktop", "gb.desktop.x11", "westwood.shmmem:2.4", "gb.signal"
+
+' X errors: GTK ends the program on one it did not expect. A handler of our own ignores them (getpid as a C
+' callback that does nothing); GTK puts its handler back in place for the errors it checks
+Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
+Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+
+' libdbus-1: the agent's own connection to the system bus
+Extern dbus_error_init(pErr As Pointer) In "libdbus-1:3"
+Extern dbus_error_free(pErr As Pointer) In "libdbus-1:3"
+Extern dbus_bus_get_private(iType As Integer, pErr As Pointer) As Pointer In "libdbus-1:3"
+Extern dbus_bus_add_match(pConn As Pointer, sRule As String, pErr As Pointer) In "libdbus-1:3"
+Extern dbus_connection_set_exit_on_disconnect(pConn As Pointer, iExit As Integer) In "libdbus-1:3"
+Extern dbus_connection_close(pConn As Pointer) In "libdbus-1:3"
+Extern dbus_connection_unref(pConn As Pointer) In "libdbus-1:3"
+Extern dbus_connection_read_write(pConn As Pointer, iTimeout As Integer) As Integer In "libdbus-1:3"
+Extern dbus_connection_pop_message(pConn As Pointer) As Pointer In "libdbus-1:3"
+Extern dbus_connection_send(pConn As Pointer, pMsg As Pointer, pSerial As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_connection_send_with_reply_and_block(pConn As Pointer, pMsg As Pointer, iTimeout As Integer, pErr As Pointer) As Pointer In "libdbus-1:3"
+Extern dbus_connection_flush(pConn As Pointer) In "libdbus-1:3"
+Extern dbus_message_new_method_call(sDest As String, sPath As String, sIface As String, sMethod As String) As Pointer In "libdbus-1:3"
+Extern dbus_message_new_method_return(pMsg As Pointer) As Pointer In "libdbus-1:3"
+Extern dbus_message_new_error(pMsg As Pointer, sName As String, sText As String) As Pointer In "libdbus-1:3"
+Extern dbus_message_unref(pMsg As Pointer) In "libdbus-1:3"
+Extern dbus_message_get_type(pMsg As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_get_member(pMsg As Pointer) As Pointer In "libdbus-1:3"
+Extern dbus_message_get_interface(pMsg As Pointer) As Pointer In "libdbus-1:3"
+Extern dbus_message_iter_init(pMsg As Pointer, pIter As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_iter_init_append(pMsg As Pointer, pIter As Pointer) In "libdbus-1:3"
+Extern dbus_message_iter_open_container(pIter As Pointer, iType As Integer, pSig As Pointer, pSub As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_iter_close_container(pIter As Pointer, pSub As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_iter_append_basic(pIter As Pointer, iType As Integer, pValue As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_iter_get_arg_type(pIter As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_iter_get_basic(pIter As Pointer, pValue As Pointer) In "libdbus-1:3"
+Extern dbus_message_iter_next(pIter As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_iter_recurse(pIter As Pointer, pSub As Pointer) In "libdbus-1:3"
+
+Private Const Authority As String = "org.freedesktop.PolicyKit1"
+Private Const AuthorityPath As String = "/org/freedesktop/PolicyKit1/Authority"
+Private Const AgentPath As String = "/org/gsh/desktop/PolkitAgent"
+Private Const AgentIface As String = "org.freedesktop.PolicyKit1.AuthenticationAgent"
+Private Const Cancelled As String = "org.freedesktop.PolicyKit1.Error.Cancelled"
+Private Const Modes As String = "dark,light,system"
+Private Const MethodCall As Integer = 1
+Private Const SignalMessage As Integer = 4
+
+Public HelperPath As String
+
+Private $sSegment As String
+Private $sPidFile As String
+Private $sLog As String
+Private $bAttached As Boolean
+Private $iProcess As Integer                            ' --process: the agent of this process only
+Private $sSessionId As String
+
+Private $pConn As Pointer
+Private $pErr As Pointer
+Private $pBox As Pointer                                ' 16 bytes: values given to and read from libdbus
+Private $aIt As New Pointer[]                           ' message iterators, one per nesting level
+Private $hPoll As Timer
+Private $hRetry As Timer
+Private $bRegistered As Boolean
+
+Private $aQueue As New AuthRequest[]                    ' requests waiting, the first one is shown
+Private $hShown As AuthBox
+
+Public Sub Main()
+
+  Dim bQuit As Boolean
+  Dim i As Integer
+  Dim sHelper As String
+
+  XSetErrorHandler(dlsym(Null, "getpid"))
+
+  $sSegment = User.Name & "desk"
+  For i = 1 To Args.Count - 1
+    Select Case Args[i]
+      Case "-q"
+        bQuit = True
+      Case "--process"
+        Inc i
+        If i > Args.Count - 1 Then Fail("--process needs a pid")
+        $iProcess = CInt(Args[i])
+      Case "-h", "--help"
+        Print "deskpolkit [segment]                run the password box (polkit agent) of this session"
+        Print "deskpolkit -q [segment]             stop it"
+        Print "deskpolkit --process PID [segment]  the agent of that one process only (a test)"
+        Quit 0
+      Case Else
+        If Args[i] Begins "-" Then Fail("unknown option " & Args[i])
+        $sSegment = Args[i]
+    End Select
+  Next
+  If Env["XDG_RUNTIME_DIR"] Then
+    $sPidFile = Env["XDG_RUNTIME_DIR"] &/ "deskpolkit-" & $sSegment & ".pid"
+  Else
+    $sPidFile = File.Dir(Temp$()) &/ "deskpolkit-" & $sSegment & ".pid"
+  Endif
+  If $iProcess Then $sPidFile = Replace($sPidFile, ".pid", "-" & CStr($iProcess) & ".pid")
+  If bQuit Then
+    If Not SignalRunning("TERM") Then Fail("not running")
+    Quit 0
+  Endif
+  If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+  If SignalRunning("") Then Fail("already running")
+  If Not $iProcess Then
+    $sSessionId = Env["XDG_SESSION_ID"]
+    If Not $sSessionId Then Fail("no login session: XDG_SESSION_ID is not set")
+  Endif
+  For Each sHelper In ["/usr/lib/polkit-1/polkit-agent-helper-1", "/usr/libexec/polkit-agent-helper-1", "/usr/lib/policykit-1/polkit-agent-helper-1"]
+    If Exist(sHelper) Then
+      HelperPath = sHelper
+      Break
+    Endif
+  Next
+  If Not HelperPath Then Fail("polkit's helper (polkit-agent-helper-1) is not installed")
+
+  If Not IsDir(User.Home &/ ".gshdesktop") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop"] Wait
+  $sLog = User.Home &/ ".gshdesktop/deskpolkit.log"
+  Attach()
+
+  $pErr = Alloc(64)
+  $pBox = Alloc(16)
+  For i = 0 To 7
+    $aIt.Add(Alloc(128))
+  Next
+  If Not Connect() Then
+    Finish()
+    Quit 1
+  Endif
+
+  File.Save($sPidFile, CStr(Application.Id) & "\n")
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGHUP].Catch
+  $hPoll = New Timer As "Poll"
+  $hPoll.Delay = 100
+  $hPoll.Start
+
+End
+
+'' Connects to the system bus and registers as the agent. False (with the reason said) when it cannot
+Private Sub Connect() As Boolean
+
+  dbus_error_init($pErr)
+  $pConn = dbus_bus_get_private(1, $pErr)               ' 1: the system bus
+  If Not $pConn Then
+    Note("no system bus: " & ErrorText())
+    Return False
+  Endif
+  dbus_connection_set_exit_on_disconnect($pConn, 0)
+  dbus_bus_add_match($pConn, "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='" & Authority & "'", $pErr)
+  If ErrorText() Then Note("polkit's restarts will not be followed: " & ErrorText())
+  Return Register()
+
+End
+
+'' RegisterAuthenticationAgent for the session (or the one process): ((sa{sv}) subject, s locale, o path)
+Private Sub Register() As Boolean
+
+  Dim pMsg, pReply As Pointer
+  Dim sStat, sLocale, sError As String
+  Dim aStat As String[]
+
+  pMsg = dbus_message_new_method_call(Authority, AuthorityPath, "org.freedesktop.PolicyKit1.Authority", "RegisterAuthenticationAgent")
+  dbus_message_iter_init_append(pMsg, $aIt[0])
+  dbus_message_iter_open_container($aIt[0], Asc("r"), Null, $aIt[1])
+  If $iProcess Then
+    Try sStat = File.Load("/proc" &/ CStr($iProcess) &/ "stat")
+    If Not sStat Then
+      dbus_message_unref(pMsg)
+      Fail("no process " & CStr($iProcess))
+    Endif
+    aStat = Split(Mid(sStat, RInStr(sStat, ")") + 2), " ")
+    AppendString($aIt[1], "unix-process")
+    OpenDict($aIt[1])
+    DictEntry("pid", "u")
+    Integer@($pBox) = $iProcess
+    dbus_message_iter_append_basic($aIt[4], Asc("u"), $pBox)
+    CloseEntry()
+    DictEntry("start-time", "t")
+    Long@($pBox) = CLong(aStat[19])                     ' field 22 of stat: when the process started
+    dbus_message_iter_append_basic($aIt[4], Asc("t"), $pBox)
+    CloseEntry()
+  Else
+    AppendString($aIt[1], "unix-session")
+    OpenDict($aIt[1])
+    DictEntry("session-id", "s")
+    AppendString($aIt[4], $sSessionId)
+    CloseEntry()
+  Endif
+  dbus_message_iter_close_container($aIt[1], $aIt[2])
+  dbus_message_iter_close_container($aIt[0], $aIt[1])
+  sLocale = Env["LANG"]
+  If Not sLocale Then sLocale = "C"
+  AppendString($aIt[0], sLocale)
+  AppendString($aIt[0], AgentPath)
+  dbus_error_init($pErr)
+  pReply = dbus_connection_send_with_reply_and_block($pConn, pMsg, 10000, $pErr)
+  dbus_message_unref(pMsg)
+  If Not pReply Then
+    sError = ErrorText()                                ' reading it clears it
+    If InStr(sError, "already exists") Then
+      Note("another password box is the agent of this session already (" & sError & "): stop it first")
+    Else
+      Note("polkit refused the agent: " & sError)
+    Endif
+    Return False
+  Endif
+  dbus_message_unref(pReply)
+  $bRegistered = True
+  If $iProcess Then
+    Note("the agent of process " & CStr($iProcess))
+  Else
+    Note("the agent of session " & $sSessionId)
+  Endif
+  Return True
+
+End
+
+Private Sub OpenDict(pIter As Pointer)
+
+  Dim pSig As Pointer = Alloc("{sv}")
+
+  dbus_message_iter_open_container(pIter, Asc("a"), pSig, $aIt[2])
+  Free(pSig)
+
+End
+
+'' One entry of the a{sv} open in $aIt[2]: the key, then the variant open in $aIt[4] for its value
+Private Sub DictEntry(sKey As String, sType As String)
+
+  Dim pSig As Pointer = Alloc(sType)
+
+  dbus_message_iter_open_container($aIt[2], Asc("e"), Null, $aIt[3])
+  AppendString($aIt[3], sKey)
+  dbus_message_iter_open_container($aIt[3], Asc("v"), pSig, $aIt[4])
+  Free(pSig)
+
+End
+
+Private Sub CloseEntry()
+
+  dbus_message_iter_close_container($aIt[3], $aIt[4])
+  dbus_message_iter_close_container($aIt[2], $aIt[3])
+
+End
+
+Private Sub AppendString(pIter As Pointer, sText As String)
+
+  Dim pText As Pointer = Alloc(sText)
+
+  Pointer@($pBox) = pText
+  dbus_message_iter_append_basic(pIter, Asc("s"), $pBox)   ' libdbus copies it
+  Free(pText)
+
+End
+
+Private Sub GetString(pIter As Pointer) As String
+
+  dbus_message_iter_get_basic(pIter, $pBox)
+  Return CopyText(Pointer@($pBox))
+
+End
+
+'' A C string copied into Gambas (String@ alone keeps pointing at C memory that libdbus frees later)
+Private Sub CopyText(pText As Pointer) As String
+
+  Dim sText As String
+
+  If Not pText Then Return ""
+  sText = String@(pText)
+  Return Left$(sText & " ", Len(sText))
+
+End
+
+Private Sub GetUint(pIter As Pointer) As Integer
+
+  dbus_message_iter_get_basic(pIter, $pBox)
+  Return Integer@($pBox)
+
+End
+
+'' The last libdbus error's message, and clears it
+Private Sub ErrorText() As String
+
+  Dim sText As String
+
+  If Pointer@($pErr) Then                               ' name, then message
+    sText = CopyText(Pointer@($pErr + 8))
+    If Not sText Then sText = CopyText(Pointer@($pErr))
+    dbus_error_free($pErr)
+    dbus_error_init($pErr)
+  Endif
+  Return sText
+
+End
+
+'' Every 100 ms: the messages that came in
+Public Sub Poll_Timer()
+
+  Dim pIn As Pointer
+
+  If Not $pConn Then Return
+  If dbus_connection_read_write($pConn, 0) = 0 Then
+    Note("the system bus went away: connecting again in 5 s")
+    Disconnect()
+    Return
+  Endif
+  Do
+    pIn = dbus_connection_pop_message($pConn)
+    If Not pIn Then Break
+    Select Case dbus_message_get_type(pIn)
+      Case MethodCall
+        Called(pIn)                                     ' keeps pIn when it answers later
+      Case SignalMessage
+        OwnerChanged(pIn)
+        dbus_message_unref(pIn)
+      Case Else
+        dbus_message_unref(pIn)
+    End Select
+  Loop
+
+Catch                                                   ' an error here must not end the agent (nor show a box)
+  Note("error: " & Error.Text & " (" & Error.Where & ")")
+
+End
+
+Private Sub Disconnect()
+
+  Dim hReq As AuthRequest
+
+  If $hShown Then
+    $hShown.CloseQuiet()
+    $hShown = Null
+  Endif
+  For Each hReq In $aQueue                              ' their calls went with the connection
+    dbus_message_unref(hReq.Msg)
+  Next
+  $aQueue.Clear
+  If $pConn Then
+    dbus_connection_close($pConn)
+    dbus_connection_unref($pConn)
+    $pConn = Null
+  Endif
+  $bRegistered = False
+  If Not $hRetry Then $hRetry = New Timer As "Retry"
+  $hRetry.Delay = 5000
+  $hRetry.Start
+
+End
+
+Public Sub Retry_Timer()
+
+  $hRetry.Stop
+  If $pConn Then Return
+  If Connect() Then Return
+  If $pConn Then
+    dbus_connection_close($pConn)
+    dbus_connection_unref($pConn)
+    $pConn = Null
+  Endif
+  $hRetry.Start
+
+End
+
+'' polkit came back after a restart (it forgets its agents): register again
+Private Sub OwnerChanged(pIn As Pointer)
+
+  Dim sName, sOld, sNew As String
+
+  If CopyText(dbus_message_get_member(pIn)) <> "NameOwnerChanged" Then Return
+  dbus_message_iter_init(pIn, $aIt[0])
+  sName = GetString($aIt[0])
+  dbus_message_iter_next($aIt[0])
+  sOld = GetString($aIt[0])
+  dbus_message_iter_next($aIt[0])
+  sNew = GetString($aIt[0])
+  If sName <> Authority Then Return
+  If Not sNew Then
+    Note("polkit stopped")
+    $bRegistered = False
+    Return
+  Endif
+  Note("polkit started again: registering again")
+  Register()
+
+End
+
+'' A call to the agent: BeginAuthentication (kept, answered when the box is done), CancelAuthentication
+Private Sub Called(pIn As Pointer)
+
+  Dim sMember As String = CopyText(dbus_message_get_member(pIn))
+  Dim sIface As String = CopyText(dbus_message_get_interface(pIn))
+  Dim hReq As AuthRequest
+  Dim sCookie As String
+
+  If sIface = AgentIface And If sMember = "BeginAuthentication" Then
+    hReq = ReadRequest(pIn)
+    $aQueue.Add(hReq)
+    Note("asked: " & hReq.Action & " for " & hReq.Program() & ", as " & hReq.Users.Join(" or "))
+    ShowNext()
+    Return
+  Endif
+  If sIface = AgentIface And If sMember = "CancelAuthentication" Then
+    dbus_message_iter_init(pIn, $aIt[0])
+    sCookie = GetString($aIt[0])
+    For Each hReq In $aQueue
+      If hReq.Cookie = sCookie Then
+        Note("withdrawn by polkit: " & hReq.Action)
+        If $hShown And If $hShown.Request = hReq Then
+          $hShown.CloseQuiet()
+          $hShown = Null
+        Endif
+        Answer(hReq, False)
+        Break
+      Endif
+    Next
+    Reply(pIn, "")
+    ShowNext()
+    Return
+  Endif
+  Reply(pIn, "org.freedesktop.DBus.Error.UnknownMethod", "no method " & sIface & "." & sMember)
+
+End
+
+'' BeginAuthentication's arguments: s action, s message, s icon, a{ss} details, s cookie, a(sa{sv}) identities
+Private Sub ReadRequest(pIn As Pointer) As AuthRequest
+
+  Dim hReq As New AuthRequest
+  Dim sKey, sKind As String
+  Dim iId As Integer
+  Dim aIds As New Integer[]
+  Dim aGroups As New Integer[]
+
+  hReq.Msg = pIn
+  dbus_message_iter_init(pIn, $aIt[0])
+  hReq.Action = GetString($aIt[0])
+  dbus_message_iter_next($aIt[0])
+  hReq.Message = GetString($aIt[0])
+  dbus_message_iter_next($aIt[0])
+  hReq.IconName = GetString($aIt[0])
+  dbus_message_iter_next($aIt[0])
+  dbus_message_iter_recurse($aIt[0], $aIt[1])
+  While dbus_message_iter_get_arg_type($aIt[1]) = Asc("e")
+    dbus_message_iter_recurse($aIt[1], $aIt[2])
+    sKey = GetString($aIt[2])
+    dbus_message_iter_next($aIt[2])
+    hReq.Details[sKey] = GetString($aIt[2])
+    dbus_message_iter_next($aIt[1])
+  Wend
+  dbus_message_iter_next($aIt[0])
+  hReq.Cookie = GetString($aIt[0])
+  dbus_message_iter_next($aIt[0])
+  dbus_message_iter_recurse($aIt[0], $aIt[1])
+  While dbus_message_iter_get_arg_type($aIt[1]) = Asc("r")
+    dbus_message_iter_recurse($aIt[1], $aIt[2])
+    sKind = GetString($aIt[2])
+    dbus_message_iter_next($aIt[2])
+    dbus_message_iter_recurse($aIt[2], $aIt[3])
+    While dbus_message_iter_get_arg_type($aIt[3]) = Asc("e")
+      dbus_message_iter_recurse($aIt[3], $aIt[4])
+      sKey = GetString($aIt[4])
+      dbus_message_iter_next($aIt[4])
+      dbus_message_iter_recurse($aIt[4], $aIt[5])
+      If dbus_message_iter_get_arg_type($aIt[5]) = Asc("u") Then
+        iId = GetUint($aIt[5])
+        If sKind = "unix-user" And If sKey = "uid" Then aIds.Add(iId)
+        If sKind = "unix-group" And If sKey = "gid" Then aGroups.Add(iId)
+      Endif
+      dbus_message_iter_next($aIt[3])
+    Wend
+    dbus_message_iter_next($aIt[1])
+  Wend
+  hReq.Users = UserNames(aIds, aGroups)
+  Return hReq
+
+End
+
+'' The names of who may answer: the users, and the members of the groups; this user first, then root, then the rest
+Private Sub UserNames(aIds As Integer[], aGroups As Integer[]) As String[]
+
+  Dim aNames As New String[]
+  Dim aOut As New String[]
+  Dim iId As Integer
+  Dim sLine, sName As String
+  Dim aField As String[]
+
+  For Each iId In aIds
+    sLine = ""
+    Try Exec ["getent", "passwd", CStr(iId)] To sLine
+    aField = Split(Trim(sLine), ":")
+    If aField.Count > 1 And If aField[0] Then aNames.Add(aField[0])
+  Next
+  For Each iId In aGroups
+    sLine = ""
+    Try Exec ["getent", "group", CStr(iId)] To sLine
+    aField = Split(Trim(sLine), ":")
+    If aField.Count > 3 Then
+      For Each sName In Split(aField[3], ",", "", True)
+        aNames.Add(sName)
+      Next
+    Endif
+  Next
+  For Each sName In [User.Name, "root"]
+    If aNames.Exist(sName) Then aOut.Add(sName)
+  Next
+  For Each sName In aNames
+    If Not aOut.Exist(sName) Then aOut.Add(sName)
+  Next
+  Return aOut
+
+End
+
+'' Shows the first request waiting, when no box is open
+Public Sub ShowNext()
+
+  Dim hReq As AuthRequest
+
+  If $hShown Then Return
+  If $aQueue.Count = 0 Then Return
+  hReq = $aQueue[0]
+  Try $hShown = New AuthBox(hReq, Colours())
+  If Error Then
+    Note("the box failed: " & Error.Text & " (" & Error.Where & "): refused " & hReq.Action)
+    $hShown = Null
+    Answer(hReq, False)
+    ShowNext()
+  Endif
+
+End
+
+'' The box is done with its request: bOk when polkit's helper said SUCCESS, else refused (Cancel, Escape, closed)
+Public Sub Done(hReq As AuthRequest, bOk As Boolean)
+
+  If $hShown And If $hShown.Request = hReq Then $hShown = Null
+  If bOk Then
+    Note("allowed: " & hReq.Action & " as " & hReq.AnsweredAs)
+  Else
+    Note("refused: " & hReq.Action)
+  Endif
+  Answer(hReq, bOk)
+  ShowNext()
+
+End
+
+'' Answers polkit's BeginAuthentication and forgets the request
+Private Sub Answer(hReq As AuthRequest, bOk As Boolean)
+
+  Dim iPos As Integer = $aQueue.Find(hReq)
+
+  If iPos < 0 Then Return
+  $aQueue.Remove(iPos)
+  If bOk Then
+    Reply(hReq.Msg, "")
+  Else
+    Reply(hReq.Msg, Cancelled, "the user refused")
+  Endif
+
+End
+
+'' Answers a call (sError empty: done) and lets the call go
+Private Sub Reply(pIn As Pointer, sError As String, Optional sText As String)
+
+  Dim pOut As Pointer
+
+  If $pConn Then
+    If sError Then
+      pOut = dbus_message_new_error(pIn, sError, sText)
+    Else
+      pOut = dbus_message_new_method_return(pIn)
+    Endif
+    dbus_connection_send($pConn, pOut, Null)
+    dbus_connection_flush($pConn)
+    dbus_message_unref(pOut)
+  Endif
+  dbus_message_unref(pIn)
+
+End
+
+'' Background, text, dim text, button, border, error text: from the desktop's colour mode
+Private Sub Colours() As Integer[]
+
+  Dim sMode As String
+
+  Attach()
+  If $bAttached And If Shm.Exist("deskmode") Then Try sMode = Shm["deskmode"]
+  If Not Split(Modes).Exist(sMode) Then sMode = "dark"
+  Select Case sMode
+    Case "light"
+      Return [&HF2F2F2, &H202020, &H555555, &HDCDCDC, &HB8B8B8, &HB00000]
+    Case "system"
+      Return [Color.Background, Color.Foreground, Color.Merge(Color.Foreground, Color.Background, 0.35), Color.ButtonBackground, Color.Merge(Color.Foreground, Color.Background, 0.7), &HD03030]
+    Case Else
+      Return [&H2B2B2B, &HEEEEEE, &HAAAAAA, &H3C3C3C, &H555555, &HFF7070]
+  End Select
+
+End
+
+Public Sub Note(sText As String)
+
+  Dim hLog As File
+
+  Try hLog = Open $sLog For Append
+  If hLog Then
+    Print #hLog, Format(Now, "yyyy-mm-dd hh:nn:ss"); " "; sText
+    Close #hLog
+  Endif
+  If $iProcess Then
+    Print "deskpolkit: "; sText
+    Flush
+  Endif
+
+End
+
+Private Sub Attach() As Boolean
+
+  If $bAttached Then Return True
+  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Return False   ' attaching to a missing segment crashes the JIT
+  Try Shm.Begin($sSegment, 0, 0, "", True)
+  If Error Then Return False
+  $bAttached = True
+  Return True
+
+End
+
+Private Sub SignalRunning(sSignal As String) As Boolean
+
+  Dim sPid As String
+
+  If Not Exist($sPidFile) Then Return False
+  sPid = Trim(File.Load($sPidFile))
+  If Not Exist("/proc" &/ sPid) Then Return False
+  If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "deskpolkit") = 0 Then Return False
+  If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
+  Return True
+
+End
+
+Public Sub Application_Signal((Signal) As Integer)
+
+  Finish()
+  Quit 0
+
+End
+
+Private Sub Finish()
+
+  Dim hReq As AuthRequest
+
+  If $hShown Then
+    $hShown.CloseQuiet()
+    $hShown = Null
+  Endif
+  For Each hReq In $aQueue.Copy()
+    Answer(hReq, False)
+  Next
+  If $pConn Then
+    dbus_connection_close($pConn)                       ' polkit forgets the agent when its connection ends
+    dbus_connection_unref($pConn)
+    $pConn = Null
+  Endif
+  If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
+  If $bAttached Then
+    $bAttached = False
+    Try Shm.End(False)
+  Endif
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "deskpolkit: "; sText
+  Quit 1
+
+End
+
+'' One BeginAuthentication: what polkit asked, and its call (answered when the box is done)
+Class AuthRequest
+
+  Public Msg As Pointer
+  Public Action As String
+  Public Message As String
+  Public IconName As String
+  Public Details As New Collection
+  Public Cookie As String
+  Public Users As String[]
+  Public AnsweredAs As String
+
+  '' The program the request is for, as pkexec or polkit name it
+  Public Sub Program() As String
+
+    Dim sPid, sCmd As String
+
+    If Details.Exist("command_line") Then Return Details["command_line"]
+    If Details.Exist("program") Then Return Details["program"]
+    If Details.Exist("polkit.caller-pid") Then
+      sPid = Details["polkit.caller-pid"]
+      Try sCmd = Trim(Replace(File.Load("/proc" &/ sPid &/ "cmdline"), Chr$(0), " "))
+      If sCmd Then Return sCmd
+      Return "process " & sPid
+    Endif
+    Return "?"
+
+  End
+
+End Class
+
+'' The box: polkit's message, the program, who answers, the password; runs polkit's helper for the chosen user
+Class AuthBox
+
+  Public Request As AuthRequest
+
+  Private $hWin As Window
+  Private $hWho As ComboBox
+  Private $hPrompt As Label
+  Private $hField As TextBox
+  Private $hInfo As TextLabel
+  Private $hOk As Button
+  Private $hCancel As Button
+  Private $hHelper As Process
+  Private $sBuffer As String
+  Private $aColours As Integer[]
+  Private $bDone As Boolean
+  Private $bFailed As Boolean
+  Private $bReady As Boolean                            ' built: a ComboBox raises Click as its first item is chosen
+
+  Public Sub _new(hReq As AuthRequest, aColours As Integer[])
+
+    Dim hTop, hRow, hText, hButtons, hSpring As Panel
+    Dim hIcon As PictureBox
+    Dim hTitle, hLabel As Label
+    Dim hMessage, hProgram As TextLabel
+    Dim sName As String
+    Dim hPicture As Picture
+
+    Request = hReq
+    $aColours = aColours
+    $hWin = New Window As "Win"
+    $hWin.Title = "Authentication - gsh desktop"
+    $hWin.Resizable = False
+    $hWin.Stacking = Window.Above
+    $hWin.Sticky = True
+    $hWin.Arrangement = Arrange.Vertical
+    $hWin.Padding = 28                                  ' room left and right of the text
+    $hWin.Spacing = True
+    $hWin.Background = aColours[0]
+    $hWin.Foreground = aColours[1]
+    $hWin.Resize(520, 320)
+
+    hTop = New Panel($hWin)                             ' takes the room the rows below leave
+    hTop.Arrangement = Arrange.Horizontal
+    hTop.Spacing = True
+    hTop.Expand = True
+    hIcon = New PictureBox(hTop)
+    hIcon.Resize(48, 48)
+    hIcon.Alignment = Align.Top
+    Try hPicture = Stock["48/lock"]
+    If hPicture Then hIcon.Picture = hPicture
+    hText = New Panel(hTop)
+    hText.Expand = True
+    hText.Arrangement = Arrange.Vertical
+    hTitle = New Label(hText)
+    hTitle.Text = "Authentication required"
+    hTitle.Font = Font["Bold,+2"]
+    hTitle.Height = 28
+    hTitle.Foreground = aColours[1]
+    hMessage = New TextLabel(hText)
+    hMessage.Text = hReq.Message
+    hMessage.Wrap = True
+    hMessage.Alignment = Align.TopLeft
+    hMessage.Expand = True
+    hMessage.Foreground = aColours[1]
+    hProgram = New TextLabel(hText)
+    hProgram.Text = "Program: " & hReq.Program() & "\nAction: " & hReq.Action
+    hProgram.Wrap = True
+    hProgram.Alignment = Align.TopLeft
+    hProgram.Height = 44
+    hProgram.Foreground = aColours[2]
+    hProgram.Font = Font["-1"]
+
+    hRow = New Panel($hWin)
+    hRow.Arrangement = Arrange.Horizontal
+    hRow.Spacing = True
+    hRow.Height = 30
+    hLabel = New Label(hRow)
+    hLabel.Text = "As"
+    hLabel.Width = 90
+    hLabel.Foreground = aColours[1]
+    If hReq.Users.Count > 1 Then
+      $hWho = New ComboBox(hRow) As "Who"
+      $hWho.ReadOnly = True
+      $hWho.Expand = True
+      For Each sName In hReq.Users
+        $hWho.Add(sName)
+      Next
+      $hWho.Index = 0
+    Else
+      hLabel = New Label(hRow)
+      hLabel.Expand = True
+      hLabel.Foreground = aColours[1]
+      If hReq.Users.Count = 1 Then
+        hLabel.Text = hReq.Users[0]
+      Else
+        hLabel.Text = "(nobody may answer)"
+      Endif
+    Endif
+
+    hRow = New Panel($hWin)
+    hRow.Arrangement = Arrange.Horizontal
+    hRow.Spacing = True
+    hRow.Height = 30
+    $hPrompt = New Label(hRow)
+    $hPrompt.Text = "Password"
+    $hPrompt.Width = 90
+    $hPrompt.Foreground = aColours[1]
+    $hField = New TextBox(hRow) As "Field"
+    $hField.Password = True
+    $hField.Expand = True
+    $hField.Enabled = False
+    $hField.Background = aColours[3]
+    $hField.Foreground = aColours[1]
+
+    $hInfo = New TextLabel($hWin)
+    $hInfo.Wrap = True
+    $hInfo.Alignment = Align.TopLeft
+    $hInfo.Height = 22
+    $hInfo.Foreground = aColours[5]
+
+    hButtons = New Panel($hWin)
+    hButtons.Arrangement = Arrange.Horizontal
+    hButtons.Spacing = True
+    hButtons.Height = 32
+    hSpring = New Panel(hButtons)
+    hSpring.Expand = True
+    $hCancel = New Button(hButtons) As "Cancel"
+    $hCancel.Text = "Cancel"
+    $hCancel.Width = 110
+    $hCancel.Cancel = True
+    $hCancel.Background = aColours[3]
+    $hCancel.Foreground = aColours[1]                   ' gb.gtk3 draws an unset text colour wrong when hovered
+    $hOk = New Button(hButtons) As "Ok"
+    $hOk.Text = "Authenticate"
+    $hOk.Width = 130
+    $hOk.Default = True
+    $hOk.Enabled = False
+    $hOk.Background = aColours[3]
+    $hOk.Foreground = aColours[1]
+
+    Place()
+    $bReady = True
+    $hWin.Show
+    $hWin.Activate
+    StartHelper()
+
+  End
+
+  '' Centred on the screen the pointer is on
+  Private Sub Place()
+
+    Dim hScreen As Screen
+    Dim hOn As Screen = Screens[0]
+    Dim iX As Integer = Mouse.ScreenX
+    Dim iY As Integer = Mouse.ScreenY
+
+    For Each hScreen In Screens
+      If iX >= hScreen.X And If iX < hScreen.X + hScreen.Width And If iY >= hScreen.Y And If iY < hScreen.Y + hScreen.Height Then
+        hOn = hScreen
+        Break
+      Endif
+    Next
+    $hWin.Move(hOn.X + (hOn.Width - $hWin.Width) / 2, hOn.Y + (hOn.Height - $hWin.Height) / 3)
+
+  End
+
+  Private Sub Who() As String
+
+    If $hWho Then Return $hWho.Text
+    If Request.Users.Count > 0 Then Return Request.Users[0]
+    Return ""
+
+  End
+
+  '' polkit's helper for the chosen user: given the cookie, it asks PAM and tells polkit; it talks in lines
+  Private Sub StartHelper()
+
+    StopHelper()
+    If Not Who() Then Return
+    $sBuffer = ""
+    $hHelper = Exec [MMain.HelperPath, Who()] For Read Write As "Helper"
+    Print #$hHelper, Request.Cookie
+
+  End
+
+  Private Sub StopHelper()
+
+    Dim hOld As Process = $hHelper
+
+    $hHelper = Null
+    If hOld Then
+      Try Close #hOld                                   ' no more input: the helper fails and ends
+      Try hOld.Kill
+    Endif
+
+  End
+
+  Public Sub Helper_Read()
+
+    Dim sData As String
+    Dim iEnd As Integer
+
+    If Last <> $hHelper Then Return
+    Try sData = Read #$hHelper, -4096
+    $sBuffer &= sData
+    Do
+      iEnd = InStr($sBuffer, "\n")
+      If iEnd = 0 Then Break
+      HelperLine(Left($sBuffer, iEnd - 1))
+      If $bDone Then Return
+      $sBuffer = Mid($sBuffer, iEnd + 1)
+    Loop
+Catch
+    MMain.Note("error in the box: " & Error.Text & " (" & Error.Where & ")")
+    Finish(False)
+
+  End
+
+  Private Sub HelperLine(sLine As String)
+
+    Dim sText As String
+
+    If sLine Begins "PAM_PROMPT_ECHO_OFF " Or If sLine Begins "PAM_PROMPT_ECHO_ON " Then
+      sText = Trim(Mid(sLine, InStr(sLine, " ") + 1))
+      If sText Ends ":" Then sText = Left(sText, -1)
+      $hPrompt.Text = sText
+      $hField.Password = sLine Begins "PAM_PROMPT_ECHO_OFF "
+      $hField.Enabled = True
+      $hOk.Enabled = True
+      $hField.SetFocus
+      If Not $bFailed Then $hInfo.Text = ""
+      $bFailed = False
+    Else If sLine Begins "PAM_ERROR_MSG " Or If sLine Begins "PAM_TEXT_INFO " Then
+      $hInfo.Text = Trim(Mid(sLine, InStr(sLine, " ") + 1))
+    Else If sLine = "SUCCESS" Then
+      Request.AnsweredAs = Who()
+      Finish(True)
+    Else If sLine = "FAILURE" Then
+      $hInfo.Text = "That did not work. Try again."
+      $hField.Text = ""
+      $bFailed = True
+      StartHelper()                                     ' a new try with the same request
+    Endif
+
+  End
+
+  Public Sub Ok_Click()
+
+    If Not $hHelper Or If Not $hField.Enabled Then Return
+    Print #$hHelper, $hField.Text
+    $hField.Text = ""
+    $hField.Enabled = False
+    $hOk.Enabled = False
+    $hInfo.Text = ""
+Catch
+    MMain.Note("error in the box: " & Error.Text & " (" & Error.Where & ")")
+    Finish(False)
+
+  End
+
+  Public Sub Field_Activate()
+
+    Ok_Click()
+
+  End
+
+  Public Sub Who_Click()
+
+    If Not $bReady Then Return
+    $hField.Text = ""
+    $hField.Enabled = False
+    $hOk.Enabled = False
+    $hInfo.Text = ""
+    StartHelper()
+Catch
+    MMain.Note("error in the box: " & Error.Text & " (" & Error.Where & ")")
+    Finish(False)
+
+  End
+
+  Public Sub Cancel_Click()
+
+    Finish(False)
+
+  End
+
+  Public Sub Win_Close()
+
+    If Not $bDone Then
+      Stop Event
+      Finish(False)
+    Endif
+
+  End
+
+  Private Sub Finish(bOk As Boolean)
+
+    If $bDone Then Return
+    $bDone = True
+    StopHelper()
+    $hField.Text = ""
+    $hWin.Close
+    MMain.Done(Request, bOk)
+
+  End
+
+  '' Closed without an answer from the box (polkit withdrew the request, or deskpolkit ends)
+  Public Sub CloseQuiet()
+
+    If $bDone Then Return
+    $bDone = True
+    StopHelper()
+    $hField.Text = ""
+    $hWin.Close
+
+  End
+
+End Class
