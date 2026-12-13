@@ -182,8 +182,11 @@ Private $aDeskdTimes As New Float[]                     ' when it was started ag
 Private $sDeskdGaveUp As String                         ' the pid it died with when the panel gave up on it
 Private $hTick As Timer
 Private $sLayout As String                              ' the screens' places and sizes when the panel was placed
-Private $sLayoutSeen As String                          ' a different layout seen at the last tick
+Private $sLayoutSeen As String                          ' the layout at the last tick
 Private $fLayoutSince As Float                          ' since when (Timer)
+Private $bLayoutMoved As Boolean                        ' it changed since the panel was placed: looked at once it settled
+Private $sPanelScreen As String                         ' "x,y,w,h" of the screen the panel is on
+Private $hScreenMenu As Menu                            ' the panel menu's Screen items
 Private Const LayoutHold As Integer = 10                ' seconds a new layout must hold before the panel is placed again
 Private $sLogLevel As String                            ' Log/Level as last read (LogLevel)
 Private $sLogStamp As String                            ' desktop.conf's date then
@@ -385,6 +388,9 @@ Private Sub MakeWindow()
   $iScreen = iScreen
   If $aOutputs[iScreen] And If $aOutputs[iScreen] <> $sPrimary Then SetPrimary($aOutputs[iScreen])
   $hScreen = Screens[iScreen]
+  $sPanelScreen = Geometry($hScreen)
+  $sLayoutSeen = $sLayout
+  $bLayoutMoved = False
   PointerHome()
   If Not SideFree($sSide) Then $sSide = "top"          ' another screen there now: the top, which is free here
   If Not SideFree($sSide) Then $sSide = "bottom"
@@ -503,14 +509,9 @@ Private Sub MakeWindow()
       .Tag = sItem
     End With
   Next
-  hMenu = New Menu($hPanelMenu)
-  hMenu.Text = "Screen"
-  For iItem = 0 To Screens.Count - 1
-    With New Menu(hMenu) As "PanelScreen"
-      .Text = "Screen " & CStr(iItem + 1) & ": " & If($aOutputs[iItem], $aOutputs[iItem] & ", ", "") & CStr(Screens[iItem].Width) & "×" & CStr(Screens[iItem].Height) & If($aOutputs[iItem] And $aOutputs[iItem] = $sPrimary, "  (primary)", "")
-      .Tag = "screen" & CStr(iItem)
-    End With
-  Next
+  $hScreenMenu = New Menu($hPanelMenu)
+  $hScreenMenu.Text = "Screen"
+  ScreenItems()
   hMenu = New Menu($hPanelMenu)
   hMenu.Text = "Size"
   For Each sItem In Split(Sizes)
@@ -736,6 +737,68 @@ Public Sub PanelScreen_Click()
   $hConf["Panel/Screen"] = $aOutputs[iScreen]
   SetPrimary($aOutputs[iScreen])
   Restart()
+
+End
+
+'' The screens settled after a change. Other places or sizes, or the panel's screen (the one chosen, else the primary)
+'' is now another one: placed again (True). The same screens, listed in another order (as after a monitor woke up):
+'' only which one is which is read again
+Private Sub ScreensSettled() As Boolean
+
+  Dim sLayout As String = Layout()
+  Dim iScreen As Integer
+
+  ReadOutputs()
+  If $hConf["Panel/Screen", ""] Then iScreen = $aOutputs.Find($hConf["Panel/Screen", ""])
+  If iScreen < 0 Or If Not $hConf["Panel/Screen", ""] Then iScreen = $aOutputs.Find($sPrimary)
+  If iScreen < 0 Then iScreen = 0
+  If Sorted(sLayout) <> Sorted($sLayout) Or If Geometry(Screens[iScreen]) <> $sPanelScreen Then
+    Problem("the screens changed from " & $sLayout & " to " & sLayout & ": placed again")
+    Restart()
+    Return True
+  Endif
+  $sLayout = sLayout
+  $iScreen = iScreen
+  $hScreen = Screens[iScreen]
+  If $aOutputs[iScreen] And If $aOutputs[iScreen] <> $sPrimary Then SetPrimary($aOutputs[iScreen])
+  ScreenItems()
+
+End
+
+'' A screen's place and size, "x,y,w,h"
+Private Sub Geometry(hScreen As Screen) As String
+
+  Return CStr(hScreen.X) & "," & CStr(hScreen.Y) & "," & CStr(hScreen.Width) & "," & CStr(hScreen.Height)
+
+End
+
+'' A layout with its screens in one order
+Private Sub Sorted(sLayout As String) As String
+
+  Dim aScreens As String[] = Split(sLayout, " ")
+
+  aScreens.Sort()
+  Return aScreens.Join(" ")
+
+End
+
+'' The panel menu's Screen items, in the screens' order of now
+Private Sub ScreenItems()
+
+  Dim iItem As Integer
+  Dim sText As String
+
+  $hScreenMenu.Children.Clear()
+  For iItem = 0 To Screens.Count - 1
+    sText = "Screen " & CStr(iItem + 1) & ": "
+    If $aOutputs[iItem] Then sText &= $aOutputs[iItem] & ", "
+    sText &= CStr(Screens[iItem].Width) & "×" & CStr(Screens[iItem].Height)
+    If $aOutputs[iItem] And If $aOutputs[iItem] = $sPrimary Then sText &= "  (primary)"
+    With New Menu($hScreenMenu) As "PanelScreen"
+      .Text = sText
+      .Tag = "screen" & CStr(iItem)
+    End With
+  Next
 
 End
 
@@ -1326,20 +1389,16 @@ Public Sub Tick_Timer()
 
   Dim sLayout As String = Layout()
 
-  ' The screens changed (a layout set after the panel started, a screen plugged in): placed again once the new layout
-  ' held for LayoutHold seconds. A sleeping monitor can drop off and come back every few seconds (HDMI-A-0 here,
-  ' 2026-12-13): placed again each time, the panel restarted all night
-  If sLayout <> $sLayout Then
-    If sLayout <> $sLayoutSeen Then
-      $sLayoutSeen = sLayout
-      $fLayoutSince = Timer
-    Else If Timer - $fLayoutSince >= LayoutHold Then
-      Problem("the screens changed from " & $sLayout & " to " & sLayout & ": placed again")
-      Restart()
-      Return
-    Endif
-  Else
-    $sLayoutSeen = ""                                   ' back as it was: a flicker
+  ' The screens changed (a layout set after the panel started, a screen plugged in, cables swapped): looked at once
+  ' they held for LayoutHold seconds. A sleeping monitor can drop off and come back every few seconds (HDMI-A-0 here,
+  ' 2026-12-13): the panel was placed again each time, all night
+  If sLayout <> $sLayoutSeen Then
+    $sLayoutSeen = sLayout
+    $fLayoutSince = Timer
+    $bLayoutMoved = True
+  Else If $bLayoutMoved And If Timer - $fLayoutSince >= LayoutHold Then
+    $bLayoutMoved = False
+    If ScreensSettled() Then Return
   Endif
   If $bVertical Then
     $hClock.Text = Format(Now, "hh") & "\n" & Format(Now, "nn")   ' narrow: the time in two lines
