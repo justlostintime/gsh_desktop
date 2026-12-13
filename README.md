@@ -138,7 +138,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   every 30 s and the panel looks itself too (curl, not tied to one device), its answer winning, so two ports on one
   network no longer show "no internet" while it works: it replaces nm-applet, which runs only in the MATE session), a sound button (the default output's volume: a click opens a slider with mute
   and the outputs to choose from, the wheel louder or softer, a middle click mutes; `pactl`, PipeWire or PulseAudio), the system tray (the XApp status icons from D-Bus, and the
-  old X11 tray, taken over from any other tray) and a clock. At login it puts the pointer in the middle of its screen, the primary one. When the screens change (a layout set after it started, a screen plugged in) it places itself again once the new layout has held for a second. A dock window: on every workspace, above the
+  old X11 tray, taken over from any other tray) and a clock. At login it puts the pointer in the middle of its screen, the primary one. When the screens change (a layout set after it started, a screen plugged in, cables swapped) it looks again once they have held for 10 seconds: other places or sizes, or its own screen now another one, and it places itself again (a Problem line in `deskpanel.log`); the same screens in another order (as after a monitor woke up) only have which one is which read again. A sleeping monitor that drops off and comes back every few seconds no longer moves it. A dock window: on every workspace, above the
   others, and maximized windows stay clear of it. `deskpanel -q` stops it. A right click on an empty part: its
   screen, position (top, bottom, left, right: only sides at the desktop's edge), size, background (colour mode,
   system theme or a colour) and the desktop's colour mode (dark, light, system). Settings in `config/deskpanel.conf`: `Panel/Screen` (a connector such as `HDMI-A-1`, made the system's primary screen; default the primary one), `Panel/Position`
@@ -244,7 +244,7 @@ Everything the desktop keeps is in `~/.gshdesktop`:
 - `<user>desk.image` - the saved desktop segment, such as the colour mode
 - `config/` - the settings, one gb.settings file for each program:
   - `desktop.conf` - the desktop's: the colour mode. deskd loads it into the segment (`deskmode`) when it starts
-    and saves each change a program makes there.
+    and saves each change a program makes there. `Log/Level`: how much every program logs (below).
   - `desklaunch.conf` - the launcher's: where it opens, pinned programs, use counts
   - `deskpanel.conf` - the panel's: screen, position, size, background, clock, session items
   - `deskicons.conf` - the desktop's: where each icon is
@@ -257,6 +257,20 @@ Everything the desktop keeps is in `~/.gshdesktop`:
 - `deskd.log` - deskd's log: start, stop, failures and handler errors, with `-v` the events too. Started at
   login, all of deskd's output goes there. Over 1 MB it is moved to `deskd.log.1` when deskd starts.
   `deskd -l` prints its path.
+- `deskwm.log`, `desksession.log`, `desksettings.log` (its plugins too), `deskpolkit.log`, `deskpanel.log` - the
+  other programs' logs.
+
+One switch for every log, `Log/Level` in `config/desktop.conf`, read again when the file changes (no restart):
+
+```
+[Log]
+Level="errors"
+```
+
+- `off` - nothing is written; deskd's own output (and Gambas's messages when a program dies) goes nowhere.
+- `errors` (the default) - only problems: errors, failures, crashes, the keeper's restarts.
+- `all` - everything: each window taken, each key used, each program started, each screen change. For finding a
+  problem; it writes a lot.
 
 The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptied at logout.
 
