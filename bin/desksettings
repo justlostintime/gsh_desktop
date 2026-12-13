@@ -46,7 +46,8 @@
 '
 ' What a plugin gets as Host: Host.Name (its name), Host.Log(text) (the log, ~/.gshdesktop/desksettings.log),
 ' Host.Setting(key, default) and Host.Save(key, value) (its section of the settings), Host.Notify(summary, body).
-' A plugin loads the components it uses itself, at the top of its Start: Component.Load("gb.dbus") and so on.
+' A plugin names the components it uses in its own Use line, which its compilation reads; the host must load them
+' too (its Use line: gb.dbus, gb.settings...), as a plugin's Use line does not load anything into the host.
 '
 ' All plugins share the process. An error a plugin does not catch ends it, and deskd starts desksettings again. A
 ' plugin that ends the process while it starts is left out the next time (with a notification), so the others run.
@@ -57,12 +58,12 @@
 ' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
 ' SPDX-License-Identifier: GPL-2.0-or-later
 
-Use ":westwood/gb.scripter:", "gb.highlight", "gb.settings", "gb.signal"
+Use ":westwood/gb.scripter:", "gb.highlight", "gb.settings", "gb.signal", "gb.dbus"   ' gb.dbus: for the plugins (automount)
 
 Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
 Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
 
-Private Const DefaultPlugins As String = "xsettings,display,keyboard,mouse,shortcuts,media-keys,xrdb,clipboard,housekeeping"
+Private Const DefaultPlugins As String = "xsettings,display,keyboard,mouse,shortcuts,media-keys,xrdb,clipboard,housekeeping,automount"
 
 Private $sSegment As String
 Private $sPidFile As String

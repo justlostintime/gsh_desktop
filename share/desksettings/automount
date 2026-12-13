@@ -1,0 +1,362 @@
+' automount - a desksettings plugin: drives plugged in (USB sticks, SD cards, external disks) are mounted and opened,
+' as caja does in MATE (the gsh desktop's file manager does not run in the background)
+'
+' udisks2 knows every drive. A file system it marks for mounting by the user's session (HintAuto: removable and
+' hot-plugged drives, never the internal disks) and does not mark to be ignored (HintIgnore: boot partitions...) is
+' mounted when it appears, opened in the default file manager (gio open: Dolphin, caja...) and announced by a
+' notification with an Eject button. Eject unmounts every file system of that drive and powers it off: then it may
+' be pulled out. At the start (login) the drives already plugged in are mounted silently: no window, no notification,
+' no password asked.
+'
+' MATE's settings, as caja follows them: org.mate.media-handling automount (mount them) and automount-open (open
+' them), read each time. An encrypted drive (LUKS) is not unlocked: the file manager asks for its passphrase.
+'
+' udisks2 is watched through gb.dbus (its InterfacesAdded signal, its object list at the start); mounting, unmounting
+' and powering off run udisksctl as a process, so a slow drive or a password box never holds up desksettings.
+'
+' For tests, nothing mounted:   desksettings --run automount Drives    each file system udisks2 knows, and what
+'                                                                       would be done with it
+'
+' Needs udisks2 (udisksctl), gio, notify-send, stdbuf.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.dbus"
+
+Private Const Service As String = "org.freedesktop.UDisks2"
+Private Const Root As String = "/org/freedesktop/UDisks2"
+Private Const BlockIface As String = "org.freedesktop.UDisks2.Block"
+Private Const FsIface As String = "org.freedesktop.UDisks2.Filesystem"
+Private Const Schema As String = "org.mate.media-handling"
+
+Private $hHost As Object
+Private $hWatch As Object                               ' DBusObserver: InterfacesAdded
+Private $aRunning As New Process[]                      ' udisksctl and notify-send processes still running
+Private $cIds As New Collection                         ' the notifications open: id -> True
+Private $bStopped As Boolean
+
+Public Sub Start(Host As Object)
+
+  $hHost = Host
+  $bStopped = False
+  $hWatch = New DBusObserver(DBus.System, DBus.Signal, Root, "InterfacesAdded", "org.freedesktop.DBus.ObjectManager", "*") As "Watch"
+  MountPresent()
+
+End
+
+Public Sub Stop()
+
+  Dim hProcess As Process
+  Dim vId As Variant
+  Dim sOut As String
+
+  $bStopped = True
+  $hWatch = Null
+  For Each vId In $cIds
+    Try Exec ["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.CloseNotification", $cIds.Key] To sOut
+  Next
+  $cIds.Clear()
+  For Each hProcess In $aRunning
+    Try hProcess.Kill()
+  Next
+  $aRunning.Clear()
+
+End
+
+'' Each file system udisks2 knows, and what would be done with it (nothing is mounted)
+Public Function Drives() As String
+
+  Dim cAll, cIfaces As Collection
+  Dim vObj As Variant
+  Dim sText, sWhy As String
+
+  cAll = Objects()
+  If Not cAll Then Return "udisks2 does not answer\n"
+  For Each vObj In cAll
+    cIfaces = vObj
+    If Not cIfaces.Exist(FsIface) Then Continue
+    sWhy = Excluded(cIfaces)
+    If Not sWhy Then sWhy = "would be mounted"
+    sText &= File.Name(cAll.Key) & "  " & Label(cIfaces) & "  (" & CStr(cIfaces[BlockIface]["IdType"]) & "): " & sWhy & "\n"
+  Next
+  sText &= "automount " & Gs(Schema, "automount") & ", automount-open " & Gs(Schema, "automount-open") & "\n"
+  Return sText
+
+End
+
+' ---------------------------------------------------------------- the drives
+
+'' udisks2's objects: path -> interface -> property -> value; Null when it does not answer
+Private Sub Objects() As Collection
+
+  Dim cAll As Collection
+
+  Try cAll = DBus.System._CallMethod(Service, Root, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", "", "a{oa{sa{sv}}}", [])
+  If Error Then
+    If $hHost Then $hHost.Problem("udisks2 does not answer: " & Error.Text)
+    Return Null
+  Endif
+  Return cAll
+
+End
+
+'' Why a file system is not mounted here, or ""
+Private Sub Excluded(cIfaces As Collection) As String
+
+  Dim cBlock, cFs As Collection
+
+  If Not cIfaces.Exist(BlockIface) Or If Not cIfaces.Exist(FsIface) Then Return "no file system"
+  cBlock = cIfaces[BlockIface]
+  cFs = cIfaces[FsIface]
+  If Not cBlock["HintAuto"] Then Return "not a drive to mount by the session (an internal disk)"
+  If cBlock["HintIgnore"] Then Return "marked to be ignored"
+  If cFs["MountPoints"] And If cFs["MountPoints"].Count > 0 Then Return "mounted already"
+  Return ""
+
+End
+
+'' What the drive is called: its label, else its device
+Private Sub Label(cIfaces As Collection) As String
+
+  Dim cBlock As Collection = cIfaces[BlockIface]
+
+  If cBlock["IdLabel"] Then Return cBlock["IdLabel"]
+  Return "/dev/" & BlockName(cBlock)
+
+End
+
+'' The block device's name (sdb1), from its Device property (bytes, ending with a 0)
+Private Sub BlockName(cBlock As Collection) As String
+
+  Dim aBytes As Byte[]
+  Dim sName As String
+  Dim i As Integer
+
+  Try aBytes = cBlock["Device"]
+  If Not aBytes Then Return "?"
+  For i = 0 To aBytes.Max
+    If aBytes[i] = 0 Then Break
+    sName &= Chr(aBytes[i])
+  Next
+  Return File.Name(sName)
+
+End
+
+'' At the start: the drives plugged in already, mounted without a word
+Private Sub MountPresent()
+
+  Dim cAll, cIfaces As Collection
+  Dim vObj As Variant
+
+  If Gs(Schema, "automount") <> "true" Then Return
+  cAll = Objects()
+  If Not cAll Then Return
+  For Each vObj In cAll
+    cIfaces = vObj
+    If Not cIfaces.Exist(FsIface) Then Continue
+    If Excluded(cIfaces) Then Continue
+    Mount(cAll.Key, cIfaces, True)
+  Next
+
+End
+
+'' udisks2 added an object: a file system on a drive just plugged in is mounted and opened
+Public Sub Watch_Message()
+
+  Dim aArgs As Variant[]
+  Dim sPath As String
+  Dim cIfaces, cAll As Collection
+
+  If $bStopped Then Return
+  aArgs = $hWatch.Message.Arguments
+  If aArgs.Count < 2 Then Return
+  sPath = aArgs[0]
+  cIfaces = aArgs[1]
+  If Not cIfaces.Exist(FsIface) Then Return
+  If Not cIfaces.Exist(BlockIface) Then                 ' only the file system was added: the rest from the list
+    cAll = Objects()
+    If Not cAll Or If Not cAll.Exist(sPath) Then Return
+    cIfaces = cAll[sPath]
+  Endif
+  If Excluded(cIfaces) Then Return
+  If Gs(Schema, "automount") <> "true" Then Return
+  Mount(sPath, cIfaces, False)
+
+Catch
+  $hHost.Problem("error: " & Error.Text & " in Watch_Message")
+
+End
+
+'' udisksctl mounts it (in /media/<user>/<label>); bQuiet: no password asked, no window, no notification
+Private Sub Mount(sPath As String, cIfaces As Collection, bQuiet As Boolean)
+
+  Dim aCmd As String[]
+  Dim hProcess As Process
+
+  aCmd = ["udisksctl", "mount", "--object-path", Mid(sPath, Len(Root) + 2)]
+  If bQuiet Then aCmd.Add("--no-user-interaction")
+  hProcess = Exec aCmd For Read As "Mounted"
+  hProcess.Tag = [sPath, Label(cIfaces), CStr(cIfaces[BlockIface]["Drive"]), CStr(bQuiet), ""]
+  $aRunning.Add(hProcess)
+
+End
+
+'' udisksctl's answer: "Mounted /dev/sdb1 at /media/brian/STICK"
+Public Sub Mounted_Read()
+
+  Dim aTag As String[] = Last.Tag
+  Dim sLine As String
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+    If InStr(sLine, " at ") Then aTag[4] = Trim(Mid(sLine, InStr(sLine, " at ") + 4))
+  Wend
+
+End
+
+Public Sub Mounted_Kill()
+
+  Dim hProcess As Process = Last
+  Dim aTag As String[] = hProcess.Tag
+  Dim sMount As String = aTag[4]
+  Dim i As Integer
+
+  i = $aRunning.Find(hProcess)
+  If i >= 0 Then $aRunning.Remove(i)
+  If $bStopped Then Return
+  If sMount Ends "." Then sMount = Left(sMount, -1)
+  If hProcess.Value <> 0 Or If Not sMount Then
+    If aTag[3] <> "True" Then $hHost.Problem("could not mount " & aTag[1] & " (" & File.Name(aTag[0]) & ")")
+    Return
+  Endif
+  $hHost.Log("mounted " & aTag[1] & " at " & sMount)
+  If aTag[3] = "True" Then Return                       ' at the start: silently
+  If Gs(Schema, "automount-open") = "true" Then Exec ["setsid", "-f", "gio", "open", sMount]
+  Announce(aTag[1], sMount, aTag[2])
+
+Catch
+  $hHost.Problem("error: " & Error.Text & " in Mounted_Kill")
+
+End
+
+' ---------------------------------------------------------------- the notification, Eject
+
+'' "STICK is mounted", with Open and Eject, for 30 seconds (the Eject button is in it)
+Private Sub Announce(sLabel As String, sMount As String, sDrive As String)
+
+  Dim hProcess As Process
+
+  hProcess = Exec ["stdbuf", "-oL", "notify-send", "-a", "Drives", "-i", "drive-removable-media", "--wait", "--print-id", "-t", "30000", "-A", "open=Open", "-A", "eject=Eject", sLabel & " is mounted", sMount] For Read As "Answer"
+  hProcess.Tag = [sLabel, sMount, sDrive, ""]
+  $aRunning.Add(hProcess)
+
+End
+
+Public Sub Answer_Read()
+
+  Dim aTag As String[] = Last.Tag
+  Dim sLine As String
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+    sLine = Trim(sLine)
+    If $bStopped Then Return
+    If IsInteger(sLine) And If Not aTag[3] Then         ' the first line: the notification's id
+      aTag[3] = sLine
+      $cIds[sLine] = True
+      Continue
+    Endif
+    Select Case sLine
+      Case "open"
+        Exec ["setsid", "-f", "gio", "open", aTag[1]]
+      Case "eject"
+        Eject(aTag[2], aTag[0])
+    End Select
+  Wend
+
+End
+
+Public Sub Answer_Kill()
+
+  Dim aTag As String[] = Last.Tag
+  Dim i As Integer
+
+  If aTag[3] And If $cIds.Exist(aTag[3]) Then $cIds.Remove(aTag[3])
+  i = $aRunning.Find(Last)
+  If i >= 0 Then $aRunning.Remove(i)
+
+End
+
+'' Every file system of the drive unmounted, then the drive powered off: one shell, so it goes step by step
+Private Sub Eject(sDrive As String, sLabel As String)
+
+  Dim cAll, cIfaces, cFs As Collection
+  Dim vObj As Variant
+  Dim sScript As String
+  Dim hProcess As Process
+
+  cAll = Objects()
+  If Not cAll Then Return
+  For Each vObj In cAll
+    cIfaces = vObj
+    If Not cIfaces.Exist(FsIface) Or If Not cIfaces.Exist(BlockIface) Then Continue
+    If CStr(cIfaces[BlockIface]["Drive"]) <> sDrive Then Continue
+    cFs = cIfaces[FsIface]
+    If Not cFs["MountPoints"] Or If cFs["MountPoints"].Count = 0 Then Continue
+    sScript &= "udisksctl unmount --object-path " & Shell$(Mid(cAll.Key, Len(Root) + 2)) & " && "
+  Next
+  sScript &= "udisksctl power-off --object-path " & Shell$(Mid(sDrive, Len(Root) + 2))
+  hProcess = Exec ["sh", "-c", sScript & " 2>&1"] For Read As "Ejected"
+  hProcess.Tag = [sLabel, ""]
+  $aRunning.Add(hProcess)
+
+End
+
+Public Sub Ejected_Read()
+
+  Dim aTag As String[] = Last.Tag
+  Dim sLine As String
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+    aTag[1] &= sLine & " "
+  Wend
+
+End
+
+Public Sub Ejected_Kill()
+
+  Dim hProcess As Process = Last
+  Dim aTag As String[] = hProcess.Tag
+  Dim i As Integer
+
+  i = $aRunning.Find(hProcess)
+  If i >= 0 Then $aRunning.Remove(i)
+  If $bStopped Then Return
+  If hProcess.Value = 0 Then
+    $hHost.Log("ejected " & aTag[0])
+    Try Exec ["notify-send", "-a", "Drives", "-i", "drive-removable-media", aTag[0] & " can be removed now"]
+  Else
+    $hHost.Problem("could not eject " & aTag[0] & ": " & Trim(aTag[1]))
+    Try Exec ["notify-send", "-a", "Drives", "-i", "dialog-warning", aTag[0] & " could not be ejected", "A program may still be using it: close it and try again. " & Trim(aTag[1])]
+  Endif
+
+Catch
+  $hHost.Problem("error: " & Error.Text & " in Ejected_Kill")
+
+End
+
+Private Sub Gs(sSchema As String, sKey As String) As String
+
+  Dim sOut As String
+
+  Try Exec ["gsettings", "get", sSchema, sKey] To sOut
+  sOut = Trim(sOut)
+  If Len(sOut) >= 2 And If Left(sOut) = "'" And If Right(sOut) = "'" Then sOut = Mid(sOut, 2, Len(sOut) - 2)
+  Return sOut
+
+End
