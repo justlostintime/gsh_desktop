@@ -814,10 +814,12 @@ Class AuthBox
   Private $hTitle As Label
   Private $hMessage As TextLabel
   Private $hProgram As TextLabel
+  Private $hButtons As Panel
+  Private $hRefit As Timer                              ' measures the laid-out box once GTK has placed its rows
 
   Public Sub _new(hReq As AuthRequest, aColours As Integer[])
 
-    Dim hRow, hText, hButtons, hSpring As Panel
+    Dim hRow, hText, hSpring As Panel
     Dim hIcon As PictureBox
     Dim hLabel As Label
     Dim sName As String
@@ -912,19 +914,19 @@ Class AuthBox
     $hInfo.Foreground = aColours[5]
     $hInfo.Visible = False                              ' only when it says something (ShowInfo)
 
-    hButtons = New Panel($hWin)
-    hButtons.Arrangement = Arrange.Horizontal
-    hButtons.Spacing = True
-    hButtons.Height = ButtonHeight
-    hSpring = New Panel(hButtons)
+    $hButtons = New Panel($hWin)
+    $hButtons.Arrangement = Arrange.Horizontal
+    $hButtons.Spacing = True
+    $hButtons.Height = ButtonHeight
+    hSpring = New Panel($hButtons)
     hSpring.Expand = True
-    $hCancel = New Button(hButtons) As "Cancel"
+    $hCancel = New Button($hButtons) As "Cancel"
     $hCancel.Text = "Cancel"
     $hCancel.Width = 110
     $hCancel.Cancel = True
     $hCancel.Background = aColours[3]
     $hCancel.Foreground = aColours[1]                   ' gb.gtk3 draws an unset text colour wrong when hovered
-    $hOk = New Button(hButtons) As "Ok"
+    $hOk = New Button($hButtons) As "Ok"
     $hOk.Text = "Authenticate"
     $hOk.Width = 130
     $hOk.Default = True
@@ -960,14 +962,34 @@ Class AuthBox
       iHeight += $hInfo.Height + iSpace
     Endif
     $hWin.Height = iHeight
+    ' The estimate can be short: the rows' real gaps are the container's, not Desktop.Scale. Measured once laid out
+    If Not $hRefit Then
+      $hRefit = New Timer As "Refit"
+      $hRefit.Delay = 20
+    Endif
+    $hRefit.Restart
 
   End
 
-  '' The red line under the password: shown only with something to say
-  Private Sub ShowInfo(sText As String)
+  '' As tall as the laid-out rows: down to the bottom of the buttons, and a margin
+  Public Sub Refit_Timer()
+
+    $hRefit.Stop
+    If $bDone Then Return
+    $hWin.Height = $hButtons.Y + $hButtons.H + Max($hTop.Y, Pad \ 2)
+
+  End
+
+  '' The line under the password: shown only with something to say; red, or grey for "Checking the password…"
+  Private Sub ShowInfo(sText As String, Optional bQuiet As Boolean)
 
     Dim bWas As Boolean = $hInfo.Visible
 
+    If bQuiet Then
+      $hInfo.Foreground = $aColours[2]
+    Else
+      $hInfo.Foreground = $aColours[5]
+    Endif
     $hInfo.Text = Html$(sText)
     $hInfo.Visible = sText <> ""
     If bWas <> $hInfo.Visible Or If $hInfo.Visible Then Fit()
@@ -1063,7 +1085,7 @@ Catch
     Else If sLine = "SUCCESS" Then
       Request.AnsweredAs = Who()
       Finish(True)
-    Else If sLine = "FAILURE" Then
+    Else If sLine = "FAILURE" Then                    ' after PAM's delay (about 2 s): the try is over only now
       ShowInfo("That did not work. Try again.")
       $hField.Text = ""
       $bFailed = True
@@ -1076,10 +1098,9 @@ Catch
 
     If Not $hHelper Or If Not $hField.Enabled Then Return
     Print #$hHelper, $hField.Text
-    $hField.Text = ""
-    $hField.Enabled = False
-    $hOk.Enabled = False
-    ShowInfo("")
+    $hField.Enabled = False                             ' the text stays until the answer: a wrong one comes
+    $hOk.Enabled = False                                ' after PAM's delay, and an empty field looked ready
+    ShowInfo("Checking the password…", True)
 Catch
     MMain.Problem("error in the box: " & Error.Text & " (" & Error.Where & ")")
     Finish(False)
