@@ -2,8 +2,10 @@
 ' desksession - the session manager of the gsh desktop, in place of mate-session. The login screen starts it (the
 ' session file's Exec); the session lasts as long as it runs: when it ends, the login screen comes back.
 '
-' At the start it runs the session's programs in phases, as mate-session does: Initialization (the settings, the
-' keyring), WindowManager (it waits until the window manager has registered, at most 10 s), Panel, Desktop, then
+' At the start it runs deskstart, the start-up screen: it compiles the shared library the parts use once (at a first
+' login, before the parts, instead of in each part at once) and shows the parts coming to life; the phases begin at its
+' "ready" (or when it ends; at most 5 minutes). Then it runs the session's programs in phases, as mate-session does:
+' Initialization (the settings, the keyring), WindowManager (it waits until the window manager has registered, at most 10 s), Panel, Desktop, then
 ' Application (the rest). The programs are the autostart entries (~/.config/autostart first, then each
 ' $XDG_CONFIG_DIRS/autostart, /etc/xdg/autostart: one of a name, the first found) that apply to this desktop
 ' (OnlyShowIn, NotShowIn against $XDG_CURRENT_DESKTOP; not Hidden, not turned off; TryExec there; AutostartCondition
@@ -47,6 +49,12 @@
 
 Use "gb.dbus", "gb.settings", "gb.signal"
 
+' A fresh X server has no window manager's names yet; gb.gtk3 (deskstart, the first GTK program) looks
+' _NET_SUPPORTED up without making it and reads it: an X error (BadAtom), and GTK ends the program. Made here first,
+' on a connection kept open for the session (an X server forgets its names when its last client goes)
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XInternAtom(pDisplay As Pointer, sName As String, bOnlyIfExists As Integer) As Long In "libX11:6"
+
 Private Const BusName As String = "org.gnome.SessionManager"
 Private Const BusPath As String = "/org/gnome/SessionManager"
 Private Const ClientIface As String = "org.gnome.SessionManager.ClientPrivate"
@@ -79,6 +87,10 @@ Private $iEndStep As Integer
 Private $fStepEnd As Float
 Private $hEndTimer As Timer
 Private $hAsk As Process
+Private $hStart As Process                              ' deskstart: the start-up screen
+Private $hStartWait As Timer                            ' at most this long for its "ready"
+Private $bGoing As Boolean                              ' the phases have begun
+Private $pX As Pointer                                  ' our X connection, open for the session (see XInternAtom)
 Private $sAskOut As String
 Private $sAskAfter As String
 
@@ -121,6 +133,75 @@ Public Sub Main()
   LoadApps()
   $hPhaseTimer = New Timer As "Phase"
   $hPhaseTimer.Delay = 200
+  StartScreen()
+
+End
+
+' ---------------------------------------------------------------- the start-up screen
+
+'' deskstart first: it compiles the shared library once (at a first login, before the parts: one compile instead of
+'' one in each part at once) and shows the parts coming to life. The phases begin at its "ready", or when it ends,
+'' or after 5 minutes at most
+Private Sub StartScreen()
+
+  Dim sStart As String = InPath("deskstart")
+  Dim aParts As New String[]
+  Dim hApp As SmApp
+  Dim sName As String
+
+  If Not sStart Then
+    NextPhase()
+    Return
+  Endif
+  If Env["DISPLAY"] Then
+    $pX = XOpenDisplay(Null)
+    If $pX Then XInternAtom($pX, "_NET_SUPPORTED", 0)
+  Endif
+  For Each hApp In $aApps
+    sName = File.Name(hApp.Args[0])
+    If (sName Begins "desk" Or sName = "gsh_assets") And If Not aParts.Exist(sName) Then aParts.Add(sName)
+  Next
+  Try $hStart = Exec [sStart, "--parts", aParts.Join(",")] For Read As "Start"
+  If Error Then
+    Problem("the start-up screen did not start: " & Error.Text)
+    NextPhase()
+    Return
+  Endif
+  Note("start-up screen: " & aParts.Join(","))
+  $hStartWait = New Timer As "StartWait"
+  $hStartWait.Delay = 300000
+  $hStartWait.Start()
+
+End
+
+Public Sub Start_Read()
+
+  Dim sLine As String
+
+  Try Line Input #Last, sLine
+  If Trim(sLine) = "ready" Then Go("the shared library is ready")
+
+End
+
+Public Sub Start_Kill()
+
+  Go("the start-up screen ended")
+
+End
+
+Public Sub StartWait_Timer()
+
+  Problem("the start-up screen was not ready in 5 minutes: the session goes on")
+  Go("")
+
+End
+
+Private Sub Go(sWhy As String)
+
+  If $bGoing Then Return
+  $bGoing = True
+  If $hStartWait Then $hStartWait.Stop()
+  If sWhy Then Note(sWhy)
   NextPhase()
 
 End

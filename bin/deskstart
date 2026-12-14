@@ -1,0 +1,703 @@
+#!/usr/bin/env -S gsh -u --
+' deskstart: the start-up screen of the gsh desktop. desksession starts it first, before any other part. It prepares
+' the shared library the parts use (Gambas compiles it once, the first time: about half a minute; later starts take
+' a moment), then tells desksession to go on ("ready" on its output) and shows each part coming to life: a row of
+' icons, grey until the part runs (its pid file appears), then bright. It goes away once every part runs.
+'
+' Why: at the first login every part is compiled. When eight parts compiled the shared library at once, the screen
+' stayed blank for two minutes and looked like a crash. Compiled once here, first, the parts start in seconds.
+'
+' Usage:  deskstart [--parts deskwm,deskd,...] [segment]   (desksession runs it; the parts it will start)
+'         deskstart --demo                                  the screen with pretend parts, for a look
+'
+' The screen shows itself only when the parts are not all running after a second. A click hides it (the parts
+' still start). It gives up after 10 minutes and names the parts that did not start.
+'
+' Problems (only those) go to ~/.gshdesktop/deskstart.log.
+'
+' Needs X11, gb.gtk3, gb.image; xrandr (the primary screen).
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.image"
+
+' X errors: GTK ends the program on one it did not expect. A handler of our own ignores them (libc's getpid has the
+' right form, ignores its arguments, and does nothing)
+Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
+Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+
+' the window above everything without a window manager (override redirect), placed by Xlib
+Extern gdk_display_get_default() As Pointer In "libgdk-3:0"
+Extern gdk_x11_display_get_xdisplay(hDisplay As Pointer) As Pointer In "libgdk-3:0"
+Extern gdk_x11_window_lookup_for_display(hDisplay As Pointer, iXid As Long) As Pointer In "libgdk-3:0"
+Extern gdk_window_set_override_redirect(hWindow As Pointer, bOn As Boolean) In "libgdk-3:0"
+Extern XMoveResizeWindow(hDisplay As Pointer, iWindow As Long, iX As Integer, iY As Integer, iW As Integer, iH As Integer) As Integer In "libX11:6"
+Extern XRaiseWindow(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
+Extern XFlush(hDisplay As Pointer) As Integer In "libX11:6"
+
+' the parts in the order they show, with their names and icons (the first icon the theme has)
+Private Const Known As String = "deskwm|Window manager|preferences-system-windows,window-new,applications-system;desksettings|Settings|preferences-system,preferences-desktop,applications-system;desknotify|Notifications|preferences-system-notifications,dialog-information;deskpolkit|Password box|dialog-password,system-lock-screen,security-high;deskd|Desktop watcher|utilities-system-monitor,system-run;deskicons|Desktop|user-desktop,desktop,folder;deskscreen|Screensaver|preferences-desktop-screensaver,system-lock-screen;deskpanel|Panel|preferences-desktop,panel,applications-other;deskmenu|Menu|start-here,applications-other;desklaunch|Launcher|system-search,edit-find;gsh_assets|gsh assets|gsh-desktop,applications-development"
+
+' the script that loads the shared library once: Gambas compiles it (JIT) into ~/.cache/gambas3/gb.jit
+Private Const WarmScript As String = "#!/usr/bin/env -S gsh -u --\n' deskstart: loads the shared library once, so Gambas compiles it before the parts start\nClassRef Shm\nUse \"westwood.shmmem:2.4\"\nTry Shm.Exist(\"deskstart\")\n"
+
+Private $sSegment As String
+Private $aParts As New String[]                         ' program names
+Private $aLabels As New String[]
+Private $aIcons As New Image[]                          ' bright
+Private $aGrey As New Image[]                           ' grey and faint
+Private $aAlive As New Float[]                          ' when it came alive (Timer), 0 not yet
+Private $fStart As Float
+Private $fWarmDone As Float                             ' 0: still compiling
+Private $bFirst As Boolean                              ' the library was compiled now: a first start
+Private $hWarm As Process
+Private $hWin As Window
+Private $hArea As DrawingArea
+Private $hTick As Timer                                 ' the drawing, 20 a second, while shown
+Private $hLook As Timer                                 ' the pid files, 4 a second
+Private $fReady As Float                                ' every part runs (Timer), 0 not yet
+Private $bHidden As Boolean                             ' clicked away
+Private $bDemo As Boolean
+Private $hLogo As Image
+Private $iIcon As Integer = 64
+Private $sStatus As String = "Preparing the shared library…"
+Private $aIconDirs As String[]
+Private $aThemes As String[]
+
+
+Public Sub Main()
+
+  Dim i As Integer
+  Dim sParts As String
+
+  XSetErrorHandler(dlsym(Null, "getpid"))
+  $sSegment = User.Name & "desk"
+  i = 1
+  While i < Args.Count
+    Select Case Args[i]
+      Case "--parts"
+        Inc i
+        If i < Args.Count Then sParts = Args[i]
+      Case "--demo"
+        $bDemo = True
+      Case "-h", "--help"
+        Print "deskstart [--parts deskwm,deskd,...] [segment]   the start-up screen (desksession runs it)"
+        Print "deskstart --demo                                  a look at it, with pretend parts"
+        Quit 0
+      Case Else
+        If Args[i] Begins "-" Then
+          Error "deskstart: unknown option "; Args[i]
+          Quit 2
+        Endif
+        $sSegment = Args[i]
+    End Select
+    Inc i
+  Wend
+  If Not Env["DISPLAY"] Then
+    Error "deskstart: no X11 display"
+    Ready()
+    Quit 1
+  Endif
+  If Not sParts Then sParts = "deskwm,desksettings,desknotify,deskpolkit,deskd,deskicons,deskscreen,deskpanel,deskmenu,desklaunch,gsh_assets"
+  MakeParts(Split(sParts, ",", "", True))
+
+  $fStart = Timer
+  Warm()
+  $hLook = New Timer As "Look"
+  $hLook.Delay = 250
+  $hLook.Start()
+  $hTick = New Timer As "Tick"
+  $hTick.Delay = 50
+
+Catch
+  Problem("error at the start: " & Error.Text & " (" & Error.Where & ")")
+  WarmDone()
+
+End
+
+'' A line in ~/.gshdesktop/deskstart.log (problems only: the log stays small)
+Private Sub Problem(sText As String)
+
+  Dim hFile As File
+  Dim sDir As String = User.Home &/ ".gshdesktop"
+
+  Error "deskstart: "; sText
+  If Not IsDir(sDir) Then Return
+  Try hFile = Open sDir &/ "deskstart.log" For Append
+  If Not hFile Then Return
+  Print #hFile, Format(Now, "yyyy-mm-dd hh:nn:ss"); " "; sText
+  Close #hFile
+
+End
+
+' ---------------------------------------------------------------- the library
+
+'' Load the shared library once in a process of its own (the first time Gambas compiles it); the demo pretends
+Private Sub Warm()
+
+  Dim sScript As String = RunDir() &/ "deskstart-warm"
+
+  If $bDemo Then
+    $bFirst = True
+    Return
+  Endif
+  Try File.Save(sScript, WarmScript)
+  If Error Then Problem("cannot write " & sScript & ": " & Error.Text)
+  Try Chmod sScript To "rwx------"
+  ' Gambas's own compile options (GB_JIT_CFLAGS left alone): they are part of the cached file's name, so the parts find
+  ' it only when they match (a quicker -O1 here alone made every part compile it again)
+  Try $hWarm = Exec [sScript] As "Warm"
+  If Error Then
+    Problem("cannot run " & sScript & ": " & Error.Text)
+    WarmDone()
+  Endif
+
+End
+
+Public Sub Warm_Kill()
+
+  If Last.Value <> 0 Then Problem("the library's compile ended with " & CStr(Last.Value))
+  WarmDone()
+
+End
+
+Private Sub WarmDone()
+
+  If $fWarmDone Then Return
+  $fWarmDone = Timer
+  Try Kill RunDir() &/ "deskstart-warm"
+  $sStatus = "Starting the parts…"
+  Ready()
+
+End
+
+'' desksession goes on: it starts the parts now
+Private Sub Ready()
+
+  Print "ready"
+  Flush
+
+End
+
+' ---------------------------------------------------------------- the parts
+
+Private Sub MakeParts(aNames As String[])
+
+  Dim cKnown As New Collection
+  Dim sEntry, sName As String
+  Dim aEntry As String[]
+  Dim aOrder As New String[]
+
+  For Each sEntry In Split(Known, ";")
+    aEntry = Split(sEntry, "|")
+    cKnown[aEntry[0]] = aEntry
+    aOrder.Add(aEntry[0])
+  Next
+  For Each sName In aOrder                              ' the known ones in their order, then any other
+    If aNames.Exist(sName) Then AddPart(sName, cKnown[sName])
+  Next
+  For Each sName In aNames
+    If Not cKnown.Exist(sName) Then AddPart(sName, [sName, sName, "application-x-executable"])
+  Next
+End
+
+Private Sub AddPart(sName As String, aEntry As String[])
+
+  Dim hImage As Image
+  Dim sIcon As String
+
+  For Each sIcon In Split(aEntry[2], ",")
+    hImage = LoadIcon(sIcon, 96)
+    If hImage Then Break
+  Next
+  If Not hImage Then hImage = Blank(96)
+  $aParts.Add(sName)
+  $aLabels.Add(aEntry[1])
+  $aIcons.Add(hImage)
+  $aGrey.Add(Greyed(hImage))
+  $aAlive.Add(0)
+
+End
+
+'' Look at the pid files: a part runs once it wrote its own (after it was compiled and started)
+Public Sub Look_Timer()
+
+  Dim i, iAlive As Integer
+  Dim sRun As String = RunDir()
+
+  For i = 0 To $aParts.Max
+    If $aAlive[i] = 0 Then
+      If $bDemo Then
+        If Timer - $fStart > 4 + i * 1.3 Then $aAlive[i] = Timer
+      Else If $fWarmDone Then
+        If Exist(sRun &/ $aParts[i] & "-" & $sSegment & ".pid") Or If Exist(sRun &/ $aParts[i] & "-" & User.Name & "-" & $sSegment & ".pid") Then $aAlive[i] = Timer
+      Endif
+      If $aAlive[i] Then $sStatus = $aLabels[i] & " is running"
+    Endif
+    If $aAlive[i] Then Inc iAlive
+  Next
+  If $bDemo And If Not $fWarmDone And If Timer - $fStart > 3 Then WarmDone()
+  If Timer - $fStart > 2 And If $fWarmDone = 0 Then $bFirst = True
+
+  If iAlive = $aParts.Count And If $fWarmDone Then
+    If $fReady = 0 Then
+      $fReady = Timer
+      $sStatus = "The gsh desktop is ready"
+    Endif
+    If Timer - $fReady > 1.2 Or If Not $hWin Then Finish()
+    Return
+  Endif
+  If Timer - $fStart > 600 Then                         ' 10 minutes: say which did not come
+    GiveUp()
+    Return
+  Endif
+  If Not $hWin And If Not $bHidden And If Timer - $fStart > 1 Then ShowScreen()
+
+Catch
+  Problem("error: " & Error.Text & " (" & Error.Where & ")")
+
+End
+
+Private Sub GiveUp()
+
+  Dim aMissing As New String[]
+  Dim i As Integer
+
+  For i = 0 To $aParts.Max
+    If $aAlive[i] = 0 Then aMissing.Add($aLabels[i] & " (" & $aParts[i] & ")")
+  Next
+  Error "deskstart: not started after 10 minutes: "; aMissing.Join(", ")
+  Try Exec ["notify-send", "-u", "critical", "-i", "dialog-warning", "The gsh desktop did not fully start", "Not running after 10 minutes: " & aMissing.Join(", ")]
+  Finish()
+
+End
+
+Private Sub Finish()
+
+  If Not $fWarmDone Then Return                         ' desksession waits for "ready"
+  $hLook.Stop()
+  $hTick.Stop()
+  If $hWin Then $hWin.Close()
+  Quit 0
+
+End
+
+' ---------------------------------------------------------------- the screen
+
+'' A dark window over the whole primary screen, above everything (no window manager runs yet)
+Private Sub ShowScreen()
+
+  Dim aRect As Integer[] = PrimaryScreen()
+  Dim pGdk As Pointer
+  Dim pDisplay As Pointer
+
+  $hWin = New Window As "Win"
+  $hWin.Border = False
+  $hWin.SkipTaskbar = True
+  $hWin.Background = &H15171A
+  $hWin.Arrangement = Arrange.Fill
+  $hWin.Title = "Starting the gsh desktop"
+  $hArea = New DrawingArea($hWin) As "Area"
+  $hArea.Background = &H15171A
+  $hWin.Resize(aRect[2], aRect[3])
+  $hWin.Show()                                          ' made, then unmapped and marked: the flag counts when mapped
+  $hWin.Hide()
+  pGdk = gdk_x11_window_lookup_for_display(gdk_display_get_default(), $hWin.Handle)
+  If pGdk Then gdk_window_set_override_redirect(pGdk, True)
+  $hWin.Move(aRect[0], aRect[1])
+  $hWin.Show()
+  pDisplay = gdk_x11_display_get_xdisplay(gdk_display_get_default())
+  XMoveResizeWindow(pDisplay, $hWin.Handle, aRect[0], aRect[1], aRect[2], aRect[3])   ' GTK's move does not reach it
+  XRaiseWindow(pDisplay, $hWin.Handle)
+  XFlush(pDisplay)
+  $iIcon = Max(40, Min(96, CInt(aRect[2] / (Max(6, $aParts.Count) * 1.9))))
+  $hTick.Start()
+
+End
+
+Public Sub Tick_Timer()
+
+  Dim pDisplay As Pointer
+
+  If Not $hWin Then Return
+  $hArea.Refresh()
+  If CInt(Timer * 20) Mod 20 = 0 Then                   ' now and then on top again: a window mapped since
+    pDisplay = gdk_x11_display_get_xdisplay(gdk_display_get_default())
+    XRaiseWindow(pDisplay, $hWin.Handle)
+  Endif
+
+End
+
+Public Sub Area_MouseDown()
+
+  $bHidden = True
+  $hTick.Stop()
+  If $hWin Then $hWin.Close()
+  $hWin = Null
+  If $fReady Then Finish()
+
+End
+
+Public Sub Area_Draw()
+
+  Dim iW As Integer = $hArea.Width
+  Dim iH As Integer = $hArea.Height
+  Dim iY, iX, iGap, iRow, i, iLogo, iSecs As Integer
+  Dim fT, fAge As Float
+  Dim sText As String
+
+  Paint.Brush = Paint.Color(&H15171A)
+  Paint.Rectangle(0, 0, iW, iH)
+  Paint.Fill()
+
+  ' the gsh logo
+  iLogo = CInt(Min(iW, iH) * 0.2)
+  iY = CInt(iH * 0.12)
+  If Not $hLogo Then $hLogo = Logo(iLogo)
+  If $hLogo Then Paint.DrawImage($hLogo, (iW - $hLogo.Width) \ 2, iY)
+  iY += iLogo + 24
+
+  ' the title, the line under it
+  Paint.Font = Font["Sans,+10"]
+  Paint.Brush = Paint.Color(&HE8E8E8)
+  Paint.DrawText("Starting the gsh desktop", 0, iY, iW, 50, Align.Center)
+  iY += 60
+  Paint.Font = Font["Sans,+2"]
+  Paint.Brush = Paint.Color(&H9AA4AE)
+  Paint.DrawText($sStatus, 0, iY, iW, 30, Align.Center)
+  iY += 50
+
+  ' the parts: grey until running, then bright (a fade of half a second)
+  iGap = CInt($iIcon * 0.9)
+  iRow = $aParts.Count * $iIcon + ($aParts.Count - 1) * iGap
+  iX = (iW - iRow) \ 2
+  Paint.Font = Font["Sans,-1"]
+  For i = 0 To $aParts.Max
+    Paint.DrawImage($aGrey[i], iX, iY, $iIcon, $iIcon)
+    If $aAlive[i] Then
+      fAge = Timer - $aAlive[i]
+      fT = Min(1, fAge / 0.5)
+      Paint.DrawImage($aIcons[i], iX, iY, $iIcon, $iIcon, fT)
+      Paint.Brush = Paint.Color(Color.Merge(&H5C646C, &HE8E8E8, fT))
+    Else
+      Paint.Brush = Paint.Color(&H5C646C)
+      If $fWarmDone Then Spinner(iX + $iIcon / 2, iY + $iIcon + 40, 7)
+    Endif
+    Paint.DrawText($aLabels[i], iX - iGap \ 2, iY + $iIcon + 6, $iIcon + iGap, 20, Align.Center)
+    iX += $iIcon + iGap
+  Next
+  iY += $iIcon + 70
+
+  ' the library, the first start
+  If Not $fWarmDone Then Spinner(iW / 2, iY, 14)
+  iY += 40
+  If $bFirst Then
+    Paint.Font = Font["Sans,+1"]
+    Paint.Brush = Paint.Color(&HE0B060)
+    sText = "The first start compiles every part of the desktop, once. This can take a few minutes."
+    Paint.DrawText(sText, 0, iY, iW, 26, Align.Center)
+    Paint.Brush = Paint.Color(&H9AA4AE)
+    Paint.DrawText("Nothing has crashed: the parts light up as they come to life.", 0, iY + 30, iW, 26, Align.Center)
+  Endif
+
+  ' the seconds, the hint
+  iSecs = CInt(Timer - $fStart)
+  Paint.Font = Font["Sans,-1"]
+  Paint.Brush = Paint.Color(&H5C646C)
+  Paint.DrawText(CStr(iSecs) & " s", 0, iH - 60, iW, 20, Align.Center)
+  Paint.DrawText("A click hides this screen; the desktop still starts.", 0, iH - 36, iW, 20, Align.Center)
+
+Catch
+  Problem("error while drawing: " & Error.Text & " (" & Error.Where & ")")
+
+End
+
+'' Twelve dots round a circle, the brightest one going round
+Private Sub Spinner(fX As Float, fY As Float, fR As Float)
+
+  Dim i, iLead As Integer
+  Dim fA, fAlpha As Float
+
+  iLead = CInt(Timer * 12) Mod 12
+  For i = 0 To 11
+    fA = i * Pi / 6
+    fAlpha = ((i - iLead + 12) Mod 12) / 11
+    Paint.Brush = Paint.Color(Color.SetAlpha(&H9AC8F0, CInt(255 * (1 - fAlpha * 0.85))))
+    Paint.Arc(fX + Cos(fA) * fR, fY + Sin(fA) * fR, Max(1.2, fR / 5))
+    Paint.Fill()
+  Next
+
+End
+
+' ---------------------------------------------------------------- pictures
+
+'' The icon grey and faint: what a part looks like before it runs
+Private Sub Greyed(hImage As Image) As Image
+
+  Dim hGrey As Image = hImage.Copy()
+  Dim x, y, iC, iG, iA As Integer
+
+  For y = 0 To hGrey.Height - 1
+    For x = 0 To hGrey.Width - 1
+      iC = hGrey[x, y]
+      iA = Color.GetAlpha(iC)
+      iG = CInt(Color[iC].Red * 0.3 + Color[iC].Green * 0.59 + Color[iC].Blue * 0.11)
+      iG = CInt(iG * 0.45 + 40)
+      hGrey[x, y] = Color.SetAlpha(Color.RGB(iG, iG, iG), iA + CInt((255 - iA) * 0.55))
+    Next
+  Next
+  Return hGrey
+
+End
+
+Private Sub Blank(iSize As Integer) As Image
+
+  Dim hImage As New Image(iSize, iSize, Color.Transparent)
+
+  Paint.Begin(hImage)
+  Paint.Brush = Paint.Color(&H9AA4AE)
+  Paint.Arc(iSize / 2, iSize / 2, iSize * 0.35)
+  Paint.Fill()
+  Paint.End()
+  Return hImage
+
+End
+
+'' The gsh logo (the desktop's icon), iSize high
+Private Sub Logo(iSize As Integer) As Image
+
+  Dim sPath As String
+  Dim hSvg As SvgImage
+  Dim hImage As Image
+  Dim iW As Integer
+
+  For Each sPath In [File.Dir(File.Dir(ScriptPath())) &/ "share/icons/gsh-desktop.svg", User.Home &/ ".local/share/icons/hicolor/scalable/apps/gsh-desktop.svg", "/usr/share/icons/hicolor/scalable/apps/gsh-desktop.svg"]
+    If Exist(sPath) Then
+      Try hSvg = SvgImage.Load(sPath)
+      If hSvg Then Break
+    Endif
+  Next
+  If Not hSvg Then Return Null
+  iW = CInt(iSize * hSvg.Width / hSvg.Height)
+  hSvg.Resize(iW, iSize)
+  hImage = New Image(iW, iSize, Color.Transparent)
+  Paint.Begin(hImage)
+  hSvg.Paint(0, 0)
+  Paint.End()
+  Return hImage
+
+End
+
+'' An icon of the theme by name, iSize square, or Null
+Private Sub LoadIcon(sIcon As String, iSize As Integer) As Image
+
+  Dim sPath, sDir, sExt As String
+  Dim hImage As Image
+
+  If Not $aIconDirs Then $aIconDirs = ThemeDirs(iSize)
+  For Each sDir In $aIconDirs
+    For Each sExt In ["svg", "png"]
+      If Exist(sDir &/ sIcon & "." & sExt) Then
+        sPath = sDir &/ sIcon & "." & sExt
+        Break
+      Endif
+    Next
+    If sPath Then Break
+  Next
+  If Not sPath Then Return Null
+  Try hImage = Image.Load(sPath)
+  If Not hImage Then Return Null
+  If hImage.Width <> iSize Or hImage.Height <> iSize Then hImage = hImage.Stretch(iSize, iSize)
+  Return hImage
+
+End
+
+'' The icon themes in the order they are searched: the theme of MATE, the themes it inherits, then hicolor
+Private Sub Themes() As String[]
+
+  Dim aBases As String[] = IconBases()
+  Dim sTheme, sBase, sLine, sValue As String
+  Dim i As Integer
+
+  If $aThemes Then Return $aThemes
+  $aThemes = New String[]
+  Try Exec ["gsettings", "get", "org.mate.interface", "icon-theme"] To sValue
+  sTheme = Trim(Replace(sValue, "'", ""))
+  If sTheme Then $aThemes.Add(sTheme)
+  While i < $aThemes.Count
+    For Each sBase In aBases
+      If Exist(sBase &/ $aThemes[i] &/ "index.theme") Then
+        For Each sLine In Split(File.Load(sBase &/ $aThemes[i] &/ "index.theme"), "\n")
+          If sLine Begins "Inherits=" Then
+            For Each sTheme In Split(Mid(sLine, 10), ",", "", True)
+              If Not $aThemes.Exist(Trim(sTheme)) Then $aThemes.Add(Trim(sTheme))
+            Next
+          Endif
+        Next
+        Break
+      Endif
+    Next
+    Inc i
+  Wend
+  If Not $aThemes.Exist("hicolor") Then $aThemes.Add("hicolor")
+  Return $aThemes
+
+End
+
+Private Sub IconBases() As String[]
+
+  Dim aBases As New String[]
+  Dim sDir, sDirs As String
+
+  aBases.Add(User.Home &/ ".local/share/icons")
+  aBases.Add(User.Home &/ ".icons")
+  sDirs = Env["XDG_DATA_DIRS"]
+  If Not sDirs Then sDirs = "/usr/local/share:/usr/share"
+  For Each sDir In Split(sDirs, ":", "", True)
+    aBases.Add(sDir &/ "icons")
+  Next
+  Return aBases
+
+End
+
+Private Sub ThemeDirs(iSize As Integer) As String[]
+
+  Dim aDirs As New String[]
+  Dim aBases As String[] = IconBases()
+  Dim sTheme, sBase, sIndex, sSub As String
+
+  For Each sTheme In Themes()
+    sIndex = ""
+    For Each sBase In aBases                            ' the theme's index.theme: the first one found
+      If Exist(sBase &/ sTheme &/ "index.theme") Then
+        sIndex = sBase &/ sTheme &/ "index.theme"
+        Break
+      Endif
+    Next
+    If Not sIndex Then Continue
+    For Each sSub In ThemeFolders(sIndex, iSize)
+      For Each sBase In aBases                          ' a theme's folders may be in several places
+        If IsDir(sBase &/ sTheme &/ sSub) Then aDirs.Add(sBase &/ sTheme &/ sSub)
+      Next
+    Next
+  Next
+  Return aDirs
+
+End
+
+'' A theme's folders as its index.theme lists them (Directories=), the nearest to iSize pixels first (as the icon
+'' theme spec measures it), in the file's order when equally near; folders for a screen scale above 1 are left out
+Private Sub ThemeFolders(sIndex As String, iSize As Integer) As String[]
+
+  Dim cKeys As New Collection
+  Dim aDirs, aSorted As New String[]
+  Dim sLine, sSection, sDir, sType As String
+  Dim iDir, iMin, iMax, iDist, i As Integer
+
+  For Each sLine In Split(File.Load(sIndex), "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" And If sLine Ends "]" Then
+      sSection = Mid(sLine, 2, Len(sLine) - 2)
+    Else If InStr(sLine, "=") Then
+      If sSection = "Icon Theme" And If Left(sLine, InStr(sLine, "=") - 1) = "Directories" Then
+        aDirs = Split(Mid(sLine, InStr(sLine, "=") + 1), ",", "", True)
+      Else
+        cKeys[sSection & "\t" & Trim(Left(sLine, InStr(sLine, "=") - 1))] = Trim(Mid(sLine, InStr(sLine, "=") + 1))
+      Endif
+    Endif
+  Next
+  For i = 0 To aDirs.Max
+    sDir = Trim(aDirs[i])
+    If Not sDir Then Continue
+    If cKeys.Exist(sDir & "\tScale") And If Val(cKeys[sDir & "\tScale"]) > 1 Then Continue
+    iDir = 0
+    If cKeys.Exist(sDir & "\tSize") Then Try iDir = CInt(Val(cKeys[sDir & "\tSize"]))
+    sType = "Threshold"
+    If cKeys.Exist(sDir & "\tType") Then sType = cKeys[sDir & "\tType"]
+    If sType = "Fixed" Then
+      iDist = Abs(iDir - iSize)
+    Else If sType = "Scalable" Then
+      iMin = iDir
+      iMax = iDir
+      If cKeys.Exist(sDir & "\tMinSize") Then Try iMin = CInt(Val(cKeys[sDir & "\tMinSize"]))
+      If cKeys.Exist(sDir & "\tMaxSize") Then Try iMax = CInt(Val(cKeys[sDir & "\tMaxSize"]))
+      iDist = 0
+      If iSize < iMin Then iDist = iMin - iSize
+      If iSize > iMax Then iDist = iSize - iMax
+    Else
+      iMin = 2
+      If cKeys.Exist(sDir & "\tThreshold") Then Try iMin = CInt(Val(cKeys[sDir & "\tThreshold"]))
+      iDist = Max(0, Abs(iDir - iSize) - iMin)
+    Endif
+    aSorted.Add(Format(Min(iDist, 99999), "00000") & Format(i, "00000") & sDir)
+  Next
+  aSorted.Sort()
+  For i = 0 To aSorted.Max
+    aSorted[i] = Mid(aSorted[i], 11)
+  Next
+  Return aSorted
+
+End
+
+' ---------------------------------------------------------------- places
+
+'' The primary screen (xrandr: the monitor marked *), else the first one: x, y, width, height
+Private Sub PrimaryScreen() As Integer[]
+
+  Dim sOut, sLine, sGeo As String
+  Dim aFirst As Integer[]
+  Dim aRect As Integer[]
+  Dim aM As String[]
+
+  Try Exec ["xrandr", "--listmonitors"] To sOut
+  For Each sLine In Split(sOut, "\n")
+    ' " 0: +*HDMI-A-0 1920/531x1080/299+0+0  HDMI-A-0"
+    aM = Split(Trim(sLine), " ", "", True)
+    If aM.Count < 3 Or If Not (aM[0] Ends ":") Then Continue
+    sGeo = aM[2]
+    Try aRect = Geometry(sGeo)
+    If Not aRect Then Continue
+    If Not aFirst Then aFirst = aRect
+    If InStr(aM[1], "*") Then Return aRect
+  Next
+  If aFirst Then Return aFirst
+  Return [0, 0, Screen.Width, Screen.Height]
+
+End
+
+'' "1920/531x1080/299+0+0" -> [0, 0, 1920, 1080]
+Private Sub Geometry(sGeo As String) As Integer[]
+
+  Dim aPlus As String[] = Split(sGeo, "+")
+  Dim aSize As String[] = Split(aPlus[0], "x")
+
+  Return [CInt(aPlus[1]), CInt(aPlus[2]), CInt(Split(aSize[0], "/")[0]), CInt(Split(aSize[1], "/")[0])]
+
+End
+
+Private Sub RunDir() As String
+
+  Dim sRun As String = Env["XDG_RUNTIME_DIR"]
+
+  If Not sRun Or If Not IsDir(sRun) Then sRun = "/tmp"
+  Return sRun
+
+End
+
+'' This script's own file (Application.Path is gb.scripter's compiled copy): gbr3's argument after -a
+Private Sub ScriptPath() As String
+
+  Dim aArgs As String[] = Split(File.Load("/proc/self/cmdline"), "\x00")
+  Dim i As Integer = aArgs.Find("-a")
+
+  If i >= 0 And If i < aArgs.Max Then Return aArgs[i + 1]
+  Return Application.Path
+
+Catch
+  Return Application.Path
+
+End
