@@ -28,6 +28,10 @@ Two ways to install:
 
 Then log out and choose "gsh desktop". Use one way, not both: a copy in `~/.local/bin` comes first in your PATH.
 
+> ⚠️ **The first login takes a few minutes: please be patient.** The screen can stay blank for up to 3 minutes
+> (longer on a slow computer) while Gambas compiles every part of the desktop, once. Nothing has crashed: leave it
+> alone until the panel appears. Later logins take a few seconds; after an upgrade the changed parts compile again.
+
 Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 
 ## Parts
