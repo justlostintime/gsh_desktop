@@ -181,7 +181,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   GetActive...) in place of mate-screensaver (which runs only in the MATE session); it waits while a program inhibits idle or a window is full
   screen. `deskscreen --settings` (the panel's right click, or Screensaver under Preferences in the menu) opens the
   gsh Settings window's Screensaver page. `config/deskscreen.conf`.
-- `bin/deskpanel` - the panel: a dark bar along the top of a screen with the gsh logo (`share/icons/gsh-desktop.svg`,
+- `bin/deskpanel` - the panel: a dark bar along the bottom of a screen (or another side) with the gsh logo (`share/icons/gsh-desktop.svg`,
   installed as the icon `gsh-desktop`) that opens the applications menu (deskmenu), the launcher button, a show desktop button, a window list button (opens desklist), the pinned programs,
   a button for each window on the current workspace (click: to the front, or minimize when in front; right click:
   minimize/restore, maximize, move to another workspace, close), the workspaces, a network button (NetworkManager through `nmcli`: the icon shows wired, Wi-Fi signal, limited or
@@ -199,7 +199,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   screen, position (top, bottom, left, right: only sides at the desktop's edge), size, background (colour mode,
   system theme or a colour), the desktop's colour mode (dark, light, system), the screensaver's settings and
   Displays (the gsh Settings window's pages). Settings in `config/deskpanel.conf`: `Panel/Screen` (a connector such as `HDMI-A-1`, made the system's primary screen; default the primary one), `Panel/Position`
-  ("top"), `Panel/Height` (32), `Panel/Background` (-1), `Clock/Format` ("ddd d mmm  hh:nn").
+  ("bottom"), `Panel/Height` (32), `Panel/Background` (-1), `Clock/Format` ("ddd d mmm  hh:nn").
 - `bin/desknotify` - the notification pop-ups: it owns the session D-Bus name `org.freedesktop.Notifications`
   (spec 1.2: actions, body markup, replacing and closing, the NotificationClosed and ActionInvoked signals), so
   notify-send, libnotify and every program's notifications show as pop-ups in the top right corner of the primary

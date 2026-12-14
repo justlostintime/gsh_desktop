@@ -40,14 +40,14 @@
 ' icon of mate-settings-daemon) are embedded in the panel.
 '
 ' The panel is a dock window: the window manager keeps it above the others, on every workspace, and windows
-' maximize below it (it reserves its height at the top of its screen). It follows what deskd publishes in the
+' maximize clear of it (it reserves its height along its side of its screen, the bottom unless moved). It follows what deskd publishes in the
 ' desktop's segment (deskwindows, deskactive, deskworkspace, deskworkspaces) and what the launcher publishes
 ' (desklaunchpinned), and the colour mode (deskmode) as desklist does. Pinning is done in desklaunch.
 '
 ' Settings, ~/.gshdesktop/config/deskpanel.conf:
 '   Panel/Screen      the screen it is on, by its connector (HDMI-A-1, DisplayPort-0...): the panel makes it the
 '                     system's primary screen (xrandr --primary) each time it starts. Default: the primary one
-'   Panel/Position    top, bottom, left or right (default top); at the left or right it shows icons only
+'   Panel/Position    top, bottom, left or right (default bottom); at the left or right it shows icons only
 '   Panel/Height      its size across in pixels: the height at the top or bottom, the width at a side (default 32)
 '   Panel/Background  -1 the desktop's colour mode (default), -2 always the system theme, or a colour (integer)
 '   Clock/Format    the clock's format, Gambas Format() (default "ddd d mmm  hh:nn")
@@ -253,8 +253,8 @@ Public Sub Main()
     $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskpanel-" & $sSegment & ".conf", "gsh desktop panel")
   Endif
   $iHeight = Max(20, CInt($hConf["Panel/Height", 32]))
-  $sSide = LCase($hConf["Panel/Position", "top"])
-  If Not Split(Sides).Exist($sSide) Then $sSide = "top"
+  $sSide = LCase($hConf["Panel/Position", "bottom"])
+  If Not Split(Sides).Exist($sSide) Then $sSide = "bottom"
   $bVertical = $sSide = "left" Or $sSide = "right"
   $iBack = $hConf["Panel/Background", -1]
   Attach()
@@ -398,8 +398,8 @@ Private Sub MakeWindow()
   $sLayoutSeen = $sLayout
   $bLayoutMoved = False
   PointerHome()
-  If Not SideFree($sSide) Then $sSide = "top"          ' another screen there now: the top, which is free here
-  If Not SideFree($sSide) Then $sSide = "bottom"
+  If Not SideFree($sSide) Then $sSide = "bottom"       ' another screen there now: the bottom, else the top
+  If Not SideFree($sSide) Then $sSide = "top"
   $bVertical = $sSide = "left" Or $sSide = "right"
   iArrange = IIf($bVertical, Arrange.Vertical, Arrange.Horizontal)
 
@@ -1901,7 +1901,7 @@ End
 
 Private Sub Placing() As String
 
-  Return CStr($hConf["Panel/Screen", ""]) & "|" & CStr($hConf["Panel/Position", "top"]) & "|" & CStr($hConf["Panel/Height", 32]) & "|" & CStr($hConf["Panel/Background", -1])
+  Return CStr($hConf["Panel/Screen", ""]) & "|" & CStr($hConf["Panel/Position", "bottom"]) & "|" & CStr($hConf["Panel/Height", 32]) & "|" & CStr($hConf["Panel/Background", -1])
 
 End
 

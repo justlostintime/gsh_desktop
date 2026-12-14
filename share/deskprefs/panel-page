@@ -55,7 +55,7 @@ Public Sub Build(hHost As Object)
   $hSide = New ComboBox(hRow) As "Side"
   $hSide.ReadOnly = True
   $hSide.Expand = True
-  FillSides(LCase(hConf["Panel/Position", "top"]))
+  FillSides(LCase(hConf["Panel/Position", "bottom"]))
 
   hRow = hHost.Row(hHost.Page, "Size", LabelWidth)
   hHost.Spin(hRow, 20, 96, "conf", "deskpanel", "Panel/Height", "i", "pixels (across: the height at the top or bottom)", 32)
