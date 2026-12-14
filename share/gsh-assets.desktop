@@ -1,0 +1,13 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+[Desktop Entry]
+Type=Application
+Name=gsh assets
+Comment=The parts of the gsh desktop, from an icon in the panel: each opened in an editor, changes saved as your own copy
+Exec=@BINDIR@/gsh_assets
+Icon=gsh-desktop
+Terminal=false
+OnlyShowIn=GSH;
+X-MATE-Autostart-enabled=true
+X-MATE-Autostart-Delay=6
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=6

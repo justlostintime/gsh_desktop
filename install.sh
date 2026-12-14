@@ -8,7 +8,8 @@
 #   share/*.desktop              -> ~/.config/autostart, in the gsh desktop only (OnlyShowIn=GSH): the settings daemon
 #                                   desksettings, the password box deskpolkit and the notification pop-ups desknotify start at login after 1 s, deskd after 2 s, the desktop deskicons and
 #                                   the screensaver deskscreen after 3 s, the panel deskpanel after 4 s, the launcher
-#                                   desklaunch and the menu deskmenu hidden after 5 s. The window list desklist is
+#                                   desklaunch and the menu deskmenu hidden after 5 s, the parts list gsh_assets (an
+#                                   icon in the panel's tray) after 6 s. The window list desklist is
 #                                   installed but not started: run it when you want it. And what the gsh desktop
 #                                   needs of the programs the system starts for other desktops only: the keyring
 #                                   (passwords, SSH keys, certificates), the on-screen keyboard and the screen reader
@@ -57,7 +58,7 @@ XSESSIONS=/usr/share/xsessions                          # the login screen's cho
 BADGES=/usr/share/slick-greeter/badges                 # the login screen's session icons (Linux Mint's slick-greeter)
 
 if [ "$1" = "--uninstall" ]; then
-    for p in deskd desklaunch deskpanel desknotify deskicons deskmenu deskscreen desksettings deskpolkit; do
+    for p in deskd desklaunch deskpanel desknotify deskicons deskmenu deskscreen desksettings deskpolkit gsh_assets; do
         [ -x "$BIN/$p" ] && "$BIN/$p" -q 2>/dev/null || true
     done
     [ -n "$XDG_RUNTIME_DIR" ] && [ -f "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid" ] && kill "$(cat "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid")" 2>/dev/null || true

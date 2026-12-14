@@ -1,0 +1,1141 @@
+#!/usr/bin/env -S gsh -u --
+' gsh_assets: the parts of the gsh desktop, listed from an icon in the panel's tray, each opened in an editor
+'
+' Usage:  gsh_assets [segment]       the icon (one per user and segment); started at login by its startup entry
+'         gsh_assets --show          open the list of the icon that runs (or start one and open it)
+'         gsh_assets -q [segment]    stop it
+'
+' A click on the icon opens the list, another closes it; its menu (right click) opens it, starts the icon with the
+' desktop or not, and quits. The list has the desktop's programs, the gsh Settings window's pages and desksettings'
+' plugins, each with the file in use (installed, or your local copy) and what it is. A double click opens the file in
+' an editor (Gambas colours):
+'   Save local copy   your copy, where it is found first: a program in ~/.local/bin (before /usr/bin in your PATH),
+'                     a page in ~/.gshdesktop/prefs, a plugin in ~/.gshdesktop/plugins. The installed files are never
+'                     changed (they belong to the package); when the desktop was installed by install.sh into
+'                     ~/.local/bin, a program saved is that one
+'   Check             compiles the text as it is in the editor and lists the compiler's messages
+'   Use installed     deletes your local copy (asks first)
+'   Restart it        a program that runs: stopped and started again with the file now in use
+' A change takes effect when the program starts again, a page when gsh Settings shows it again, a plugin when
+' desksettings starts again.
+'
+' Needs X11, gb.gtk3, gb.form, gb.form.editor, gb.gui.trayicon, gb.settings and gsh's gb.scripter.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use ":westwood/gb.scripter:", "gb.highlight", "gb.gtk3", "gb.form", "gb.form.editor", "gb.gui.trayicon", "gb.settings", "gb.signal"
+
+Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
+Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+
+Private Const AutostartName As String = "gsh-assets.desktop"
+Private Const IconSize As Integer = 64
+' the programs that can be restarted while the desktop runs, and how they start (desksession not: it is the session)
+Private Const Restartable As String = "deskd deskicons deskpanel deskmenu desklaunch desknotify deskscreen desksettings deskpolkit deskwm gsh_assets"
+
+Private $sSegment As String
+Private $sPidFile As String
+Private $hTray As TrayIcon
+Private $hHolder As Window
+Private $hMenu As Menu
+Private $hShow As Menu
+Private $hAutostart As Menu
+Private $hTrayEvents As Observer
+Private $hWin As Window
+Private $hList As ColumnView
+Private $bDark As Boolean
+Private $iBack As Integer
+Private $iFore As Integer
+Private $iDim As Integer
+Private $cEditors As New Collection                     ' "kind/name" -> AssetEditor
+
+Public Sub Main()
+
+  Dim hItem As Menu
+  Dim bShow As Boolean
+  Dim i As Integer
+
+  XSetErrorHandler(dlsym(Null, "getpid"))            ' a window that closed a moment ago does not end us
+  $sSegment = User.Name & "desk"
+  For i = 1 To Args.Max
+    Select Case Args[i]
+      Case "-q"
+        bShow = False
+        If i < Args.Max Then $sSegment = Args[i + 1]
+        Quit Stop()
+      Case "--show"
+        bShow = True
+      Case "-h", "--help"
+        Print "gsh_assets [segment]       the icon in the panel's tray"
+        Print "gsh_assets --show          open the list"
+        Print "gsh_assets -q [segment]    stop it"
+        Quit 0
+      Default
+        $sSegment = Args[i]
+    End Select
+  Next
+  Themed()
+  If Running() Then                                     ' one icon: it shows the list when asked
+    If bShow Then Exec ["kill", "-USR1", Trim(File.Load($sPidFile))]
+    Quit 0
+  Endif
+  File.Save($sPidFile, CStr(Application.Id) & "\n")
+  Signal[Signal.SIGUSR1].Catch
+  Signal[Signal.SIGTERM].Catch
+
+  $hHolder = New Window
+  $hMenu = New Menu($hHolder, True) As "TrayMenu"
+  $hMenu.Name = "TrayMenu"                              ' TrayIcon.PopupMenu finds it by name
+  $hMenu.Text = "gsh assets"                            ' a menu with no text is exported as a separator
+  $hShow = New Menu($hMenu) As "ShowItem"
+  $hShow.Text = "Show the gsh desktop's parts"
+  hItem = New Menu($hMenu)
+  $hAutostart = New Menu($hMenu) As "AutostartItem"
+  $hAutostart.Text = "Start with the desktop"
+  $hAutostart.Toggle = True
+  hItem = New Menu($hMenu)
+  hItem = New Menu($hMenu) As "QuitItem"
+  hItem.Text = "Quit"
+
+  ' the panel reads the menu over D-Bus (com.canonical.dbusmenu): it looks the menu up in the window of the tray's
+  ' parent, so the tray belongs to $hHolder and an Observer brings its events here
+  $hTray = New TrayIcon
+  Object.Attach($hTray, $hHolder, "TrayHolder")
+  $hTrayEvents = New Observer($hTray) As "Tray"
+  $hTray.PopupMenu = "TrayMenu"
+  $hTray.Picture = MakeIcon()
+  $hTray.Tooltip = "gsh assets: the parts of the gsh desktop (click to open)"
+  $hTray.Show()
+  If bShow Then ShowList()
+
+End
+
+Public Sub Application_Signal(Number As Integer)
+
+  If Number = Signal.SIGUSR1 Then
+    ShowList()
+  Else
+    QuitItem_Click()
+  Endif
+
+End
+
+Public Sub Tray_Click()
+
+  If $hWin And If $hWin.Visible Then
+    $hWin.Hide()
+  Else
+    ShowList()
+  Endif
+
+End
+
+Public Sub ShowItem_Click()
+
+  ShowList()
+
+End
+
+Public Sub TrayMenu_Show()
+
+  $hAutostart.Value = AutostartOn()
+
+End
+
+Public Sub AutostartItem_Click()
+
+  SetAutostart(Not AutostartOn())
+
+End
+
+Public Sub QuitItem_Click()
+
+  Dim hEditor As AssetEditor
+
+  For Each hEditor In $cEditors
+    If Not hEditor.CanClose() Then Return               ' a change not saved: the user said no
+  Next
+  $hTray.Hide()
+  Try Kill $sPidFile
+  Quit 0
+
+End
+
+' ---------------------------------------------------------------- the list
+
+'' The window with every part, made the first time
+Private Sub ShowList()
+
+  If Not $hWin Then
+    $hWin = New Window As "Win"
+    $hWin.Title = "gsh assets"
+    $hWin.Arrangement = Arrange.Vertical
+    $hWin.Margin = True
+    $hWin.Spacing = True
+    $hWin.Background = $iBack
+    $hWin.Resize(860, 600)
+    With New Label($hWin)
+      .Text = "The parts of the gsh desktop. Double click one to open it; your changes are saved as a local copy."
+      .Foreground = $iDim
+      .Height = 24
+    End With
+    $hList = New ColumnView($hWin) As "List"
+    $hList.Expand = True
+    $hList.Background = $iBack
+    $hList.Foreground = $iFore
+    $hList.Columns.Count = 3
+    $hList.Columns[0].Text = "Name"
+    $hList.Columns[0].Width = 190
+    $hList.Columns[1].Text = "In use"
+    $hList.Columns[1].Width = 330
+    $hList.Columns[2].Text = "What it is"
+    $hList.Header = True
+    $hWin.Icon = MakeIcon()
+  Endif
+  Fill()
+  $hWin.Show()
+  $hWin.Raise()
+
+End
+
+Public Sub Win_Close()
+
+  $hWin.Hide()
+  Stop Event                                            ' kept for the next time
+
+End
+
+'' The rows: each kind a group, each part with the file in use and its first comment line
+Private Sub Fill()
+
+  Dim sKind, sName, sKey, sOpen As String
+  Dim aOpen As New String[]
+
+  For Each sKind In ["program", "page", "plugin"]
+    If $hList.Exist(sKind) And If $hList[sKind].Expanded Then aOpen.Add(sKind)
+  Next
+  If $hList.Count = 0 Then aOpen = ["program", "page", "plugin"]
+  $hList.Clear()
+  For Each sKind In ["program", "page", "plugin"]
+    $hList.Add(sKind, KindTitle(sKind))
+    For Each sName In Names(sKind)
+      sKey = sKind & "/" & sName
+      $hList.Add(sKey, sName, Null, sKind)
+      $hList[sKey][1] = InUseText(sKind, sName)
+      $hList[sKey][2] = Describe(InUse(sKind, sName))
+    Next
+  Next
+  For Each sOpen In aOpen
+    If $hList.Exist(sOpen) Then $hList[sOpen].Expanded = True
+  Next
+
+End
+
+Public Sub List_Activate()
+
+  Dim sKey As String = $hList.Key
+  Dim iSlash As Integer = InStr(sKey, "/")
+
+  If iSlash = 0 Then Return                             ' a group
+  Edit(Left(sKey, iSlash - 1), Mid(sKey, iSlash + 1))
+
+End
+
+'' Called by an editor when a file was saved or a local copy removed
+Public Sub Changed()
+
+  If $hWin And If $hWin.Visible Then Fill()
+
+End
+
+Private Sub KindTitle(sKind As String) As String
+
+  Select Case sKind
+    Case "program"
+      Return "Programs"
+    Case "page"
+      Return "gsh Settings pages"
+    Case Else
+      Return "desksettings plugins"
+  End Select
+
+End
+
+' ---------------------------------------------------------------- where the files are
+
+'' The folder the installed files of a kind are in
+Public Sub InstalledDir(sKind As String) As String
+
+  Dim sDir As String
+  Dim aDirs As New String[]
+
+  Select Case sKind
+    Case "program"
+      If Exist("/usr/bin/deskd") Then Return "/usr/bin"   ' the package
+      Return File.Dir(ScriptPath())                     ' install.sh's ~/.local/bin, or a source folder's bin
+    Case "page"
+      aDirs.Add(DataHome() &/ "gsh-desktop/deskprefs")
+      For Each sDir In DataDirs()
+        aDirs.Add(sDir &/ "gsh-desktop/deskprefs")
+      Next
+      aDirs.Add(File.Dir(File.Dir(ScriptPath())) &/ "share/deskprefs")
+    Case Else
+      aDirs.Add(DataHome() &/ "gsh-desktop/desksettings")
+      For Each sDir In DataDirs()
+        aDirs.Add(sDir &/ "gsh-desktop/desksettings")
+      Next
+      aDirs.Add(File.Dir(File.Dir(ScriptPath())) &/ "share/desksettings")
+  End Select
+  For Each sDir In aDirs
+    If IsDir(sDir) Then Return sDir
+  Next
+  Return ""
+
+End
+
+'' The folder your local copies of a kind go to (searched before the installed ones)
+Public Sub LocalDir(sKind As String) As String
+
+  Select Case sKind
+    Case "program"
+      Return User.Home &/ ".local/bin"
+    Case "page"
+      Return User.Home &/ ".gshdesktop/prefs"
+    Case Else
+      Return User.Home &/ ".gshdesktop/plugins"
+  End Select
+
+End
+
+'' A part's file name: a page's has -page after its name
+Public Sub FileName(sKind As String, sName As String) As String
+
+  If sKind = "page" Then Return sName & "-page"
+  Return sName
+
+End
+
+Public Sub InstalledPath(sKind As String, sName As String) As String
+
+  Dim sDir As String = InstalledDir(sKind)
+
+  If Not sDir Then Return ""
+  If Not Exist(sDir &/ FileName(sKind, sName)) Then Return ""
+  Return sDir &/ FileName(sKind, sName)
+
+End
+
+'' Your local copy, "" when there is none (install.sh's programs in ~/.local/bin are the installed ones)
+Public Sub LocalPath(sKind As String, sName As String) As String
+
+  Dim sPath As String = LocalDir(sKind) &/ FileName(sKind, sName)
+
+  If sPath = InstalledPath(sKind, sName) Then Return ""
+  If Exist(sPath) Then Return sPath
+  Return ""
+
+End
+
+'' The file in use: your copy, else the installed one
+Public Sub InUse(sKind As String, sName As String) As String
+
+  Dim sPath As String = LocalPath(sKind, sName)
+
+  If sPath Then Return sPath
+  Return InstalledPath(sKind, sName)
+
+End
+
+Private Sub InUseText(sKind As String, sName As String) As String
+
+  If LocalPath(sKind, sName) Then Return "your copy: " & Home(LocalPath(sKind, sName))
+  Return Home(InstalledPath(sKind, sName))
+
+End
+
+'' ~ for the home folder
+Public Sub Home(sPath As String) As String
+
+  If sPath Begins User.Home & "/" Then Return "~" & Mid(sPath, Len(User.Home) + 1)
+  Return sPath
+
+End
+
+'' The parts of a kind: the installed files, and local copies of parts no longer installed
+Private Sub Names(sKind As String) As String[]
+
+  Dim aNames As New String[]
+  Dim sDir, sFile, sName As String
+
+  For Each sDir In [InstalledDir(sKind), LocalDir(sKind)]
+    If Not sDir Or If Not IsDir(sDir) Then Continue
+    For Each sFile In Dir(sDir)
+      If IsDir(sDir &/ sFile) Then Continue
+      sName = sFile
+      If sKind = "page" Then
+        If Not (sFile Ends "-page") Then Continue
+        sName = Left(sFile, -5)
+      Else If sKind = "program" Then
+        If Not IsDesktopProgram(sDir &/ sFile) Then Continue
+      Else
+        If sFile Ends "~" Or If sFile Begins "." Then Continue
+      Endif
+      If Not aNames.Exist(sName) Then aNames.Add(sName)
+    Next
+  Next
+  aNames.Sort()
+  Return aNames
+
+End
+
+'' One of ours: a gsh script named desk... (or this one)
+Private Sub IsDesktopProgram(sPath As String) As Boolean
+
+  Dim sName As String = File.Name(sPath)
+  Dim sHead As String
+  Dim hFile As File
+
+  If Not (sName Begins "desk") And If sName <> "gsh_assets" Then Return False
+  Try hFile = Open sPath For Read
+  If Error Then Return False
+  Try Line Input #hFile, sHead
+  Close #hFile
+  Return InStr(sHead, "gsh") > 0
+
+End
+
+'' The first comment line of a file that says what it is (after "name: ")
+Private Sub Describe(sPath As String) As String
+
+  Dim sLine As String
+  Dim hFile As File
+  Dim i As Integer
+
+  If Not sPath Then Return ""
+  Try hFile = Open sPath For Read
+  If Error Then Return ""
+  While Not Eof(hFile) And i < 30
+    Line Input #hFile, sLine
+    Inc i
+    sLine = Trim(sLine)
+    If sLine Begins "#!" Then Continue
+    If Not (sLine Begins "'") Then Continue
+    sLine = Trim(Mid(sLine, 2))
+    If Not sLine Or If sLine Begins "gsh_desktop" Then Continue
+    If InStr(sLine, ": ") > 0 And If InStr(sLine, ": ") < 30 Then sLine = Mid(sLine, InStr(sLine, ": ") + 2)
+    Close #hFile
+    Return sLine
+  Wend
+  Close #hFile
+  Return ""
+
+End
+
+'' This script's own file (Application.Path is gb.scripter's compiled copy): gbr3's argument after -a
+Public Sub ScriptPath() As String
+
+  Dim aArgs As String[] = Split(File.Load("/proc/self/cmdline"), "\x00")
+  Dim i As Integer = aArgs.Find("-a")
+
+  If i >= 0 And If i < aArgs.Max Then Return aArgs[i + 1]
+  Return Application.Path
+
+Catch
+  Return Application.Path
+
+End
+
+Private Sub DataHome() As String
+
+  If Env["XDG_DATA_HOME"] Then Return Env["XDG_DATA_HOME"]
+  Return User.Home &/ ".local/share"
+
+End
+
+Private Sub DataDirs() As String[]
+
+  If Env["XDG_DATA_DIRS"] Then Return Split(Env["XDG_DATA_DIRS"], ":", "", True)
+  Return ["/usr/local/share", "/usr/share"]
+
+End
+
+' ---------------------------------------------------------------- the editors
+
+'' One editor a part: shown again when it is open already
+Private Sub Edit(sKind As String, sName As String)
+
+  Dim hEditor As AssetEditor
+  Dim sKey As String = sKind & "/" & sName
+
+  If $cEditors.Exist(sKey) Then
+    $cEditors[sKey].Raise()
+    Return
+  Endif
+  hEditor = New AssetEditor(sKind, sName)
+  $cEditors[sKey] = hEditor
+
+End
+
+'' An editor closed
+Public Sub Closed(sKind As String, sName As String)
+
+  If $cEditors.Exist(sKind & "/" & sName) Then $cEditors.Remove(sKind & "/" & sName)
+
+End
+
+Public Sub Colours() As Integer[]
+
+  Return [$iBack, $iFore, $iDim]
+
+End
+
+Public Sub Dark() As Boolean
+
+  Return $bDark
+
+End
+
+'' The pid of a program of ours that runs now, "" when it does not
+Public Sub RunningPid(sName As String) As String
+
+  Dim sDir As String = Env["XDG_RUNTIME_DIR"]
+  Dim sFile, sPid As String
+
+  If Not sDir Or If Not IsDir(sDir) Then sDir = "/tmp"
+  For Each sFile In [sName & "-" & $sSegment & ".pid", sName & "-" & User.Name & "-" & $sSegment & ".pid"]
+    Try sPid = Trim(File.Load(sDir &/ sFile))
+    If sPid And If Exist("/proc" &/ sPid) And If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), sName) > 0 Then Return sPid
+  Next
+  Return ""
+
+End
+
+Public Sub CanRestart(sName As String) As Boolean
+
+  If Not Split(Restartable, " ").Exist(sName) Then Return False
+  Return RunningPid(sName) <> ""
+
+End
+
+'' Stop a program and start it again with the file in use, in this session's environment, from the home folder
+Public Sub Restart(sName As String) As String
+
+  Dim sPath As String = InUse("program", sName)
+  Dim aStart As String[]
+  Dim sOut As String
+  Dim i As Integer
+
+  If sName = "gsh_assets" Then Return "gsh_assets: quit it from its menu and start it again"
+  aStart = ["setsid", "-f", "env", "-C", User.Home, sPath]
+  Select Case sName
+    Case "deskmenu", "desklaunch"
+      aStart.Add("--hidden")
+    Case "deskwm"
+      aStart.Add("--replace")                           ' takes over from the running one, the windows stay
+  End Select
+  If sName <> "deskwm" Then
+    Try Exec [sPath, "-q"] To sOut
+    For i = 1 To 50                                     ' its pid file goes when it has ended
+      If Not RunningPid(sName) Then Break
+      Wait 0.1
+    Next
+    If RunningPid(sName) Then Return sName & " did not stop: " & Trim(sOut)
+  Endif
+  Exec aStart Wait
+  Return ""
+
+End
+
+' ---------------------------------------------------------------- the icon, the colours, running once
+
+'' The colours of the desktop's colour mode (config/desktop.conf); GTK reads GTK_THEME only at start, so a dark mode
+'' starts this program again with it
+Private Sub Themed()
+
+  Dim sMode As String = "dark"
+  Dim hConf As Settings
+
+  Try hConf = New Settings(User.Home &/ ".gshdesktop/config/desktop.conf")
+  If hConf Then Try sMode = hConf["Desktop/Mode", "dark"]
+  $bDark = sMode <> "light" And sMode <> "system"
+  If sMode = "system" Then $bDark = Color.Background < &H808080
+  If $bDark Then
+    $iBack = &H2B2B2B
+    $iFore = &HEEEEEE
+    $iDim = &HAAAAAA
+  Else If sMode = "light" Then
+    $iBack = &HF2F2F2
+    $iFore = &H202020
+    $iDim = &H555555
+  Else
+    $iBack = Color.Background
+    $iFore = Color.Foreground
+    $iDim = Color.Merge(Color.Foreground, Color.Background, 0.35)
+  Endif
+  If sMode = "system" Then Return
+  If Env["GSH_ASSETS_THEMED"] Then Return
+  Env["GSH_ASSETS_THEMED"] = "1"
+  If $bDark Then
+    Env["GTK_THEME"] = "Adwaita:dark"
+  Else
+    Env["GTK_THEME"] = "Adwaita"
+  Endif
+  StartAgain()
+
+End
+
+'' exec in the same pid, with the new environment
+Private Sub StartAgain()
+
+  Dim aArgs, aDirs As String[]
+  Dim sDir As String
+  Dim pArgv As Pointer
+  Dim i As Integer
+
+  aDirs = [Application.TempDir]
+  If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))
+  For Each sDir In aDirs
+    If sDir Ends "/" & CStr(Application.Id) Then Try Exec ["rm", "-rf", sDir] Wait
+  Next
+  aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
+  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
+  For i = 0 To aArgs.Max
+    Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
+  Next
+  Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
+  execv("/proc/self/exe", pArgv)
+  Error "gsh_assets: cannot start again"
+
+End
+
+'' True when another icon runs for this segment ($sPidFile set either way)
+Private Sub Running() As Boolean
+
+  Dim sDir As String = Env["XDG_RUNTIME_DIR"]
+  Dim sPid As String
+
+  If Not sDir Or If Not IsDir(sDir) Then sDir = "/tmp"
+  $sPidFile = sDir &/ "gsh_assets-" & $sSegment & ".pid"
+  Try sPid = Trim(File.Load($sPidFile))
+  If Not sPid Or If sPid = CStr(Application.Id) Then Return False
+  If Not Exist("/proc" &/ sPid) Then Return False
+  Return InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "gsh_assets") > 0
+
+End
+
+'' -q: the running one is asked to end
+Private Sub Stop() As Integer
+
+  If Not Running() Then
+    Print "gsh_assets: not running"
+    Return 0
+  Endif
+  Exec ["kill", "-TERM", Trim(File.Load($sPidFile))] Wait
+  Print "gsh_assets: stopped pid "; Trim(File.Load($sPidFile))
+  Return 0
+
+End
+
+Private Sub AutostartFile() As String
+
+  Dim sConfig As String = Env["XDG_CONFIG_HOME"]
+
+  If Not sConfig Then sConfig = User.Home &/ ".config"
+  Return sConfig &/ "autostart" &/ AutostartName
+
+End
+
+'' The entry the package installs, in /etc/xdg/autostart or another of $XDG_CONFIG_DIRS, "" when there is none
+Private Sub SystemAutostart() As String
+
+  Dim sDirs As String = Env["XDG_CONFIG_DIRS"]
+  Dim sDir As String
+
+  If Not sDirs Then sDirs = "/etc/xdg"
+  For Each sDir In Split(sDirs, ":", "", True)
+    If Exist(sDir &/ "autostart" &/ AutostartName) Then Return sDir &/ "autostart" &/ AutostartName
+  Next
+  Return ""
+
+End
+
+'' True when the icon starts at login: your entry decides, else the system's
+Private Sub AutostartOn() As Boolean
+
+  Dim sText As String
+
+  If Not Exist(AutostartFile()) Then Return SystemAutostart() <> ""
+  Try sText = LCase(File.Load(AutostartFile()))
+  If InStr(sText, "\nhidden=true") Or If InStr(sText, "autostart-enabled=false") Then Return False
+  Return True
+
+End
+
+'' Start the icon at login or not. With the system's entry: on removes yours, off writes yours with Hidden=true;
+'' install.sh's entry (yours, no system one): written turned on or off
+Private Sub SetAutostart(bOn As Boolean)
+
+  Dim sFile As String = AutostartFile()
+  Dim sText As String
+
+  If bOn And If SystemAutostart() Then
+    Try Kill sFile
+    Return
+  Endif
+  sText = "[Desktop Entry]\nType=Application\nName=gsh assets\nComment=The parts of the gsh desktop, from an icon in the panel\n"
+  sText &= "Exec=" & ScriptPath() & "\nIcon=gsh-desktop\nTerminal=false\nOnlyShowIn=GSH;\n"
+  If bOn Then
+    sText &= "X-MATE-Autostart-enabled=true\nX-GNOME-Autostart-enabled=true\nX-GNOME-Autostart-Delay=6\n"
+  Else
+    sText &= "Hidden=true\n"
+  Endif
+  Try Exec ["mkdir", "-p", File.Dir(sFile)] Wait
+  Try File.Save(sFile, sText)
+  If Error Then Message.Warning("Could not write " & sFile & ":\n\n" & Error.Text)
+
+End
+
+'' The icon: the gsh logo when it is installed, else a painted one
+Public Sub MakeIcon() As Picture
+
+  Dim sPath As String
+  Dim hSvg As SvgImage
+  Dim hImage As Image
+
+  For Each sPath In [File.Dir(File.Dir(ScriptPath())) &/ "share/icons/gsh-desktop.svg", DataHome() &/ "icons/hicolor/scalable/apps/gsh-desktop.svg", "/usr/share/icons/hicolor/scalable/apps/gsh-desktop.svg"]
+    If Exist(sPath) Then
+      Try hSvg = SvgImage.Load(sPath)
+      If hSvg Then Break
+    Endif
+  Next
+  hImage = New Image(IconSize, IconSize, Color.Transparent)
+  Paint.Begin(hImage)
+  If hSvg Then
+    hSvg.Resize(IconSize, IconSize)
+    hSvg.Paint(0, 0)
+  Else
+    Paint.Rectangle(2, 2, 60, 60, 12)
+    Paint.Brush = Paint.Color(&H3C6EB4)
+    Paint.Fill()
+  Endif
+  Paint.Brush = Paint.Color(&HF0B030)                   ' a small wrench: the parts, to change
+  Paint.Ellipse(40, 40, 22, 22)
+  Paint.Fill()
+  Paint.Brush = Paint.Color(&H202020)
+  Paint.LineWidth = 4
+  Paint.MoveTo(45, 57)
+  Paint.LineTo(57, 45)
+  Paint.Stroke()
+  Paint.End()
+  Return hImage.Picture
+
+End
+
+' ================================================================ one part in an editor
+
+Class AssetEditor
+
+Private $sKind As String
+Private $sName As String
+Private $hWin As Window
+Private $hEditor As TextEditor
+Private $hErrors As ListBox
+Private $hStatus As Label
+Private $hSave As Button
+Private $hInstalled As Button
+Private $hRestart As Button
+Private $aLines As New Integer[]                        ' the editor's line of each message
+Private $bChanged As Boolean
+Private $bLoading As Boolean
+
+Public Sub _new(sKind As String, sName As String)
+
+  Dim aColours As Integer[] = MMain.Colours()
+  Dim hRow As Panel
+  Dim hButton As Button
+
+  $sKind = sKind
+  $sName = sName
+  $hWin = New Window As "Win"
+  $hWin.Arrangement = Arrange.Vertical
+  $hWin.Margin = True
+  $hWin.Spacing = True
+  $hWin.Background = aColours[0]
+  $hWin.Icon = MMain.MakeIcon()
+  $hWin.Resize(1000, 720)
+
+  hRow = New Panel($hWin)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 34
+  $hSave = MakeButton(hRow, "Save local copy", "Save")
+  $hSave.Tooltip = "Ctrl+S. Your copy, found before the installed one: " & MMain.Home(MMain.LocalDir($sKind))
+  hButton = MakeButton(hRow, "Check", "Check")
+  hButton.Tooltip = "Compile the text as it is now and list the compiler's messages"
+  $hInstalled = MakeButton(hRow, "Use installed", "Installed")
+  $hInstalled.Tooltip = "Delete your local copy: the installed one is used again"
+  $hRestart = MakeButton(hRow, "Restart it", "Restart")
+  $hRestart.Tooltip = "Stop the program and start it again with the file now in use"
+  With New Panel(hRow)
+    .Expand = True
+  End With
+  MakeButton(hRow, "Close", "CloseIt")
+
+  $hStatus = New Label($hWin)
+  $hStatus.Height = 22
+  $hStatus.Foreground = aColours[2]
+
+  $hEditor = New TextEditor($hWin) As "Editor"
+  $hEditor.Expand = True
+  $hEditor.Highlight = "gambas"
+  $hEditor.ShowLimit = False
+  If MMain.Dark() Then DarkTheme()
+  $hEditor.Font = Font["Monospace,10"]
+
+  $hErrors = New ListBox($hWin) As "Errors"
+  $hErrors.Height = 110
+  $hErrors.Background = aColours[0]
+  $hErrors.Foreground = aColours[1]
+  $hErrors.Visible = False
+
+  Load()
+  $hWin.Show()
+
+End
+
+'' The editor's colours on a dark background: its own theme (Invert() leaves the highlighting unreadable, a known
+'' gb.form.editor bug)
+Private Sub DarkTheme()
+
+  Dim hTheme As New TextHighlighterTheme
+
+  hTheme.FromString("Normal=#D8D8D8;Keyword=#6CB4F0,Bold;Datatype=#F0A050,Bold;Function=#7FD4FF;Operator=#E8E8E8,Bold;"
+    "Symbol=#D8D8D8;Number=#FF8080;String=#E89CE8;Escape=#D090D0,Dotted;Comment=#8C9AA0,Oblique;"
+    "Documentation=#A0B0A0,Bold,Oblique;Preprocessor=#70D870,Bold;Current=#2C3E50;Highlight=#6A5A10;"
+    "Error=#FF6060,Underline;Label=#D8D8D8,Dotted;Constant=#FF8080,Bold;Class=#F0A050,Bold;Id=#FFDF60,Bold;"
+    "Added=#60D060,Bold;Removed=#FF7070,Bold;Shebang=#70D870,Bold")
+  hTheme.Background = &H1E1F22
+  $hEditor.Theme = hTheme
+  $hEditor.Background = &H1E1F22
+  $hEditor.Foreground = &HD8D8D8
+
+End
+
+Private Sub MakeButton(hParent As Panel, sText As String, sEvent As String) As Button
+
+  Dim hButton As Button
+
+  hButton = New Button(hParent) As "Bar"
+  hButton.Tag = sEvent
+  hButton.Text = sText
+  hButton.Width = hButton.Font.TextWidth(sText) + 32
+  hButton.Foreground = Color.ButtonForeground           ' set: gb.gtk3 draws a button's own text dark under the pointer
+  Return hButton
+
+End
+
+'' The file in use into the editor; the buttons and the line under them follow
+Private Sub Load()
+
+  Dim sPath As String = MMain.InUse($sKind, $sName)
+
+  $bLoading = True
+  If sPath Then
+    $hEditor.Text = File.Load(sPath)
+  Else
+    $hEditor.Text = ""
+  Endif
+  $bLoading = False
+  $bChanged = False
+  ShowState()
+
+End
+
+Private Sub ShowState()
+
+  Dim sLocal As String = MMain.LocalPath($sKind, $sName)
+  Dim sText As String
+
+  If sLocal Then
+    sText = "Your copy: " & MMain.Home(sLocal)
+    If MMain.InstalledPath($sKind, $sName) Then sText &= "   (installed: " & MMain.Home(MMain.InstalledPath($sKind, $sName)) & ")"
+  Else
+    sText = "Installed: " & MMain.Home(MMain.InstalledPath($sKind, $sName)) & "   (saved as your copy in " & MMain.Home(MMain.LocalDir($sKind)) & ")"
+  Endif
+  If $bChanged Then sText &= "   — changed, not saved"
+  $hStatus.Text = sText
+  $hWin.Title = $sName & If2($bChanged, " *", "") & " — gsh assets"
+  $hInstalled.Visible = sLocal <> "" And MMain.InstalledPath($sKind, $sName) <> ""
+  $hRestart.Visible = $sKind = "program" And MMain.CanRestart($sName)
+
+End
+
+'' "a" when bYes, else "b" (both are plain values: no If() with side effects)
+Private Sub If2(bYes As Boolean, sYes As String, sNo As String) As String
+
+  If bYes Then Return sYes
+  Return sNo
+
+End
+
+Public Sub Bar_Click()
+
+  Select Case Last.Tag
+    Case "Save"
+      Save_Click()
+    Case "Check"
+      Check_Click()
+    Case "Installed"
+      Installed_Click()
+    Case "Restart"
+      Restart_Click()
+    Case "CloseIt"
+      $hWin.Close()
+  End Select
+
+End
+
+Public Sub Editor_Change()
+
+  If $bLoading Then Return
+  If $bChanged Then Return
+  $bChanged = True
+  ShowState()
+
+End
+
+Public Sub Editor_KeyPress()
+
+  If Key.Control And If Key.Code = Key["S"] Then
+    Save_Click()
+    Stop Event
+  Endif
+
+End
+
+Public Sub Save_Click()
+
+  Dim sPath As String = MMain.LocalDir($sKind) &/ MMain.FileName($sKind, $sName)
+
+  Try Exec ["mkdir", "-p", File.Dir(sPath)] Wait
+  Try File.Save(sPath, $hEditor.Text)
+  If Error Then
+    Say("Not saved: " & Error.Text)
+    Return
+  Endif
+  If $sKind = "program" Then Try Chmod sPath To "rwxr-xr-x"
+  $bChanged = False
+  ShowState()
+  Say("Saved: " & MMain.Home(sPath) & ". " & TakesEffect())
+  MMain.Changed()
+
+End
+
+Private Sub TakesEffect() As String
+
+  Select Case $sKind
+    Case "program"
+      If MMain.CanRestart($sName) Then Return "It is used when " & $sName & " starts again (Restart it)."
+      Return "It is used the next time " & $sName & " starts."
+    Case "page"
+      Return "gsh Settings shows it the next time the page is opened."
+    Case Else
+      Return "desksettings uses it when it starts again."
+  End Select
+
+End
+
+Public Sub Installed_Click()
+
+  Dim sLocal As String = MMain.LocalPath($sKind, $sName)
+
+  If Not sLocal Then Return
+  If Not Confirm("Delete your copy " & MMain.Home(sLocal) & "?\n\nThe installed " & MMain.Home(MMain.InstalledPath($sKind, $sName)) & " is used again.", "Delete") Then Return
+  Try Kill sLocal
+  If Error Then
+    Say("Not deleted: " & Error.Text)
+    Return
+  Endif
+  Load()
+  Say("Your copy is deleted: the installed one is used. " & TakesEffect())
+  MMain.Changed()
+
+End
+
+Public Sub Restart_Click()
+
+  Dim sWhy As String
+
+  If $bChanged Then
+    If Not Confirm("Your changes are not saved: " & $sName & " starts with the file as it was saved.\n\nRestart it anyway?", "Restart") Then Return
+  Endif
+  Say("Restarting " & $sName & "…")
+  Wait
+  sWhy = MMain.Restart($sName)
+  If sWhy Then
+    Say(sWhy)
+  Else
+    Say($sName & " started again with " & MMain.Home(MMain.InUse("program", $sName)) & ".")
+  Endif
+
+End
+
+'' Compile the text in the editor (saved to a scratch file of the same name): a program as gsh would (gb.scripter,
+'' build only), a page or a plugin as their host loads them (a class)
+Public Sub Check_Click()
+
+  Dim sDir As String = Temp$("check")
+  Dim sPath As String
+  Dim hError As Variant
+  Dim hObject As Object
+  Dim iShift As Integer
+  Dim iLine As Integer
+  Dim sLine As String
+
+  Try Exec ["mkdir", "-p", sDir] Wait
+  sPath = sDir &/ MMain.FileName($sKind, $sName)
+  File.Save(sPath, $hEditor.Text)
+  $hErrors.Clear()
+  $aLines.Clear()
+  Say("Checking…")
+  Wait
+  If $sKind = "program" Then
+    For Each sLine In Split($hEditor.Text, "\n")       ' the #! and Use lines are not in what is compiled
+      If sLine Begins "#!" Or If sLine Begins "Use " Then Inc iShift
+    Next
+    Try ScripterRun(sPath, ["-b"])
+  Else
+    Try hObject = ScripterPlugin(sPath)
+    hObject = Null
+  Endif
+  For Each hError In ScriptCompileErrors
+    ' gb.scripter stores a compiled program in its cache only after a good compile; with build only that store
+    ' fails for a program never run before: not a fault of the text
+    If InStr(hError.Text, "Unable to store the compiled script") Then Continue
+    iLine = 0
+    Try iLine = hError.LineNumber
+    If iLine > 0 Then iLine += iShift
+    $hErrors.Add(Replace(hError.Text, sPath, MMain.FileName($sKind, $sName)))
+    $aLines.Add(iLine)
+  Next
+  Try Exec ["rm", "-rf", sDir] Wait
+  $hErrors.Visible = $hErrors.Count > 0
+  If $hErrors.Count = 0 Then
+    Say("Check: no errors.")
+  Else
+    Say("Check: " & CStr($hErrors.Count) & " message(s). Double click one to go to its line (about there: the compiler counts its own lines).")
+  Endif
+
+End
+
+Public Sub Errors_Activate()
+
+  Dim iLine As Integer
+
+  If $hErrors.Index < 0 Or $hErrors.Index > $aLines.Max Then Return
+  iLine = $aLines[$hErrors.Index]
+  If iLine <= 0 Then Return
+  $hEditor.Goto(0, iLine - 1)
+  $hEditor.SetFocus()
+
+End
+
+Public Sub Win_Close()
+
+  If Not CanClose() Then
+    Stop Event
+    Return
+  Endif
+  MMain.Closed($sKind, $sName)
+
+End
+
+'' Unsaved changes: asked before they go
+Public Sub CanClose() As Boolean
+
+  If Not $bChanged Then Return True
+  Select Case Ask("Your changes to " & $sName & " are not saved.", ["Cancel", "Close without saving", "Save and close"])
+    Case 1
+      Return True
+    Case 2
+      Save_Click()
+      Return Not $bChanged                              ' not saved: stays open, the line under the buttons says why
+  End Select
+  Return False
+
+End
+
+Public Sub Raise()
+
+  $hWin.Show()
+  $hWin.Raise()
+
+End
+
+Private Sub Say(sText As String)
+
+  $hStatus.Text = sText
+
+End
+
+'' A question in the desktop's colours (Message.Question's default button is unreadable on dark themes): the index
+'' of the button pressed, -1 when the box was closed. A window of its own (a Window with a parent is a control inside it)
+Private Sub Ask(sText As String, aButtons As String[]) As Integer
+
+  Dim hBox As Window
+  Dim hText As TextLabel
+  Dim hRow As Panel
+  Dim hButton As Button
+  Dim aColours As Integer[] = MMain.Colours()
+  Dim i As Integer
+
+  hBox = New Window
+  hBox.Title = "gsh assets"
+  hBox.Arrangement = Arrange.Vertical
+  hBox.Margin = True
+  hBox.Spacing = True
+  hBox.Background = aColours[0]
+  hText = New TextLabel(hBox)
+  hText.Text = Replace(Html(sText), "\n", "<br>")
+  hText.Foreground = aColours[1]
+  hText.Width = 480
+  hText.Height = hText.Font.RichTextHeight(hText.Text, 480) + 8
+  hRow = New Panel(hBox)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 34
+  With New Panel(hRow)
+    .Expand = True
+  End With
+  For i = 0 To aButtons.Max
+    hButton = New Button(hRow) As "Ask"
+    hButton.Text = aButtons[i]
+    hButton.Tag = i + 1
+    hButton.Width = hButton.Font.TextWidth(aButtons[i]) + 32
+    hButton.Foreground = Color.ButtonForeground
+  Next
+  hBox.Resize(510, hText.Height + 34 + 40)
+  hBox.Center()
+  Return hBox.ShowModal() - 1
+
+End
+
+Public Sub Ask_Click()
+
+  Last.Window.Close(Last.Tag)
+
+End
+
+Private Sub Confirm(sText As String, sYes As String) As Boolean
+
+  Return Ask(sText, ["Cancel", sYes]) = 1
+
+End
+
+End Class
