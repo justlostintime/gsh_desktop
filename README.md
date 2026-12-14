@@ -9,12 +9,22 @@ was, on mate-session, with none of them. Each starts only its own programs: the 
 (`XDG_CURRENT_DESKTOP`), and every startup entry says which desktops it is for (OnlyShowIn), so install.sh changes
 nothing of MATE's. MATE's settings (theme, keys, mouse, screens) are shared by the two.
 
-Needs [gsh](https://github.com/justlostintime/gsh) 1.8.5 (revision 15 or later) with the shmmem library,
-Gambas 3 with gb.gtk3, gb.desktop, gb.desktop.x11 and gb.dbus, libxcb, xrandr (x11-xserver-utils), and an X11
-session (Wayland is refused). The compositor is picom (`sudo apt install picom mesa-utils`).
-Install with `./install.sh`, remove with `./install.sh --uninstall`. The login screen's choice needs root:
-install.sh prints the two `sudo` commands (the session file, and the gsh logo as its icon on Linux Mint's login
-screen); log out and choose "gsh desktop".
+Needs [gsh](https://github.com/justlostintime/gsh) 1.8.5 (revision 16 or later) with the shmmem library,
+Gambas 3.22 or later with gb.gtk3, gb.desktop, gb.desktop.x11 and gb.dbus, libxcb, xrandr (x11-xserver-utils), and
+an X11 session (Wayland is refused). The compositor is picom (`sudo apt install picom mesa-utils`).
+
+Two ways to install:
+
+- **A Debian package, for every user of the computer:** `./build-deb.sh 0.1.2` builds
+  `gsh-desktop_0.1.2_all.deb`; `sudo apt install ./gsh-desktop_0.1.2_all.deb` installs it with everything it needs:
+  gsh from its [PPA](https://github.com/justlostintime/ppa) and Gambas 3.22 from the openSUSE build service
+  (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources first (see the
+  [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). Tested on a fresh Linux Mint 22.3 MATE.
+- **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. The login screen's
+  choice needs root: install.sh prints the two `sudo` commands (the session file, and the gsh logo as its icon on
+  Linux Mint's login screen).
+
+Then log out and choose "gsh desktop". Use one way, not both: a copy in `~/.local/bin` comes first in your PATH.
 
 Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 
@@ -297,6 +307,14 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   daemon, screensaver, power manager, volume and network icons, password box) say they are for MATE only, so they
   never start in the gsh desktop. `install.sh --uninstall` stops the programs and removes the files, and prints the
   `sudo rm` for the login screen's files. The installed programs are copies: install again after a change.
+- `build-deb.sh [version]` - builds the Debian package `gsh-desktop_<version>_all.deb` (the version: the argument,
+  else the file `VERSION`): the programs in `/usr/bin`, gsh Settings' pages and desksettings' plugins in
+  `/usr/share/gsh-desktop`, the startup entries in `/etc/xdg/autostart` (each `OnlyShowIn=GSH`), the menu entries,
+  the login screen's choice and its gsh logo, the icon and the portal settings. It depends on gsh (1.8.5 or later,
+  its PPA), Gambas 3.22 or later and the components the desktop uses, the tools it runs (xrandr, xinput, dconf,
+  gsettings, pactl, nmcli, udisksctl, glxinfo, picom, xsecurelock...) and MATE's settings schemas (the desktop keeps
+  its settings in MATE's keys: mate-desktop-common, marco-common, mate-settings-daemon-common,
+  mate-control-center-common), not MATE itself.
 
 ## Files
 
