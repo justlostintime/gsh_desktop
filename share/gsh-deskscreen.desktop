@@ -2,7 +2,7 @@
 [Desktop Entry]
 Type=Application
 Name=gsh desktop screensaver
-Comment=The screensaver of the gsh desktop: the idle time, blank, clock or slideshow, the lock (xsecurelock)
+Comment=The screensaver of the gsh desktop: the idle time, blank, clock or slideshow, the lock (the login screen, or xsecurelock)
 Exec=@BINDIR@/deskscreen
 Icon=preferences-desktop-screensaver
 Terminal=false

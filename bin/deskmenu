@@ -1163,7 +1163,7 @@ Catch
 
 End
 
-'' The desktop's screensaver locks (deskscreen, with xsecurelock); else MATE's, else whatever xdg-screensaver finds
+'' The desktop's screensaver locks (deskscreen: the login screen's lock, or xsecurelock); else MATE's, else whatever xdg-screensaver finds
 Private Sub LockScreen()
 
   Dim sScreen As String = Application.Path &/ "deskscreen"

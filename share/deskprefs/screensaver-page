@@ -57,8 +57,8 @@ Public Sub Build(hHost As Object)
   hHost.Check(hHost.Page, "Not while a window is full screen (a film, a game)", "conf", Conf, "Saver/SkipFullscreen", True)
 
   hHost.Section("Lock")
-  If Not System.Find("xsecurelock") Then
-    hHost.Note(hHost.Page, "xsecurelock is not installed, so the screen cannot be locked: sudo apt install xsecurelock")
+  If Not CanLock() Then
+    hHost.Note(hHost.Page, "No login screen to lock with (LightDM) and xsecurelock is not installed, so the screen cannot be locked: sudo apt install xsecurelock")
   Else
     hHost.Check(hHost.Page, "Lock the screen when the screensaver starts", "conf", Conf, "Lock/OnIdle", False)
     $hDelayRow = hHost.Indented(hHost.Page, 30)
@@ -73,7 +73,7 @@ Public Sub Build(hHost As Object)
   hButton.Text = "Preview"
   hButton.Width = 120
   hButton.Foreground = Color.ButtonForeground
-  If System.Find("xsecurelock") Then
+  If CanLock() Then
     hButton = New Button(hRow) As "LockNow"
     hButton.Text = "Lock Now"
     hButton.Width = 120
@@ -151,5 +151,13 @@ End
 Public Sub LockNow_Click()
 
   $hHost.Start(["deskscreen", "--lock"])
+
+End
+
+'' deskscreen can lock: LightDM's login screen (dm-tool, XDG_SEAT_PATH set by LightDM at login) or xsecurelock
+Private Sub CanLock() As Boolean
+
+  If Env["XDG_SEAT_PATH"] And If System.Find("dm-tool") Then Return True
+  Return System.Find("xsecurelock") <> ""
 
 End

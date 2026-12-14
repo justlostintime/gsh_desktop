@@ -175,9 +175,11 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 - `bin/deskscreen` - the screensaver: after the idle time (MATE's session idle delay until set) it shows, on every
   screen above everything, nothing, a black screen, a dim clock that moves, or a slideshow of a folder of pictures; a
   key or the mouse ends it. Locking (on idle if set, `deskscreen --lock`, the menu's Lock, and before every sleep,
-  whatever starts it: it holds the sleep with a logind delay lock until the lock is up) is
-  xsecurelock's (`sudo apt install xsecurelock`): deskscreen starts it apart from itself, so the screen stays locked
-  even if deskscreen ends. It serves `org.freedesktop.ScreenSaver` and `org.mate.ScreenSaver` on D-Bus (Lock, Inhibit,
+  whatever starts it: it holds the sleep with a logind delay lock until the lock is up) is the login screen's
+  (LightDM's lock, `dm-tool lock`): the login screen comes up on a console of its own, so nothing of the session (the
+  compositor, a window that opens) can show over it. Without LightDM it is xsecurelock's (`sudo apt install
+  xsecurelock`), started apart from deskscreen, so the screen stays locked even if deskscreen ends; a compositor can
+  draw over xsecurelock (it shows "INCOMPATIBLE COMPOSITOR, PLEASE FIX!" then). It serves `org.freedesktop.ScreenSaver` and `org.mate.ScreenSaver` on D-Bus (Lock, Inhibit,
   GetActive...) in place of mate-screensaver (which runs only in the MATE session); it waits while a program inhibits idle or a window is full
   screen. `deskscreen --settings` (the panel's right click, or Screensaver under Preferences in the menu) opens the
   gsh Settings window's Screensaver page. `config/deskscreen.conf`.

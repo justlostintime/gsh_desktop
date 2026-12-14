@@ -1,8 +1,11 @@
 #!/usr/bin/env -S gsh -u --
 ' deskscreen: the screensaver of the gsh desktop. It watches how long the keyboard and mouse have been idle, then
 ' shows the screensaver on every screen: blank, a dim clock that drifts, or a slideshow of your pictures, or nothing.
-' A key or the mouse ends it. Locking, when asked, is xsecurelock's: a small locker built to fail safe, with the
-' system's password check (PAM); deskscreen only starts it.
+' A key or the mouse ends it. Locking, when asked, is the login screen's (LightDM's lock, `dm-tool lock`): the login
+' screen comes up on a console of its own, so nothing of the session (a compositor, a window that pops up) can be
+' drawn over it. Without LightDM it is xsecurelock's, a small locker built to fail safe (a compositor such as picom can
+' draw over it: "INCOMPATIBLE COMPOSITOR, PLEASE FIX!"). deskscreen only starts the lock; the password is checked by
+' the system (PAM).
 '
 ' Usage:  deskscreen [segment]          run it (at login): resident
 '         deskscreen --lock [segment]   lock the screen now
@@ -29,9 +32,10 @@
 '   Lock/OnSleep        lock before the computer sleeps, whatever starts the sleep (default True)
 '
 ' Before a sleep (suspend, hibernate: the menu, a key, systemctl) the screen is locked first: deskscreen holds a
-' "delay" lock of logind's (systemd-inhibit) and lets it go once xsecurelock is up, so nothing shows on waking.
+' "delay" lock of logind's (systemd-inhibit) and lets it go once the lock is up, so nothing shows on waking.
 '
-' Needs X11, gb.gtk3, gb.desktop.x11, gb.dbus, gb.settings, libXss; xsecurelock to lock.
+' Needs X11, gb.gtk3, gb.desktop.x11, gb.dbus, gb.settings, libXss; to lock, LightDM (dm-tool, and XDG_SEAT_PATH set
+' by it at login) or xsecurelock.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -109,6 +113,7 @@ Private $bWasActive As Boolean
 Private $iMateIdle As Integer = -1
 Private $hSleepWatch As DBusObserver                    ' logind's PrepareForSleep
 Private $hSleepHold As Process                          ' systemd-inhibit --mode=delay: the sleep waits for the lock
+Private $sSession As String                             ' logind's object of our session (its Active: our screen)
 
 
 Public Sub Main()
@@ -560,22 +565,43 @@ End
 
 ' ---------------------------------------------------------------- the lock
 
+'' LightDM's lock: its login screen on a console of its own (our session is then not the active one). Else
 '' xsecurelock covers the screens and asks for the password; it runs apart from us (setsid), so the screen stays
 '' locked even if deskscreen ends. Its pid is kept in a file, so a deskscreen started again knows it is locked
 Public Sub Lock()
 
   Dim aCmd As String[]
   Dim iOff As Integer = CInt($hConf["Saver/DisplayOffMinutes", 0])
+  Dim sBlank As String
+  Dim fStart As Float
 
   If Locked() Then Return
   HideSaver()
+  If LightDM() Then
+    Try Exec ["dm-tool", "lock"] Wait
+    If Error Then
+      Error "deskscreen: dm-tool lock: "; Error.Text
+    Else
+      fStart = Timer
+      While SessionActive() And Timer - fStart < 5      ' the login screen's console takes over
+        Wait 0.1
+      Wend
+      If Not SessionActive() Then
+        ActiveChanged()
+        Return
+      Endif
+      Error "deskscreen: dm-tool lock did not bring up the login screen: xsecurelock instead"
+    Endif
+  Endif
   If Not System.Find("xsecurelock") Then
-    Error "deskscreen: xsecurelock is not installed: cannot lock"
-    Try Exec ["notify-send", "-u", "critical", "-i", "dialog-error", "The screen is not locked", "xsecurelock is not installed: sudo apt install xsecurelock"]
+    Error "deskscreen: neither LightDM nor xsecurelock: cannot lock"
+    Try Exec ["notify-send", "-u", "critical", "-i", "dialog-error", "The screen is not locked", "No LightDM login screen and xsecurelock is not installed: sudo apt install xsecurelock"]
     Return
   Endif
+  sBlank = "-1"
+  If iOff > 0 Then sBlank = CStr(iOff * 60)
   aCmd = ["setsid", "-f", "sh", "-c", "echo $$ > \"$0\"; exec xsecurelock", $sLockFile]
-  aCmd.Insert(["env", "XSECURELOCK_SHOW_DATETIME=1", "XSECURELOCK_DATETIME_FORMAT=%A %-d %B %Y   %H:%M", "XSECURELOCK_PASSWORD_PROMPT=asterisks", "XSECURELOCK_SHOW_USERNAME=1", "XSECURELOCK_SHOW_HOSTNAME=1", "XSECURELOCK_BLANK_TIMEOUT=" & If(iOff > 0, CStr(iOff * 60), "-1")], 0)
+  aCmd.Insert(["env", "XSECURELOCK_SHOW_DATETIME=1", "XSECURELOCK_DATETIME_FORMAT=%A %-d %B %Y   %H:%M", "XSECURELOCK_PASSWORD_PROMPT=asterisks", "XSECURELOCK_SHOW_USERNAME=1", "XSECURELOCK_SHOW_HOSTNAME=1", "XSECURELOCK_BLANK_TIMEOUT=" & sBlank], 0)
   Try Exec aCmd Wait
   If Error Then
     Error "deskscreen: cannot lock: "; Error.Text
@@ -586,12 +612,12 @@ Public Sub Lock()
 
 End
 
-'' Hold the next sleep until the screen is locked (only with xsecurelock, and only while the lock is wanted). The
+'' Hold the next sleep until the screen is locked (only when it can lock, and only while the lock is wanted). The
 '' inner setpriv: the sleep command ends with systemd-inhibit, so the hold never outlives us
 Private Sub SleepHold()
 
   If $hSleepHold Then Return
-  If Not CBool($hConf["Lock/OnSleep", True]) Or If Not System.Find("xsecurelock") Then Return
+  If Not CBool($hConf["Lock/OnSleep", True]) Or If Not CanLock() Then Return
   Try $hSleepHold = Exec ["setpriv", "--pdeathsig", "TERM", "systemd-inhibit", "--what=sleep", "--who=gsh desktop screensaver", "--why=Locks the screen first", "--mode=delay", "setpriv", "--pdeathsig", "TERM", "sleep", "infinity"] As "SleepHold"
   If Error Then Error "deskscreen: cannot hold the sleep for the lock: "; Error.Text
 
@@ -620,7 +646,7 @@ Public Sub SleepWatch_Message()
   If $hSleepWatch.Message.Arguments.Count < 1 Then Return
   If $hSleepWatch.Message.Arguments[0] Then
     HideSaver()
-    If CBool($hConf["Lock/OnSleep", True]) And If System.Find("xsecurelock") And If Not Locked() Then
+    If CBool($hConf["Lock/OnSleep", True]) And If CanLock() And If Not Locked() Then
       Lock()
       fStart = Timer
       While Not Locked() And Timer - fStart < 2
@@ -635,17 +661,50 @@ Public Sub SleepWatch_Message()
 
 End
 
-'' xsecurelock runs: its pid from the file, alive and xsecurelock (or its auth helpers, which it becomes meanwhile)
+'' Locked: with LightDM, our session is not the active one (its login screen, or another user's session, is on the
+'' screen); else xsecurelock runs: its pid from the file, alive and xsecurelock (or its auth helpers, which it becomes
+'' meanwhile)
 Public Sub Locked() As Boolean
 
   Dim sPid, sCmd As String
 
+  If LightDM() And If Not SessionActive() Then Return True
   Try sPid = Trim(File.Load($sLockFile))
   If Not sPid Then Return False
   Try sCmd = File.Load("/proc" &/ sPid &/ "cmdline")
   If InStr(sCmd, "xsecurelock") Then Return True
   Try Kill $sLockFile
   Return False
+
+End
+
+'' LightDM's lock can be used: LightDM started the session (XDG_SEAT_PATH) and dm-tool is there
+Private Sub LightDM() As Boolean
+
+  If Not Env["XDG_SEAT_PATH"] Then Return False
+  Return System.Find("dm-tool") <> ""
+
+End
+
+Private Sub CanLock() As Boolean
+
+  If LightDM() Then Return True
+  Return System.Find("xsecurelock") <> ""
+
+End
+
+'' Our session is the one on the screen (logind's Active); True when logind cannot be asked, so that a failed
+'' question never counts as locked
+Private Sub SessionActive() As Boolean
+
+  Dim bActive As Boolean = True
+
+  If Not $sSession Then
+    Try $sSession = DBus["system://org.freedesktop.login1"]["/org/freedesktop/login1", "org.freedesktop.login1.Manager"].GetSession(Env["XDG_SESSION_ID"])
+    If Not $sSession Then $sSession = "/org/freedesktop/login1/session/auto"
+  Endif
+  Try bActive = DBus["system://org.freedesktop.login1"][$sSession, "org.freedesktop.login1.Session"].Active
+  Return bActive
 
 End
 

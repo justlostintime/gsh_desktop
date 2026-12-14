@@ -108,4 +108,4 @@ echo "log out and choose \"gsh desktop\" or \"MATE\" at the login screen; the wi
 command -v xrandr > /dev/null || echo "note: the Displays page of gsh Settings and the screen layout need xrandr: sudo apt install x11-xserver-utils"
 command -v picom > /dev/null || echo "note: the gsh desktop's compositor is picom: sudo apt install picom"
 command -v glxinfo > /dev/null || echo "note: the compositor checks for software OpenGL with glxinfo: sudo apt install mesa-utils"
-command -v xsecurelock > /dev/null || echo "note: the gsh desktop locks the screen with xsecurelock: sudo apt install xsecurelock"
+command -v dm-tool > /dev/null || command -v xsecurelock > /dev/null || echo "note: without LightDM's login screen the gsh desktop locks the screen with xsecurelock: sudo apt install xsecurelock"
