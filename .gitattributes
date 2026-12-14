@@ -1,0 +1,6 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+# The programs, gsh Settings' pages and desksettings' plugins are Gambas scripts without a file extension. GitHub's
+# language list has no Gambas: they are shown and counted as BASIC.
+bin/*                   linguist-language=BASIC
+share/deskprefs/*       linguist-language=BASIC
+share/desksettings/*    linguist-language=BASIC
