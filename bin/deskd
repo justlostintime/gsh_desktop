@@ -26,7 +26,7 @@
 '
 ' Variables, kept up to date while deskd runs and freed when it ends:
 '   deskwindows        Collection: window id -> Collection of title, desktop, x, y, w, h, minimized, maximized,
-'                      fullscreen. Windows with skip taskbar set (the desktop, panels) are left out
+'                      fullscreen. Windows with skip taskbar set, docks (panels) and the desktop are left out
 '   deskactive         id of the active window, "" when none; deskactivetitle its title
 '   deskworkspace      the current workspace, from 0; deskworkspaces how many there are
 '   desktheme          dark or light: the color-scheme the desktop portal reports (org.gnome.desktop.interface
@@ -462,6 +462,17 @@ Public Sub Rescan_Timer()
 End
 
 '' Read the desktop, publish it, and with bEvents raise an event for each difference from the last scan
+'' A panel or the desktop window (_NET_WM_WINDOW_TYPE dock or desktop): never in the window list
+Private Sub IsDockOrDesktop(iId As Integer) As Boolean
+
+  Dim aTypes As String[]
+
+  Try aTypes = X11.GetWindowProperty(iId, "_NET_WM_WINDOW_TYPE")
+  If Not aTypes Then Return False
+  Return aTypes.Exist("_NET_WM_WINDOW_TYPE_DOCK") Or aTypes.Exist("_NET_WM_WINDOW_TYPE_DESKTOP")
+
+End
+
 Private Sub ReadDesktop(bEvents As Boolean)
 
   Dim cNow As New Collection
@@ -477,6 +488,7 @@ Private Sub ReadDesktop(bEvents As Boolean)
     Try hWin.Refresh()
     If Error Then Continue                              ' closed while we looked
     If hWin.SkipTaskbar Then Continue
+    If IsDockOrDesktop(hWin.Id) Then Continue           ' even when its window manager lost its skip taskbar
     cWin = New Collection
     cWin["title"] = Title(hWin)
     cWin["desktop"] = hWin.Desktop
