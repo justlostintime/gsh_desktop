@@ -1584,6 +1584,7 @@ Private Sub Resize(iSize As Integer)
     $cPlaces[hItem.Name] = Key(aRect[0] + Margin + iCol * $iCellW, aRect[1] + Margin + iRow * $iCellH)
   Next
   $cIcons = New Collection                              ' the icons again at the new size
+  $aIconDirs = Null                                     ' (the folders nearest that size first)
   Reload()
 
 End
@@ -1828,7 +1829,7 @@ End
 '' An icon of the theme by name, or a file, $iIconSize square at most
 Private Sub Icon(sIcon As String) As Image
 
-  Dim sPath, sDir, sExt, sKey As String
+  Dim sPath, sDir, sExt, sName, sKey As String
   Dim hImage As Image
 
   If Not sIcon Then Return Null
@@ -1839,13 +1840,16 @@ Private Sub Icon(sIcon As String) As Image
     sPath = sIcon
   Else
     If sIcon Ends ".png" Or If sIcon Ends ".svg" Or If sIcon Ends ".xpm" Then sIcon = Left(sIcon, -4)
-    If Not $aIconDirs Then $aIconDirs = ThemeDirs(["48x48/places", "places/48", "scalable/places", "48x48/apps", "apps/48", "scalable/apps", "48x48/mimetypes", "mimetypes/48", "scalable/mimetypes", "48x48/devices", "devices/48", "scalable/devices", "48x48/status", "status/48", "scalable/status", "64x64/apps", "128x128/apps", "256x256/apps", "64x64/places", "64x64/mimetypes", "32x32/apps", "apps/32", "32x32/places", "32x32/mimetypes", "mimetypes/32", "24x24/apps", "apps/24", "24x24/mimetypes", "mimetypes/24", "16x16/mimetypes", "mimetypes/16"])
-    For Each sDir In $aIconDirs
-      For Each sExt In ["svg", "png", "xpm"]
-        If Exist(sDir &/ sIcon & "." & sExt) Then
-          sPath = sDir &/ sIcon & "." & sExt
-          Break
-        Endif
+    If Not $aIconDirs Then $aIconDirs = ThemeDirs($iIconSize)
+    For Each sName In [sIcon, sIcon & "-symbolic"]       ' a theme with only the symbolic one (Adwaita's status icons)
+      For Each sDir In $aIconDirs
+        For Each sExt In ["svg", "png", "xpm"]
+          If Exist(sDir &/ sName & "." & sExt) Then
+            sPath = sDir &/ sName & "." & sExt
+            Break
+          Endif
+        Next
+        If sPath Then Break
       Next
       If sPath Then Break
     Next
@@ -1853,6 +1857,7 @@ Private Sub Icon(sIcon As String) As Image
   If sPath Then
     Try hImage = Image.Load(sPath)
     If hImage And If hImage.Width <> $iIconSize Or hImage.Height <> $iIconSize Then hImage = hImage.Stretch($iIconSize, $iIconSize)
+    If hImage And If sPath Like "*-symbolic.*" Then hImage = Tinted(hImage, Colours()[1])
   Endif
   $cIcons[sKey] = hImage
   Return hImage
@@ -1904,23 +1909,101 @@ Private Sub IconBases() As String[]
 
 End
 
-Private Sub ThemeDirs(aSubs As String[]) As String[]
+Private Sub ThemeDirs(iSize As Integer, Optional bNoPixmaps As Boolean) As String[]
 
   Dim aDirs As New String[]
   Dim aBases As String[] = IconBases()
-  Dim sTheme, sSub, sBase As String
+  Dim sTheme, sBase, sIndex, sSub As String
 
   For Each sTheme In Themes()
-    For Each sSub In aSubs
-      For Each sBase In aBases
+    sIndex = ""
+    For Each sBase In aBases                            ' the theme's index.theme: the first one found
+      If Exist(sBase &/ sTheme &/ "index.theme") Then
+        sIndex = sBase &/ sTheme &/ "index.theme"
+        Break
+      Endif
+    Next
+    If Not sIndex Then Continue
+    For Each sSub In ThemeFolders(sIndex, iSize)
+      For Each sBase In aBases                          ' a theme's folders may be in several places
         If IsDir(sBase &/ sTheme &/ sSub) Then aDirs.Add(sBase &/ sTheme &/ sSub)
       Next
     Next
   Next
+  If bNoPixmaps Then Return aDirs
   For Each sBase In Split(If(Env["XDG_DATA_DIRS"], Env["XDG_DATA_DIRS"], "/usr/share"), ":", "", True)
     If IsDir(sBase &/ "pixmaps") Then aDirs.Add(sBase &/ "pixmaps")
   Next
   Return aDirs
+
+End
+
+'' A theme's folders as its index.theme lists them (Directories=), the nearest to iSize pixels first (as the icon
+'' theme spec measures it: Fixed by its Size, Scalable between MinSize and MaxSize, Threshold within Threshold of its
+'' Size), in the file's order when equally near; folders for a screen scale above 1 are left out
+Private Sub ThemeFolders(sIndex As String, iSize As Integer) As String[]
+
+  Dim cKeys As New Collection
+  Dim aDirs, aSorted As New String[]
+  Dim sLine, sSection, sDir, sType As String
+  Dim iDir, iMin, iMax, iDist, i As Integer
+
+  For Each sLine In Split(File.Load(sIndex), "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" And If sLine Ends "]" Then
+      sSection = Mid(sLine, 2, Len(sLine) - 2)
+    Else If InStr(sLine, "=") Then
+      If sSection = "Icon Theme" And If Left(sLine, InStr(sLine, "=") - 1) = "Directories" Then
+        aDirs = Split(Mid(sLine, InStr(sLine, "=") + 1), ",", "", True)
+      Else
+        cKeys[sSection & "\t" & Trim(Left(sLine, InStr(sLine, "=") - 1))] = Trim(Mid(sLine, InStr(sLine, "=") + 1))
+      Endif
+    Endif
+  Next
+  For i = 0 To aDirs.Max
+    sDir = Trim(aDirs[i])
+    If Not sDir Then Continue
+    If cKeys.Exist(sDir & "\tScale") And If Val(cKeys[sDir & "\tScale"]) > 1 Then Continue
+    iDir = 0
+    If cKeys.Exist(sDir & "\tSize") Then Try iDir = CInt(Val(cKeys[sDir & "\tSize"]))
+    sType = "Threshold"
+    If cKeys.Exist(sDir & "\tType") Then sType = cKeys[sDir & "\tType"]
+    If sType = "Fixed" Then
+      iDist = Abs(iDir - iSize)
+    Else If sType = "Scalable" Then
+      iMin = iDir
+      iMax = iDir
+      If cKeys.Exist(sDir & "\tMinSize") Then Try iMin = CInt(Val(cKeys[sDir & "\tMinSize"]))
+      If cKeys.Exist(sDir & "\tMaxSize") Then Try iMax = CInt(Val(cKeys[sDir & "\tMaxSize"]))
+      iDist = 0
+      If iSize < iMin Then iDist = iMin - iSize
+      If iSize > iMax Then iDist = iSize - iMax
+    Else
+      iMin = 2
+      If cKeys.Exist(sDir & "\tThreshold") Then Try iMin = CInt(Val(cKeys[sDir & "\tThreshold"]))
+      iDist = Max(0, Abs(iDir - iSize) - iMin)
+    Endif
+    aSorted.Add(Format(Min(iDist, 99999), "00000") & Format(i, "00000") & sDir)
+  Next
+  aSorted.Sort()
+  For i = 0 To aSorted.Max
+    aSorted[i] = Mid(aSorted[i], 11)
+  Next
+  Return aSorted
+
+End
+
+'' A symbolic icon (one colour, drawn for any background) in the colour of the text
+Private Sub Tinted(hImage As Image, iColour As Integer) As Image
+
+  Dim x, y As Integer
+
+  For y = 0 To hImage.Height - 1
+    For x = 0 To hImage.Width - 1
+      hImage[x, y] = Color.SetAlpha(iColour, Color.GetAlpha(hImage[x, y]))
+    Next
+  Next
+  Return hImage
 
 End
 

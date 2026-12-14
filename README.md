@@ -11,7 +11,7 @@ nothing of MATE's. MATE's settings (theme, keys, mouse, screens) are shared by t
 
 Needs [gsh](https://github.com/justlostintime/gsh) 1.8.5 (revision 15 or later) with the shmmem library,
 Gambas 3 with gb.gtk3, gb.desktop, gb.desktop.x11 and gb.dbus, libxcb, xrandr (x11-xserver-utils), and an X11
-session (Wayland is refused). The compositor is picom (`sudo apt install picom`).
+session (Wayland is refused). The compositor is picom (`sudo apt install picom mesa-utils`).
 Install with `./install.sh`, remove with `./install.sh --uninstall`. The login screen's choice needs root:
 install.sh prints the two `sudo` commands (the session file, and the gsh logo as its icon on Linux Mint's login
 screen); log out and choose "gsh desktop".
@@ -277,7 +277,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   settings). Each is the gsh desktop's own startup entry (OnlyShowIn=GSH) running the same program as the system's.
 - `share/gsh-compositor.desktop` - the compositor: picom, the maintained successor of compton (which MATE runs
   through Linux Mint's window manager launcher), `picom --backend glx --vsync`: windows and videos drawn without
-  tearing. Without a config file it adds no shadows or fading, as MATE's compton; `~/.config/picom.conf` can.
+  tearing. When OpenGL is drawn in software (`glxinfo -B` names llvmpipe, softpipe or swrast: a virtual machine, no
+  graphics driver) it runs `picom --backend xrender`: picom on software OpenGL made the whole desktop slow and left
+  windows unpainted. Without a config file it adds no shadows or fading, as MATE's compton; `~/.config/picom.conf` can.
   Started again if it crashes.
 - `share/xdg-desktop-portal/gsh-portals.conf` - which portals answer for the desktop name `GSH` (file dialogs,
   settings, secrets): the same as MATE's. Installed to `~/.config/xdg-desktop-portal`.

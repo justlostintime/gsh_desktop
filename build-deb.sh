@@ -75,7 +75,7 @@ Section: x11
 Priority: optional
 Homepage: https://github.com/justlostintime/gsh_desktop
 Installed-Size: $(du -sk "$ROOT/usr" "$ROOT/etc" | awk '{s += $1} END {print s}')
-Depends: gsh (>= 1.8.5), $GAMBAS, x11-xserver-utils, xinput, dconf-cli, libglib2.0-bin, pulseaudio-utils,
+Depends: gsh (>= 1.8.5), $GAMBAS, x11-xserver-utils, xinput, mesa-utils, dconf-cli, libglib2.0-bin, pulseaudio-utils,
  network-manager, udisks2, polkitd, util-linux, curl, systemd, picom, xsecurelock, libx11-6, libxft2, libxrandr2,
  libxss1, libdbus-1-3, mate-desktop-common, marco-common, mate-settings-daemon-common, mate-control-center-common
 Description: the gsh desktop: an X11 desktop written as gsh scripts

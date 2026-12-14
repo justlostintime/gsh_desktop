@@ -1,12 +1,14 @@
 # gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
 # The compositor of the gsh desktop: picom (the maintained successor of compton, which MATE uses through Linux Mint's
 # window manager launcher), drawing through OpenGL in step with the screen, so windows and videos do not tear.
+# When OpenGL is drawn in software (glxinfo names llvmpipe, softpipe or swrast: a virtual machine, no graphics
+# driver), picom draws with XRender instead: picom on software OpenGL made everything slow and left windows unpainted.
 # Without a config file it adds no shadows or fading, as MATE's compton here; ~/.config/picom.conf can change that
 [Desktop Entry]
 Type=Application
 Name=gsh desktop compositor
 Comment=Draws the windows without tearing (picom)
-Exec=picom --backend glx --vsync
+Exec=sh -c "if glxinfo -B 2>/dev/null | grep -qiE 'llvmpipe|softpipe|swrast'; then exec picom --backend xrender; else exec picom --backend glx --vsync; fi"
 TryExec=picom
 Icon=preferences-desktop
 Terminal=false
