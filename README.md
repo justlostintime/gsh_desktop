@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.5). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.6). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. The login screen's
   choice needs root: install.sh prints the two `sudo` commands (the session file, and the gsh logo as its icon on
@@ -28,9 +28,11 @@ Two ways to install:
 
 Then log out and choose "gsh desktop". Use one way, not both: a copy in `~/.local/bin` comes first in your PATH.
 
-> ⚠️ **The first login takes a few minutes: please be patient.** The screen can stay blank for up to 3 minutes
-> (longer on a slow computer) while Gambas compiles every part of the desktop, once. Nothing has crashed: leave it
-> alone until the panel appears. Later logins take a few seconds; after an upgrade the changed parts compile again.
+> ⚠️ **The first login takes longer: please be patient.** Gambas compiles the desktop's shared library and every
+> part once, about half a minute (33 s in a 2-processor VM; longer on a slow computer). The start-up screen shows it:
+> the gsh logo, a note that this is the first start, and an icon for each part that lights up as the part comes to
+> life. Nothing has crashed: leave it alone until the panel appears. Later logins take a few seconds; after an
+> upgrade the changed parts compile again.
 
 Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 
@@ -267,8 +269,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   the colour mode, with buttons drawn as lines. Log: `~/.gshdesktop/deskwm.log`
   (every key used, every window taken and let go, errors with the event that caused them).
 - `bin/desksession` - the gsh desktop's session manager, in place of mate-session (the login screen's "gsh desktop").
-  It starts the session's programs in mate-session's phases: Initialization (the keyring...), WindowManager (it waits
-  until the window manager has registered, at most 10 s), Panel, Desktop, Application. The programs are the
+  It starts deskstart first and the rest once deskstart says the shared library is ready (or ends, or after 5
+  minutes). Before that it makes the X name `_NET_SUPPORTED` (on a fresh X server gb.gtk3 reads it before any window
+  manager has made it, and GTK ends the program on the X error). Then it starts the session's programs in
+  mate-session's phases: Initialization (the keyring...), WindowManager (it waits until the window manager has registered, at most 10 s), Panel, Desktop, Application. The programs are the
   startup entries for the desktop name `GSH` (`~/.config/autostart` first, then `/etc/xdg/autostart`; OnlyShowIn and
   NotShowIn, Hidden, TryExec, AutostartCondition), less those in `Session/Skip` (`config/desksession.conf`, default
   `nm-applet.desktop,picom.desktop`: nm-applet's entry is for every desktop but KDE and GNOME, and the panel's network
@@ -287,6 +291,15 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   also when the keyring still runs from the last login. Qt programs are told to take the GTK theme
   (`QT_QPA_PLATFORMTHEME=gtk3`: they do so by themselves only in desktops they know). Log:
   `~/.gshdesktop/desksession.log`.
+- `bin/deskstart` - the start-up screen, started by desksession before any other part. It compiles the shared library
+  the parts use (Gambas's JIT, once: about half a minute at a first login, a moment later on), so the parts do not
+  all compile it at once, then tells desksession to go on. Over the primary screen (dark, the gsh logo): a spinner
+  while the library compiles, with a note at a first start that it can take a few minutes, then a row of icons, one
+  per part, grey until the part's pid file appears, then bright. It closes when all are up; a click hides it (the
+  desktop still starts); after 10 minutes it gives up and a notification names the parts missing. Shown only when
+  the start takes more than a second. `deskstart --demo` shows it without starting anything. Problems only:
+  `~/.gshdesktop/deskstart.log`. The compile options cannot be lowered to save time: they are part of the cached
+  file's name, so the parts would compile it again.
 - `bin/gsh_assets` - the parts of the gsh desktop, from an icon in the panel's tray (the gsh logo with an orange
   dot). A click opens a list of the desktop's programs, gsh Settings' pages and desksettings' plugins, each with the
   file in use (the installed one, or your copy) and what it is. A double click opens the file in an editor (Gambas
@@ -359,8 +372,8 @@ Everything the desktop keeps is in `~/.gshdesktop`:
 - `deskd.log` - deskd's log: start, stop, failures and handler errors, with `-v` the events too. Started at
   login, all of deskd's output goes there. Over 1 MB it is moved to `deskd.log.1` when deskd starts.
   `deskd -l` prints its path.
-- `deskwm.log`, `desksession.log`, `desksettings.log` (its plugins too), `deskpolkit.log`, `deskpanel.log` - the
-  other programs' logs.
+- `deskwm.log`, `desksession.log`, `desksettings.log` (its plugins too), `deskpolkit.log`, `deskpanel.log`,
+  `deskstart.log` (problems only) - the other programs' logs.
 
 One switch for every log, `Log/Level` in `config/desktop.conf`, read again when the file changes (no restart):
 
@@ -454,6 +467,8 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
 - The gsh logo background at a first login: seen at a first login in a fresh Linux Mint 22.3 VM.
 - The lock (LightDM's login screen): tried in the VM (the menu's Lock; a window opened while locked stayed hidden;
   the idle lock; locked before a suspend) and on the real desktop (a suspend).
+- The start-up screen: seen at a first login in the VM (caches emptied): the library compiled in 26 s, all parts up
+  33 s after the login (before: over 2 minutes of blank screen, 8 parts compiling the library at once).
 - Packaged by `build-deb.sh` (separate from the gsh package); installed and run in a Linux Mint 22.3 MATE VM.
 
 
