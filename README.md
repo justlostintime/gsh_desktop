@@ -432,10 +432,11 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
 - desksession: tested on a private D-Bus (phases, entry filtering, delays, restarts, registration, inhibitors taken,
   released and dropped with their program, logout asked, told and stopped, a refusal, a forced logout); the gsh
   desktop's session manager since 2026-12-13, logins and logouts from the menu by the user (everything up in 5 s,
-  no mate-session). Restart, Shut Down and the power button's box under desksession not yet tried.
+  no mate-session). Restart, Shut Down (the menu's) and the power button's box (Cancel) under desksession tried in
+  the VM.
 - deskpolkit: tested as the agent of one test process (polkit's call received, a password accepted, a withdrawn
   request closing the box, Cancel refusing, `-q`), then as the session's agent from a login: Synaptic's password
-  asked and accepted. A wrong password's second try not yet tried by the user.
+  asked and accepted; a wrong password, then the right one, tried in the VM.
 - automount: the stick in use here mounted at a restart (no notification) and when plugged in (opened, the
   notification's Eject unmounted and powered it off). gsh Settings: the Drives page tried by the user; a change
   there reaches the running plugin (Open ticked, the stick plugged in: it opened). Every page opened on the live
@@ -445,7 +446,9 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
   colours) tried by the user.
 - The panel no longer lists itself (deskwm keeps a dock's state when it takes it again; deskd leaves docks and the
   desktop out of the window list): confirmed by the user.
-- The gsh logo background at a first login: not yet seen at a real first login (the VM test).
+- The gsh logo background at a first login: seen at a first login in a fresh Linux Mint 22.3 VM.
+- The lock (LightDM's login screen): tried in the VM (the menu's Lock; a window opened while locked stayed hidden;
+  the idle lock; locked before a suspend) and on the real desktop (a suspend).
 - Packaged by `build-deb.sh` (separate from the gsh package); installed and run in a Linux Mint 22.3 MATE VM.
 
 

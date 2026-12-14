@@ -1,0 +1,3 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+# built packages (build-deb.sh)
+*.deb
