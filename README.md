@@ -15,8 +15,9 @@ an X11 session (Wayland is refused). The compositor is picom (`sudo apt install 
 
 Two ways to install:
 
-- **A Debian package, for every user of the computer:** `./build-deb.sh 0.1.2` builds
-  `gsh-desktop_0.1.2_all.deb`; `sudo apt install ./gsh-desktop_0.1.2_all.deb` installs it with everything it needs:
+- **A Debian package, for every user of the computer:** `./build-deb.sh` builds `gsh-desktop_<version>_all.deb`
+  (the version is in the file `VERSION`, now 0.1.2); `sudo apt install ./gsh-desktop_$(cat VERSION)_all.deb`
+  installs it with everything it needs:
   gsh from its [PPA](https://github.com/justlostintime/ppa) and Gambas 3.22 from the openSUSE build service
   (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources first (see the
   [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). Tested on a fresh Linux Mint 22.3 MATE.
@@ -308,7 +309,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   never start in the gsh desktop. `install.sh --uninstall` stops the programs and removes the files, and prints the
   `sudo rm` for the login screen's files. The installed programs are copies: install again after a change.
 - `build-deb.sh [version]` - builds the Debian package `gsh-desktop_<version>_all.deb` (the version: the argument,
-  else the file `VERSION`): the programs in `/usr/bin`, gsh Settings' pages and desksettings' plugins in
+  else the file `VERSION`, now 0.1.2): the programs in `/usr/bin`, gsh Settings' pages and desksettings' plugins in
   `/usr/share/gsh-desktop`, the startup entries in `/etc/xdg/autostart` (each `OnlyShowIn=GSH`), the menu entries,
   the login screen's choice and its gsh logo, the icon and the portal settings. It depends on gsh (1.8.5 or later,
   its PPA), Gambas 3.22 or later and the components the desktop uses, the tools it runs (xrandr, xinput, dconf,
