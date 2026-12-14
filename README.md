@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.6). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.7). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. The login screen's
   choice needs root: install.sh prints the two `sudo` commands (the session file, and the gsh logo as its icon on
@@ -29,9 +29,9 @@ Two ways to install:
 Then log out and choose "gsh desktop". Use one way, not both: a copy in `~/.local/bin` comes first in your PATH.
 
 > ⚠️ **The first login takes longer: please be patient.** Gambas compiles the desktop's shared library and every
-> part once, about half a minute (33 s in a 2-processor VM; longer on a slow computer). The start-up screen shows it:
-> the gsh logo, a note that this is the first start, and an icon for each part that lights up as the part comes to
-> life. Nothing has crashed: leave it alone until the panel appears. Later logins take a few seconds; after an
+> part once, about half a minute (40 s in a 2-processor VM; longer on a slow computer). The gsh logo shows within a
+> moment of the login, then the start-up screen: a note that this is the first start, and an icon for each part that
+> lights up as the part comes to life. Nothing has crashed: leave it alone until the panel appears. Later logins take a few seconds; after an
 > upgrade the changed parts compile again.
 
 Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
@@ -268,6 +268,15 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   xfwm4 pictures), the title centred when the theme centres it, its line along the top. What a theme lacks follows
   the colour mode, with buttons drawn as lines. Log: `~/.gshdesktop/deskwm.log`
   (every key used, every window taken and let go, errors with the event that caused them).
+- `bin/deskgo` - the login screen's command for "gsh desktop" (a shell script): it starts desksplash, then becomes
+  desksession.
+- `share/desksplash` - the first picture at login (the gsh logo, "Starting the gsh desktop"), within a moment: gsh
+  needs some seconds to compile its own parts the first time, before any gsh script runs. A small Gambas program in
+  plain Xlib and Xft, compiled at install time for the Gambas installed there (the package's postinst into
+  `/usr/share/gsh-desktop/desksplash.gambas`, install.sh into `~/.local/share/gsh-desktop`; both need
+  gambas3-dev-tools) and run by gbr3. It makes the X name `_NET_SUPPORTED` and keeps its connection, so the GTK
+  programs after it can start on the fresh X server. deskstart ends it once its own screen is up; it also ends by
+  itself when the panel is up, after 5 minutes, or on a click.
 - `bin/desksession` - the gsh desktop's session manager, in place of mate-session (the login screen's "gsh desktop").
   It starts deskstart first and the rest once deskstart says the shared library is ready (or ends, or after 5
   minutes). Before that it makes the X name `_NET_SUPPORTED` (on a fresh X server gb.gtk3 reads it before any window
@@ -295,7 +304,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   the parts use (Gambas's JIT, once: about half a minute at a first login, a moment later on), so the parts do not
   all compile it at once, then tells desksession to go on. Over the primary screen (dark, the gsh logo): a spinner
   while the library compiles, with a note at a first start that it can take a few minutes, then a row of icons, one
-  per part, grey until the part's pid file appears, then bright. It closes when all are up; a click hides it (the
+  per part, grey until the part's pid file appears, then bright. It ends desksplash once it is shown, and follows a
+  change of the screens' size (the saved layout is set at login). It closes when all are up; a click hides it (the
   desktop still starts); after 10 minutes it gives up and a notification names the parts missing. Shown only when
   the start takes more than a second. `deskstart --demo` shows it without starting anything. Problems only:
   `~/.gshdesktop/deskstart.log`. The compile options cannot be lowered to save time: they are part of the cached
@@ -469,6 +479,8 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
   the idle lock; locked before a suspend) and on the real desktop (a suspend).
 - The start-up screen: seen at a first login in the VM (caches emptied): the library compiled in 26 s, all parts up
   33 s after the login (before: over 2 minutes of blank screen, 8 parts compiling the library at once).
+- desksplash (0.1.7 package in the VM, caches emptied): the logo within a moment of the login (before: 10 s of black
+  screen while gsh compiled itself), then the start-up screen, all parts up 40 s after the login.
 - Packaged by `build-deb.sh` (separate from the gsh package); installed and run in a Linux Mint 22.3 MATE VM.
 
 
