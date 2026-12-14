@@ -63,7 +63,7 @@ EOF
 chmod 644 "$ROOT"/etc/xdg/autostart/* "$ROOT"/usr/share/applications/* "$ROOT/usr/share/doc/$NAME/copyright"
 
 GAMBAS="gambas3-runtime (>= 3.22)"
-for c in gtk3 form form-editor gui-trayicon desktop desktop-x11 settings dbus signal image image-io xml util-web inotify pcre highlight; do
+for c in gtk3 form form-editor desktop desktop-x11 settings dbus signal image image-io xml util-web inotify pcre highlight; do
     GAMBAS="$GAMBAS, gambas3-gb-$c (>= 3.22)"
 done
 cat > "$ROOT/DEBIAN/control" <<EOF
