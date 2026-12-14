@@ -166,6 +166,7 @@ Private $sOwnOut As String                              ' its output so far
 Private $sOwnCheck As String                            ' its answer: "" (none yet), online, portal, none
 Private $aCheckUri As String[]                          ' NetworkManager's check address and expected answer
 Private $fNetHidden As Float
+Private $hNetLeft As Timer                              ' a moment after the pop-up says it lost the focus: did it?
 Private $iNetButton As Integer
 Private $bNetAsking As Boolean                          ' a question of ours is open: the pop-up does not close for it
 Private $hNetPass As TextBox
@@ -3346,9 +3347,30 @@ Public Sub NetRescan_Timer()
 
 End
 
+'' Gambas says the pop-up is no longer active also when its rows are made again while it is open (the control with
+'' the focus is deleted: the internet check's answer comes a moment after it opens): it closes only when the window
+'' manager made another window active
 Public Sub NetWin_Deactivate()
 
   If $bNetAsking Then Return                            ' our own question took the focus
+  If Not $hNetLeft Then
+    $hNetLeft = New Timer As "NetLeft"
+    $hNetLeft.Delay = 150
+  Endif
+  $hNetLeft.Restart()
+
+End
+
+Public Sub NetLeft_Timer()
+
+  Dim aActive As Integer[]
+  Dim iActive As Integer
+
+  $hNetLeft.Stop()
+  If Not $hNetWin Or If Not $hNetWin.Visible Or If $bNetAsking Then Return
+  Try aActive = X11.GetWindowProperty(X11.RootWindow, "_NET_ACTIVE_WINDOW")
+  If aActive And If aActive.Count Then iActive = aActive[0]
+  If iActive = $hNetWin.Handle Then Return             ' still the active window: only its rows were made again
   $hNetWin.Hide()
   $fNetHidden = Timer
 
