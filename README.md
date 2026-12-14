@@ -223,8 +223,11 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `deskpolkit --process PID` is the agent of that one process only, for tests. When another agent has the session
   it says so and ends. Log: `~/.gshdesktop/deskpolkit.log` (each request's action and program, how it ended).
 - `bin/deskicons` - the desktop: one window under all others across every screen, with the background (MATE's
-  background settings: colour, picture and how it is placed; any screen can have a picture of its own, by its
-  connector: `Picture/<connector>` (a file, or `none`: the colour) and `Placed/<connector>` (default stretched) in
+  background settings: colour, picture and how it is placed; or the gsh logo, 3 inches wide (measured from the
+  monitor's own size) in the middle of each screen on the background colour: `Picture/Default="gsh"`, which
+  deskicons writes at a user's first login (when `config/deskicons.conf` does not exist yet), so a new user sees the
+  logo; any screen can have a picture of its own, by its
+  connector: `Picture/<connector>` (a file, `gsh`: the logo, or `none`: the colour) and `Placed/<connector>` (default stretched) in
   `config/deskicons.conf`, set on gsh Settings' Appearance page) and an icon for each file of your Desktop folder,
   plus Computer, Home, Network and Trash. It replaces caja's desktop (turned off in MATE's settings,
   `show-desktop-icons`). Icons sit on a grid and never under a panel: the space docks reserve is kept free, and an icon that
@@ -277,6 +280,17 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   also when the keyring still runs from the last login. Qt programs are told to take the GTK theme
   (`QT_QPA_PLATFORMTHEME=gtk3`: they do so by themselves only in desktops they know). Log:
   `~/.gshdesktop/desksession.log`.
+- `bin/gsh_assets` - the parts of the gsh desktop, from an icon in the panel's tray (the gsh logo with an orange
+  dot). A click opens a list of the desktop's programs, gsh Settings' pages and desksettings' plugins, each with the
+  file in use (the installed one, or your copy) and what it is. A double click opens the file in an editor (Gambas
+  colours, dark in the dark mode): **Save local copy** (Ctrl+S) saves your copy where it is found first, a program
+  in `~/.local/bin` (before `/usr/bin` in the PATH), a page in `~/.gshdesktop/prefs`, a plugin in
+  `~/.gshdesktop/plugins`; the installed files are never changed (with install.sh the programs are in
+  `~/.local/bin` themselves, so saving a program there replaces it). **Check** compiles the text as it is and lists
+  the compiler's messages (a double click goes to the line). **Use installed** deletes your copy (asks first).
+  **Restart it** stops a running program and starts it again with the file now in use. Closing with changes asks:
+  save and close, close without saving, or cancel. The icon's menu: show the list, start with the desktop or not,
+  quit. `gsh_assets --show` opens the list, `gsh_assets -q` stops it.
 - `share/xsessions/gshdesktop.desktop` - the "gsh desktop" choice at the login screen (it starts desksession;
   its desktop name `GSH`),
   installed by root to `/usr/share/xsessions`; `share/icons/gsh-desktop.svg` is its icon there, installed to
@@ -300,6 +314,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 - `share/gsh-deskpanel.desktop` - starts the panel at login, after 4 s.
 - `share/gsh-desklaunch.desktop` - starts the launcher hidden at login, after 5 s.
 - `share/gsh-desknotify.desktop` - starts the notification pop-ups at login, after 1 s.
+- `share/gsh-assets.desktop` - starts gsh_assets' icon at login, after 6 s.
 - `share/gsh-deskd.desktop` - the autostart entry: deskd starts at login, 2 s after the session, once the window
   manager runs.
 - `install.sh` - copies `bin/*` to `~/.local/bin`, the autostart entries to `~/.config/autostart`, the session
@@ -424,7 +439,12 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
   there reaches the running plugin (Open ticked, the stick plugged in: it opened). Every page opened on the live
   desktop and checked against the settings before and after (opening a page changes nothing); the Shortcuts
   page's key capture, the menu's Settings row, the per-screen background and the colour pop-up tried by the user.
-- Not packaged yet, and not part of the gsh package.
+- gsh_assets: the icon, the list and the editor (opening, changing, closing with and without saving, the dark
+  colours) tried by the user.
+- The panel no longer lists itself (deskwm keeps a dock's state when it takes it again; deskd leaves docks and the
+  desktop out of the window list): confirmed by the user.
+- The gsh logo background at a first login: not yet seen at a real first login (the VM test).
+- Packaged by `build-deb.sh` (separate from the gsh package); installed and run in a Linux Mint 22.3 MATE VM.
 
 
 ## License
