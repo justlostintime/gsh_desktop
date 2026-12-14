@@ -785,6 +785,7 @@ Private Sub PropertyNotify(iWin As Long, iAtom As Long)
 
   Dim hClient As Client
   Dim sName, sKind As String
+  Dim aState As Long[]
 
   If iWin = $iRoot Then Return
   If Not $cClients.Exist(CStr(iWin)) Then Return
@@ -808,7 +809,9 @@ Private Sub PropertyNotify(iWin As Long, iAtom As Long)
       ReadKind(hClient)
       If (sKind = "dock" Or sKind = "desktop") <> (hClient.Kind = "dock" Or hClient.Kind = "desktop") Then
         Note("type of " & Hex$(iWin) & " now " & hClient.Kind & ": taken again")
+        aState = GetLongs(iWin, Atom("_NET_WM_STATE"))  ' kept: letting go deletes it, and the panel's skip taskbar went with it
         Unmanage(hClient, False)
+        If aState And If aState.Count Then SetLongs(iWin, Atom("_NET_WM_STATE"), Atom("ATOM"), aState)
         Manage(iWin, False)
       Endif
     Case "WM_TRANSIENT_FOR"
