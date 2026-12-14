@@ -15,12 +15,13 @@ an X11 session (Wayland is refused). The compositor is picom (`sudo apt install 
 
 Two ways to install:
 
-- **A Debian package, for every user of the computer:** `./build-deb.sh` builds `gsh-desktop_<version>_all.deb`
-  (the version is in the file `VERSION`, now 0.1.2); `sudo apt install ./gsh-desktop_$(cat VERSION)_all.deb`
-  installs it with everything it needs:
-  gsh from its [PPA](https://github.com/justlostintime/ppa) and Gambas 3.22 from the openSUSE build service
-  (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources first (see the
-  [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). Tested on a fresh Linux Mint 22.3 MATE.
+- **A Debian package, for every user of the computer:** `sudo apt install gsh-desktop`, from gsh's
+  [PPA](https://github.com/justlostintime/ppa), with everything it needs: gsh from the same PPA and Gambas 3.22 from
+  the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
+  first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
+  attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.5). Tested on a fresh
+  Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. The login screen's
   choice needs root: install.sh prints the two `sudo` commands (the session file, and the gsh logo as its icon on
   Linux Mint's login screen).
