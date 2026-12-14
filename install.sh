@@ -16,6 +16,8 @@
 #                                   (these two when turned on in the accessibility settings)
 #   share/desksettings/*         -> ~/.local/share/gsh-desktop/desksettings: desksettings' plugins
 #   share/deskprefs/*            -> ~/.local/share/gsh-desktop/deskprefs: the gsh Settings window's pages
+#   share/desksplash             -> ~/.local/share/gsh-desktop/desksplash.gambas: the first picture at login, compiled
+#                                   here by Gambas's gbc3 and gba3 (gambas3-dev-tools); deskgo runs it
 #   share/applications/*.desktop -> ~/.local/share/applications: menu entries (Screensaver, Displays: pages of gsh Settings), and the
 #                                   window manager desksession starts (its Session/Required): deskwm
 #   share/xdg-desktop-portal/*   -> ~/.config/xdg-desktop-portal: which portals answer for the desktop name GSH
@@ -51,6 +53,7 @@ PLUGINS="${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/desksettings"
 PLUGINFILES=$(cd share/desksettings && ls)
 PAGES="${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/deskprefs"
 PAGEFILES=$(cd share/deskprefs && ls)
+SPLASH="${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/desksplash.gambas"
 KEEP="$HOME/.gshdesktop"                                # the desktop's own data (kept at --uninstall)
 PORTALS="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal"
 PORTALFILES=$(cd share/xdg-desktop-portal && ls)
@@ -69,6 +72,7 @@ if [ "$1" = "--uninstall" ]; then
     for p in $PLUGINFILES; do rm -f "$PLUGINS/$p"; done
     for p in $PORTALFILES; do rm -f "$PORTALS/$p"; done
     for p in $PAGEFILES; do rm -f "$PAGES/$p"; done
+    rm -f "$SPLASH"
     rmdir "$PLUGINS" "$PAGES" 2>/dev/null || true
     rm -f "$ICONS/gsh-desktop.svg"
     echo "removed: $(echo $PROGRAMS) from $BIN, $(echo $ENTRIES) from $AUTO"
@@ -94,6 +98,16 @@ for p in $PLUGINFILES; do install -m 644 "share/desksettings/$p" "$PLUGINS/$p"; 
 for p in $PAGEFILES; do install -m 644 "share/deskprefs/$p" "$PAGES/$p"; done
 for p in $PORTALFILES; do install -m 644 "share/xdg-desktop-portal/$p" "$PORTALS/$p"; done
 mkdir -p "$ICONS" && install -m 644 share/icons/gsh-desktop.svg "$ICONS/gsh-desktop.svg"
+if command -v gbc3 > /dev/null && command -v gba3 > /dev/null; then   # the first picture at login, for this Gambas
+    T=$(mktemp -d)
+    cp -r share/desksplash "$T/desksplash"
+    if ! { gbc3 -a "$T/desksplash" > /dev/null && gba3 -o "$SPLASH" "$T/desksplash" > /dev/null; }; then
+        echo "note: desksplash (the first picture at login) did not compile"
+    fi
+    rm -rf "$T"
+else
+    echo "note: no first picture at login without Gambas's compiler tools: sudo apt install gambas3-dev-tools, then install again"
+fi
 
 echo "installed: $(echo $PROGRAMS) in $BIN, $(echo $ENTRIES) in $AUTO"
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "note: $BIN is not in PATH" ;; esac

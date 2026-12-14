@@ -1,0 +1,17 @@
+#!/bin/sh
+# deskgo: the login screen's command for the gsh desktop. It shows the first picture at once (desksplash, a
+# ready-compiled Gambas program run by gbr3: gsh needs some seconds to compile its own parts the first time), then
+# becomes the session manager, desksession. Without desksplash.gambas (its compiler tools were missing at install
+# time) the session starts the same, the screen black until deskstart's.
+#
+# desksplash.gambas: ~/.local/share/gsh-desktop (install.sh), else /usr/share/gsh-desktop (the package)
+#
+# Copyright (C) 2026 Brian G - part of gsh_desktop, GNU General Public License version 2 or later, see LICENSE
+# SPDX-License-Identifier: GPL-2.0-or-later
+for f in "${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/desksplash.gambas" /usr/share/gsh-desktop/desksplash.gambas; do
+    if [ -r "$f" ] && command -v gbr3 > /dev/null; then
+        gbr3 "$f" > /dev/null 2>&1 &
+        break
+    fi
+done
+exec desksession "$@"

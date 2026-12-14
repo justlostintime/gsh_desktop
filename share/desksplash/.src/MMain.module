@@ -1,0 +1,285 @@
+' Gambas module file
+
+' desksplash: the first picture of the gsh desktop at login (the gsh logo, "Starting the gsh desktop") over the primary
+' screen, shown within a moment of the login. Every part of the desktop is a gsh script, and gsh itself compiles its
+' own parts the first time (some seconds), before any script runs: until then the screen stayed black. desksplash is
+' a ready-compiled Gambas program run by gbr3 (no gsh, nothing to compile), made at install time from this source
+' (build-deb.sh's postinst, install.sh) into desksplash.gambas. deskgo, the login screen's command, starts it, then
+' desksession. deskstart, the start-up screen, ends it once its own screen is up.
+'
+' Plain Xlib and Xft (no GTK): on a brand-new X server GTK ends the program on an X error (it reads the property
+' _NET_SUPPORTED, whose name no window manager has made yet). desksplash makes that name, and keeps its connection
+' until it ends (an X server forgets its names when its last client goes), so the GTK programs after it start.
+'
+' It ends by itself when the panel is up (deskstart may have ended without ending it), after 5 minutes, or on a click.
+' Its pid is in $XDG_RUNTIME_DIR/desksplash.pid.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
+Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XDefaultScreen(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
+Extern XDefaultVisual(hDisplay As Pointer, iScreen As Integer) As Pointer In "libX11:6"
+Extern XDefaultColormap(hDisplay As Pointer, iScreen As Integer) As Long In "libX11:6"
+Extern XDefaultDepth(hDisplay As Pointer, iScreen As Integer) As Integer In "libX11:6"
+Extern XInternAtom(hDisplay As Pointer, sName As String, bOnlyIfExists As Integer) As Long In "libX11:6"
+Extern XCreateSimpleWindow(hDisplay As Pointer, iParent As Long, iX As Integer, iY As Integer, iW As Integer, iH As Integer, iBorder As Integer, iBorderPixel As Long, iBackPixel As Long) As Long In "libX11:6"
+Extern XChangeWindowAttributes(hDisplay As Pointer, iWindow As Long, iMask As Long, pAttributes As Pointer) As Integer In "libX11:6"
+Extern XSelectInput(hDisplay As Pointer, iWindow As Long, iMask As Long) As Integer In "libX11:6"
+Extern XMapRaised(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
+Extern XRaiseWindow(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
+Extern XMoveResizeWindow(hDisplay As Pointer, iWindow As Long, iX As Integer, iY As Integer, iW As Integer, iH As Integer) As Integer In "libX11:6"
+Extern XGetGeometry(hDisplay As Pointer, iDrawable As Long, pRoot As Pointer, pX As Pointer, pY As Pointer, pW As Pointer, pH As Pointer, pBorder As Pointer, pDepth As Pointer) As Integer In "libX11:6"
+Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
+Extern XFlush(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XCreateGC(hDisplay As Pointer, iDrawable As Long, iMask As Long, pValues As Pointer) As Pointer In "libX11:6"
+Extern XSetForeground(hDisplay As Pointer, hGC As Pointer, iPixel As Long) As Integer In "libX11:6"
+Extern XFillRectangle(hDisplay As Pointer, iDrawable As Long, hGC As Pointer, iX As Integer, iY As Integer, iW As Integer, iH As Integer) As Integer In "libX11:6"
+Extern XCreateImage(hDisplay As Pointer, pVisual As Pointer, iDepth As Integer, iFormat As Integer, iOffset As Integer, pData As Pointer, iW As Integer, iH As Integer, iPad As Integer, iBytesPerLine As Integer) As Pointer In "libX11:6"
+Extern XPutImage(hDisplay As Pointer, iDrawable As Long, hGC As Pointer, pImage As Pointer, iSrcX As Integer, iSrcY As Integer, iDestX As Integer, iDestY As Integer, iW As Integer, iH As Integer) As Integer In "libX11:6"
+Extern XFree(pData As Pointer) As Integer In "libX11:6"
+Extern XftFontOpenName(hDisplay As Pointer, iScreen As Integer, sName As String) As Pointer In "libXft:2"
+Extern XftFontClose(hDisplay As Pointer, hFont As Pointer) In "libXft:2"
+Extern XftDrawCreate(hDisplay As Pointer, iDrawable As Long, pVisual As Pointer, iColormap As Long) As Pointer In "libXft:2"
+Extern XftColorAllocName(hDisplay As Pointer, pVisual As Pointer, iColormap As Long, sName As String, pResult As Pointer) As Integer In "libXft:2"
+Extern XftDrawStringUtf8(hDraw As Pointer, pColor As Pointer, hFont As Pointer, iX As Integer, iY As Integer, sText As String, iLen As Integer) In "libXft:2"
+Extern XftTextExtentsUtf8(hDisplay As Pointer, hFont As Pointer, sText As String, iLen As Integer, pExtents As Pointer) In "libXft:2"
+
+Private Const Background As Integer = &H15171A           ' deskstart's
+Private Const Title As String = "Starting the gsh desktop"
+
+Private $pDisplay As Pointer
+Private $iScreen As Integer
+Private $iRoot As Long
+Private $iWin As Long
+Private $pVisual As Pointer
+Private $iColormap As Long
+Private $pGC As Pointer
+Private $pDraw As Pointer                               ' Xft's
+Private $pColour As Pointer                             ' the title's colour (XftColor)
+Private $pEvent As Pointer
+Private $aRect As Integer[]                             ' the primary screen: x, y, w, h
+Private $sRoot As String                                ' the whole screen's size when placed (WxH)
+Private $sLogo As String                                ' the logo's pixels on the background, for the current size
+Private $iLogoW As Integer
+Private $iLogoH As Integer
+Private $sPidFile As String
+Private $fStart As Float
+Private $hTimer As Timer
+Private $iTicks As Integer
+
+Public Sub Main()
+
+  Dim pAttr As Pointer
+  Dim sRun As String = Env["XDG_RUNTIME_DIR"]
+
+  $fStart = Timer
+  XSetErrorHandler(dlsym(Null, "getpid"))               ' X errors ignored (libc's getpid: does nothing)
+  $pDisplay = XOpenDisplay(Null)
+  If Not $pDisplay Then Quit 1
+  XInternAtom($pDisplay, "_NET_SUPPORTED", 0)           ' made, for the GTK programs after us (see the top)
+  If Not sRun Or If Not IsDir(sRun) Then sRun = "/tmp"
+  $sPidFile = sRun &/ "desksplash.pid"
+  Try File.Save($sPidFile, CStr(Application.Handle))
+
+  $iScreen = XDefaultScreen($pDisplay)
+  $iRoot = XDefaultRootWindow($pDisplay)
+  $pVisual = XDefaultVisual($pDisplay, $iScreen)
+  $iColormap = XDefaultColormap($pDisplay, $iScreen)
+  $aRect = PrimaryScreen()
+  $sRoot = RootSize()
+  $iWin = XCreateSimpleWindow($pDisplay, $iRoot, $aRect[0], $aRect[1], $aRect[2], $aRect[3], 0, 0, Background)
+  pAttr = Alloc(128)
+  Int@(pAttr + 88) = 1                                  ' override_redirect: above everything, no window manager
+  XChangeWindowAttributes($pDisplay, $iWin, 512, pAttr) ' CWOverrideRedirect
+  Free(pAttr)
+  XSelectInput($pDisplay, $iWin, 32768 Or 4)            ' ExposureMask, ButtonPressMask
+  $pGC = XCreateGC($pDisplay, $iWin, 0, Null)
+  $pDraw = XftDrawCreate($pDisplay, $iWin, $pVisual, $iColormap)
+  $pColour = Alloc(32)
+  XftColorAllocName($pDisplay, $pVisual, $iColormap, "#E8E8E8", $pColour)
+  $pEvent = Alloc(192)
+  XMapRaised($pDisplay, $iWin)
+  XFlush($pDisplay)
+
+  $hTimer = New Timer As "Tick"
+  $hTimer.Delay = 100
+  $hTimer.Start()
+
+End
+
+'' X's events (100 ms), and once a second: still on top, the screens' size, whether to end
+Public Sub Tick_Timer()
+
+  Dim bDraw As Boolean
+
+  While XPending($pDisplay) > 0
+    XNextEvent($pDisplay, $pEvent)
+    Select Int@($pEvent)
+      Case 12                                           ' Expose
+        bDraw = True
+      Case 4                                            ' ButtonPress: hidden; the desktop still starts
+        Finish()
+        Return
+    End Select
+  Wend
+  Inc $iTicks
+  If $iTicks Mod 10 = 0 Then
+    If Timer - $fStart > 300 Or If PanelUp() Then
+      Finish()
+      Return
+    Endif
+    If RootSize() <> $sRoot Then                        ' the saved screen layout set at login: over the primary screen again
+      $sRoot = RootSize()
+      $aRect = PrimaryScreen()
+      XMoveResizeWindow($pDisplay, $iWin, $aRect[0], $aRect[1], $aRect[2], $aRect[3])
+      bDraw = True
+    Endif
+    XRaiseWindow($pDisplay, $iWin)
+  Endif
+  If bDraw Then Draw()
+  XFlush($pDisplay)
+
+Catch
+  Finish()
+
+End
+
+Private Sub Draw()
+
+  Dim iW As Integer = $aRect[2]
+  Dim iH As Integer = $aRect[3]
+  Dim iLogo, iY, iSize As Integer
+  Dim pFont, pExt As Pointer
+  Dim pData, pImage As Pointer
+
+  XSetForeground($pDisplay, $pGC, Background)
+  XFillRectangle($pDisplay, $iWin, $pGC, 0, 0, iW, iH)
+
+  ' the logo (as deskstart places it)
+  iLogo = CInt(Min(iW, iH) * 0.2)
+  iY = CInt(iH * 0.12)
+  If $iLogoH <> iLogo Then MakeLogo(iLogo)
+  If $sLogo And If XDefaultDepth($pDisplay, $iScreen) >= 24 Then
+    pData = Alloc($sLogo)
+    pImage = XCreateImage($pDisplay, $pVisual, XDefaultDepth($pDisplay, $iScreen), 2, 0, pData, $iLogoW, $iLogoH, 32, $iLogoW * 4)   ' ZPixmap
+    If pImage Then
+      XPutImage($pDisplay, $iWin, $pGC, pImage, 0, 0, (iW - $iLogoW) \ 2, iY, $iLogoW, $iLogoH)
+      XFree(pImage)                                     ' the structure only: the pixels are ours
+    Endif
+    Free(pData)
+  Endif
+  iY += iLogo + 24
+
+  ' the title
+  iSize = 43                                            ' deskstart's title (Sans +10), centred in the same 50 pixels
+  pFont = XftFontOpenName($pDisplay, $iScreen, "Sans:pixelsize=" & CStr(iSize))
+  If Not pFont Then Return
+  pExt = Alloc(16)
+  XftTextExtentsUtf8($pDisplay, pFont, Title, Len(Title), pExt)
+  XftDrawStringUtf8($pDraw, $pColour, pFont, (iW - (Short@(pExt + 8) And &HFFFF)) \ 2, iY + (50 + Int@(pFont) - Int@(pFont + 4)) \ 2, Title, Len(Title))   ' xOff; ascent, descent
+  Free(pExt)
+  XftFontClose($pDisplay, pFont)
+
+End
+
+'' The gsh logo, iSize high, blended on the background, as X's pixels (B, G, R, 0)
+Private Sub MakeLogo(iSize As Integer)
+
+  Dim sPath As String
+  Dim hImage As Image
+  Dim iX, iY, iColour, iA As Integer
+  Dim aRows As New String[]
+  Dim sRow As String
+  Dim iBR As Integer = Shr(Background, 16) And 255
+  Dim iBG As Integer = Shr(Background, 8) And 255
+  Dim iBB As Integer = Background And 255
+
+  $iLogoH = iSize
+  $sLogo = ""
+  For Each sPath In [User.Home &/ ".local/share/icons/hicolor/scalable/apps/gsh-desktop.svg", "/usr/share/icons/hicolor/scalable/apps/gsh-desktop.svg"]
+    If Exist(sPath) Then
+      Try hImage = Image.Load(sPath)
+      If hImage Then Break
+    Endif
+  Next
+  If Not hImage Then Return
+  hImage = hImage.Stretch(Max(1, CInt(hImage.Width * iSize / hImage.Height)), iSize)
+  $iLogoW = hImage.Width
+  $iLogoH = hImage.Height
+  For iY = 0 To $iLogoH - 1
+    sRow = ""
+    For iX = 0 To $iLogoW - 1
+      iColour = hImage[iX, iY]
+      iA = 255 - (Shr(iColour, 24) And 255)             ' Gambas: 0 is opaque
+      sRow &= Chr$(((iColour And 255) * iA + iBB * (255 - iA)) \ 255) & Chr$(((Shr(iColour, 8) And 255) * iA + iBG * (255 - iA)) \ 255) & Chr$(((Shr(iColour, 16) And 255) * iA + iBR * (255 - iA)) \ 255) & Chr$(0)
+    Next
+    aRows.Add(sRow)
+  Next
+  $sLogo = aRows.Join("")
+
+End
+
+'' The whole screen's size now ("WxH"), asked of the X server
+Private Sub RootSize() As String
+
+  Dim p As Pointer = Alloc(64)
+  Dim sSize As String
+
+  XGetGeometry($pDisplay, $iRoot, p, p + 8, p + 12, p + 16, p + 20, p + 24, p + 28)
+  sSize = CStr(Int@(p + 16)) & "x" & CStr(Int@(p + 20))
+  Free(p)
+  Return sSize
+
+End
+
+'' The panel's pid file: the desktop is up
+Private Sub PanelUp() As Boolean
+
+  Dim sRun As String = File.Dir($sPidFile)
+
+  Return Dir(sRun, "deskpanel-*.pid").Count > 0
+
+End
+
+Private Sub Finish()
+
+  If $hTimer Then $hTimer.Stop()
+  If Exist($sPidFile) Then
+    If Trim(File.Load($sPidFile)) = CStr(Application.Handle) Then Try Kill $sPidFile
+  Endif
+  Quit
+
+End
+
+'' The primary screen (xrandr), else the first: [x, y, w, h]
+Private Sub PrimaryScreen() As Integer[]
+
+  Dim sOut, sLine As String
+  Dim aFirst, aRect As Integer[]
+  Dim aM, aPlus, aSize As String[]
+
+  Try Exec ["xrandr", "--listmonitors"] To sOut
+  For Each sLine In Split(sOut, "\n")
+    ' " 0: +*HDMI-A-0 1920/531x1080/299+0+0  HDMI-A-0"
+    aM = Split(Trim(sLine), " ", "", True)
+    If aM.Count < 3 Or If Not (aM[0] Ends ":") Then Continue
+    aRect = Null
+    Try aPlus = Split(aM[2], "+")
+    Try aSize = Split(aPlus[0], "x")
+    Try aRect = [CInt(aPlus[1]), CInt(aPlus[2]), CInt(Split(aSize[0], "/")[0]), CInt(Split(aSize[1], "/")[0])]
+    If Not aRect Then Continue
+    If Not aFirst Then aFirst = aRect
+    If InStr(aM[1], "*") Then Return aRect
+  Next
+  If aFirst Then Return aFirst
+  Return [0, 0, 1024, 768]
+
+End

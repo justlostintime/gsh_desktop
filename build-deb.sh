@@ -6,6 +6,8 @@
 # The package installs for every user of the computer (install.sh installs for you alone, in ~/.local):
 #   bin/*                        -> /usr/bin
 #   share/deskprefs/*            -> /usr/share/gsh-desktop/deskprefs: the gsh Settings window's pages
+#   share/desksplash             -> /usr/share/gsh-desktop/desksplash (the source), compiled by postinst into
+#                                   desksplash.gambas for the Gambas installed there: the first picture at login
 #   share/desksettings/*         -> /usr/share/gsh-desktop/desksettings: desksettings' plugins
 #   share/*.desktop              -> /etc/xdg/autostart: the startup entries, each OnlyShowIn=GSH (the gsh desktop only)
 #   share/applications/*.desktop -> /usr/share/applications: menu entries, the window manager component
@@ -40,6 +42,9 @@ install -d "$ROOT/DEBIAN" "$ROOT$BIN" "$ROOT/usr/share/gsh-desktop/deskprefs" "$
 for p in bin/*; do install -m 755 "$p" "$ROOT$BIN/"; done
 for p in share/deskprefs/*; do install -m 644 "$p" "$ROOT/usr/share/gsh-desktop/deskprefs/"; done
 for p in share/desksettings/*; do install -m 644 "$p" "$ROOT/usr/share/gsh-desktop/desksettings/"; done
+install -d "$ROOT/usr/share/gsh-desktop/desksplash/.src"
+install -m 644 share/desksplash/.project "$ROOT/usr/share/gsh-desktop/desksplash/"
+install -m 644 share/desksplash/.src/* "$ROOT/usr/share/gsh-desktop/desksplash/.src/"
 for e in share/*.desktop; do sed "s#@BINDIR@#$BIN#g" "$e" > "$ROOT/etc/xdg/autostart/$(basename "$e")"; done
 for a in share/applications/*.desktop; do sed "s#@BINDIR@#$BIN#g" "$a" > "$ROOT/usr/share/applications/$(basename "$a")"; done
 for x in share/xsessions/*.desktop; do
@@ -63,6 +68,7 @@ EOF
 chmod 644 "$ROOT"/etc/xdg/autostart/* "$ROOT"/usr/share/applications/* "$ROOT/usr/share/doc/$NAME/copyright"
 
 GAMBAS="gambas3-runtime (>= 3.22)"
+GAMBAS="$GAMBAS, gambas3-dev-tools (>= 3.22)"                # gbc3, gba3: postinst compiles desksplash
 for c in gtk3 form form-editor desktop desktop-x11 settings dbus signal image image-io xml util-web inotify pcre highlight; do
     GAMBAS="$GAMBAS, gambas3-gb-$c (>= 3.22)"
 done
@@ -84,15 +90,34 @@ Description: the gsh desktop: an X11 desktop written as gsh scripts
  settings window. It is chosen as "gsh desktop" at the login screen; MATE stays as it is. MATE's settings schemas
  hold its settings.
 EOF
-cat > "$ROOT/DEBIAN/postinst" <<'EOF'
+cat > "$ROOT/DEBIAN/postinst" <<'END'
 #!/bin/sh
 set -e
 if [ "$1" = "configure" ] && command -v gtk-update-icon-cache > /dev/null; then
     gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true
 fi
-EOF
-cp "$ROOT/DEBIAN/postinst" "$ROOT/DEBIAN/postrm"
-sed -i 's/"\$1" = "configure"/"$1" = "remove"/' "$ROOT/DEBIAN/postrm"
+if [ "$1" = "configure" ]; then                         # the first picture at login, compiled for this Gambas
+    D=/usr/share/gsh-desktop
+    T=$(mktemp -d)
+    cp -r $D/desksplash "$T/desksplash"
+    if gbc3 -a "$T/desksplash" > /dev/null 2>&1 && gba3 -o $D/desksplash.gambas "$T/desksplash" > /dev/null 2>&1; then
+        chmod 644 $D/desksplash.gambas
+    else
+        echo "gsh-desktop: desksplash (the first picture at login) did not compile; the desktop starts without it" >&2
+    fi
+    rm -rf "$T"
+fi
+END
+cat > "$ROOT/DEBIAN/postrm" <<'END'
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    rm -f /usr/share/gsh-desktop/desksplash.gambas
+    if command -v gtk-update-icon-cache > /dev/null; then
+        gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true
+    fi
+fi
+END
 chmod 755 "$ROOT/DEBIAN/postinst" "$ROOT/DEBIAN/postrm"
 
 fakeroot dpkg-deb --build -Zxz "$ROOT" "$DEB" > /dev/null

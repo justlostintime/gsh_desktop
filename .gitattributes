@@ -4,3 +4,5 @@
 bin/*                   linguist-language=BASIC
 share/deskprefs/*       linguist-language=BASIC
 share/desksettings/*    linguist-language=BASIC
+share/desksplash/**     linguist-language=BASIC
+bin/deskgo              linguist-language=Shell
