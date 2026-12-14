@@ -22,6 +22,10 @@
 ' a picture of its own, by its connector, in the same file: Picture/<connector> (a file, or "none": only the colour)
 ' and Placed/<connector> (wallpaper, centered, scaled, stretched, zoom; empty: stretched), set on the gsh Settings
 ' window's Appearance page. A screen with none of its own shows MATE's picture (spanned: its part of it).
+' Picture/Default="gsh" (written the first time deskicons runs for you, when deskicons.conf does not exist yet) shows
+' the gsh logo instead of MATE's picture: 3 by 3 inches in the middle of each screen (measured from the size the monitor
+' reports in millimetres, else 96 dots an inch) on the background colour; Picture/<connector>="gsh" the same on one
+' screen. MATE's own background settings are left as they are (the MATE session keeps its picture).
 '
 ' The menus follow the desktop's colour mode (deskmode in the desktop's segment); the labels are light with a
 ' shadow, as on any background.
@@ -69,6 +73,8 @@ Private $iRootW As Integer
 Private $iRootH As Integer
 Private $aScreens As New Integer[][]                    ' x, y, w, h of each screen, the primary first
 Private $aConnectors As New String[]                    ' each screen's connector (HDMI-A-1...), in the same order
+Private $aMm As New Integer[]                           ' each screen's width in millimetres as the monitor says (0: unknown)
+Private $hLogo As SvgImage                              ' the gsh logo, for the gsh background
 Private $aStruts As New Integer[][]                     ' x, y, w, h the docks keep
 Private $sLayout As String                              ' screens and struts as text: lay out again when it changes
 
@@ -103,6 +109,8 @@ Private $cGeneric As Collection
 
 Public Sub Main()
 
+  Dim sConf As String
+  Dim bFirst As Boolean
   Dim bQuit As Boolean
   Dim i As Integer
 
@@ -133,9 +141,15 @@ Public Sub Main()
 
   If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
   If $sSegment = User.Name & "desk" Then
-    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskicons.conf", "gsh desktop icons")
+    sConf = User.Home &/ ".gshdesktop/config/deskicons.conf"
   Else
-    $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskicons-" & $sSegment & ".conf", "gsh desktop icons")
+    sConf = User.Home &/ ".gshdesktop/config/deskicons-" & $sSegment & ".conf"
+  Endif
+  bFirst = Not Exist(sConf)
+  $hConf = New Settings(sConf, "gsh desktop icons")
+  If bFirst Then                                        ' the first time for you: the gsh logo as the background
+    $hConf["Picture/Default"] = "gsh"
+    $hConf.Save()
   Endif
   Attach()
   Themed(Mode())
@@ -212,6 +226,7 @@ Private Sub ReadLayout() As Boolean
 
   $aScreens = New Integer[][]
   $aConnectors = New String[]
+  $aMm = New Integer[]
   Try Exec ["xrandr", "--listmonitors"] To sOut
   For Each sLine In Split(sOut, "\n")
     aField = Split(Trim(sLine), " ", "", True)
@@ -222,14 +237,17 @@ Private Sub ReadLayout() As Boolean
     If InStr(aField[1], "*") Then
       $aScreens.Add(aRect, 0)
       $aConnectors.Add(aField[aField.Max], 0)
+      $aMm.Add(CInt(Val(aSize[1])), 0)
     Else
       $aScreens.Add(aRect)
       $aConnectors.Add(aField[aField.Max])
+      $aMm.Add(CInt(Val(aSize[1])))
     Endif
   Next
   If $aScreens.Count = 0 Then
     $aScreens.Add([0, 0, Screens[0].Width, Screens[0].Height])
     $aConnectors.Add("")
+    $aMm.Add(0)
   Endif
   $iRootW = 0
   $iRootH = 0
@@ -274,10 +292,12 @@ End
 ' ---------------------------------------------------------------- the background
 
 '' MATE's background settings: a colour, and a picture placed as picture-options says; a screen with a picture of its
-'' own (Picture/<connector>, Placed/<connector> in deskicons.conf) shows that one
+'' own (Picture/<connector>, Placed/<connector> in deskicons.conf) shows that one; Picture/Default="gsh": the gsh logo
+'' in place of MATE's picture
 Private Sub LoadBackground()
 
   Dim sFile, sOption, sOwn, sOwnPlaced As String
+  Dim bLogo As Boolean
   Dim cPictures As New Collection
   Dim aRect As Integer[]
   Dim bAny As Boolean
@@ -287,8 +307,10 @@ Private Sub LoadBackground()
   sFile = GSetting("org.mate.background", "picture-filename")
   sOption = GSetting("org.mate.background", "picture-options")
   If sOption = "none" Or Not Exist(sFile) Then sFile = ""
+  bLogo = $hConf["Picture/Default", ""] = "gsh"
+  If bLogo Then sFile = ""                              ' the gsh logo instead of MATE's picture
   $hBack = Null
-  bAny = sFile <> ""
+  bAny = sFile <> "" Or bLogo
   For i = 0 To $aScreens.Max
     If $hConf["Picture/" & $aConnectors[i], ""] Then bAny = True
   Next
@@ -304,6 +326,9 @@ Private Sub LoadBackground()
       sOwnPlaced = $hConf["Placed/" & $aConnectors[i], ""]
       If sOwn = "none" Then                             ' this screen: only the colour
         Paint.FillRect(aRect[0], aRect[1], aRect[2], aRect[3], $iBackColor)
+      Else If sOwn = "gsh" Or If (Not sOwn And bLogo) Then
+        Paint.FillRect(aRect[0], aRect[1], aRect[2], aRect[3], $iBackColor)
+        DrawLogo(aRect, $aMm[i])
       Else If sOwn Then
         If Not sOwnPlaced Or sOwnPlaced = "spanned" Or sOwnPlaced = "none" Then sOwnPlaced = "stretched"
         Paint.FillRect(aRect[0], aRect[1], aRect[2], aRect[3], $iBackColor)
@@ -319,6 +344,45 @@ Private Sub LoadBackground()
     $hArea.Background = $iBackColor
     $hArea.Refresh()
   Endif
+
+End
+
+'' This script's own file (Application.Path is gb.scripter's compiled copy): gbr3's argument after -a
+Private Sub ScriptPath() As String
+
+  Dim aArgs As String[] = Split(File.Load("/proc/self/cmdline"), "\x00")
+  Dim i As Integer = aArgs.Find("-a")
+
+  If i >= 0 And If i < aArgs.Max Then Return aArgs[i + 1]
+  Return Application.Path
+
+Catch
+  Return Application.Path
+
+End
+
+'' The gsh logo in the middle of a screen, 3 by 3 inches: the screen's dots an inch from its width in millimetres
+'' (96 when the monitor does not say), at most four fifths of the screen
+Private Sub DrawLogo(aRect As Integer[], iMm As Integer)
+
+  Dim sPath As String
+  Dim fInch As Float = 96
+  Dim iSize, iH As Integer
+
+  If Not $hLogo Then
+    For Each sPath In [File.Dir(File.Dir(ScriptPath())) &/ "share/icons/gsh-desktop.svg", Desktop.DataDir &/ "icons/hicolor/scalable/apps/gsh-desktop.svg", "/usr/share/icons/hicolor/scalable/apps/gsh-desktop.svg"]
+      If Exist(sPath) Then
+        Try $hLogo = SvgImage.Load(sPath)
+        If $hLogo Then Break
+      Endif
+    Next
+    If Not $hLogo Then Return
+  Endif
+  If iMm > 0 Then fInch = aRect[2] / (iMm / 25.4)
+  iSize = Min(CInt(3 * fInch), CInt(Min(aRect[2], aRect[3]) * 0.8))
+  iH = CInt(iSize * $hLogo.Height / $hLogo.Width)
+  $hLogo.Resize(iSize, iH)
+  $hLogo.Paint(aRect[0] + (aRect[2] - iSize) \ 2, aRect[1] + (aRect[3] - iH) \ 2)
 
 End
 

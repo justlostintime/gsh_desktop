@@ -47,7 +47,7 @@ Private $hOrder As ComboBox
 Private $hOrderRow As Panel
 Private $hDpi As SpinBox
 Private $hPicture As ComboBox                           ' None, the picture, Choose a picture… (a screen: As all screens first)
-Private $aPicValues As New String[]                     ' behind each choice: "same", "none", the file, "choose"
+Private $aPicValues As New String[]                     ' behind each choice: "same", "none", "gsh" (the logo), the file, "choose"
 Private $hPlace As ComboBox
 Private $hPlaceRow As Panel
 Private $hColour As Panel                               ' the host's colour box
@@ -373,33 +373,36 @@ Private Sub ShowPicture()
 
   sFile = $hHost.Gs(Back, "picture-filename")
   If $hHost.Gs(Back, "picture-options") = "none" Then sFile = ""
+  If $hHost.Conf("deskicons")["Picture/Default", ""] = "gsh" Then sFile = "gsh"   ' the gsh logo instead of MATE's picture
   $bFilling = True
   $aPicValues = New String[]
   If sScreen Then
     sOwn = $hHost.Conf("deskicons")["Picture/" & sScreen, ""]
-    If sFile Then
+    If sFile = "gsh" Then
+      aNames.Add("As all screens (the gsh logo)")
+    Else If sFile Then
       aNames.Add("As all screens (" & File.Name(sFile) & ")")
     Else
       aNames.Add("As all screens (none)")
     Endif
     $aPicValues.Add("same")
     sNow = "same"
-    If sOwn = "none" Then sNow = "none"
-    If sOwn And If sOwn <> "none" Then
+    If sOwn = "none" Or sOwn = "gsh" Then sNow = sOwn
+    If sOwn And If sOwn <> "none" And sOwn <> "gsh" Then
       sNow = sOwn
       bPicture = True
     Endif
-    If sNow = "same" Then bPicture = sFile <> ""
+    If sNow = "same" Then bPicture = sFile <> "" And sFile <> "gsh"
   Else
     sNow = "none"
-    If sFile Then
-      sNow = sFile
-      bPicture = True
-    Endif
+    If sFile Then sNow = sFile
+    bPicture = sFile <> "" And sFile <> "gsh"
   Endif
   aNames.Add("None: a colour")
   $aPicValues.Add("none")
-  If sNow <> "none" And sNow <> "same" Then
+  aNames.Add("The gsh logo (3 inches, on the colour)")
+  $aPicValues.Add("gsh")
+  If sNow <> "none" And sNow <> "same" And sNow <> "gsh" Then
     aNames.Add(File.Name(sNow))
     $aPicValues.Add(sNow)
   Endif
@@ -408,11 +411,11 @@ Private Sub ShowPicture()
   $hPicture.List = aNames
   $hPicture.Index = Max(0, $aPicValues.Find(sNow))
   $hPicture.Tooltip = ""
-  If sNow <> "none" And sNow <> "same" Then $hPicture.Tooltip = sNow
+  If sNow <> "none" And sNow <> "same" And sNow <> "gsh" Then $hPicture.Tooltip = sNow
   If sScreen Then
     sPlaced = $hHost.Conf("deskicons")["Placed/" & sScreen, "stretched"]
     If sPlaced = "spanned" Then sPlaced = "stretched"
-    $hPlaceRow.Visible = sOwn <> "" And sOwn <> "none"   ' (as all screens: placed as all screens)
+    $hPlaceRow.Visible = sOwn <> "" And sOwn <> "none" And sOwn <> "gsh"   ' (as all screens: placed as all screens)
   Else
     sPlaced = $hHost.Gs(Back, "picture-options")
     $hPlaceRow.Visible = bPicture
@@ -440,7 +443,14 @@ Public Sub Picture_Click()
       If sScreen Then
         SetOwn(sScreen, "none")
       Else
+        SetDefault("")
         $hHost.GsSetString(Back, "picture-filename", "")
+      Endif
+    Case "gsh"
+      If sScreen Then
+        SetOwn(sScreen, "gsh")
+      Else
+        SetDefault("gsh")
       Endif
     Case "choose"
       If sScreen And If $hHost.Conf("deskicons")["Picture/" & sScreen, ""] <> "none" And If $hHost.Conf("deskicons")["Picture/" & sScreen, ""] Then sFile = $hHost.Conf("deskicons")["Picture/" & sScreen, ""]
@@ -455,6 +465,7 @@ Public Sub Picture_Click()
         If sScreen Then
           SetOwn(sScreen, Dialog.Path)
         Else
+          SetDefault("")
           If Not $hHost.Gs(Back, "picture-filename") Or $hHost.Gs(Back, "picture-options") = "none" Then $hHost.GsSetString(Back, "picture-options", "stretched")   ' a first picture fills the screen
           $hHost.GsSetString(Back, "picture-filename", Dialog.Path)
         Endif
@@ -481,7 +492,23 @@ Public Sub Place_Click()
 
 End
 
-'' A screen's own picture in deskicons.conf ("none": only the colour, "": as all screens), deskicons told
+'' All screens: the gsh logo ("gsh") instead of MATE's picture, or MATE's picture again (""); deskicons told
+Private Sub SetDefault(sWhat As String)
+
+  Dim hConf As Settings = $hHost.Conf("deskicons")
+
+  If hConf["Picture/Default", ""] = sWhat Then Return
+  If sWhat Then
+    hConf["Picture/Default"] = sWhat
+  Else
+    hConf.Clear("Picture/Default")
+  Endif
+  hConf.Save()
+  $hHost.Tell("deskicons", "USR2")
+
+End
+
+'' A screen's own picture in deskicons.conf ("none": only the colour, "gsh": the gsh logo, "": as all screens), deskicons told
 Private Sub SetOwn(sScreen As String, sFile As String)
 
   Dim hConf As Settings = $hHost.Conf("deskicons")
