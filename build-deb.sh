@@ -39,9 +39,10 @@ install -d "$ROOT/DEBIAN" "$ROOT$BIN" "$ROOT/usr/share/gsh-desktop/deskprefs" "$
     "$ROOT/usr/share/icons/hicolor/scalable/apps" "$ROOT/usr/share/slick-greeter/badges" \
     "$ROOT/usr/share/xdg-desktop-portal" "$ROOT/usr/share/doc/$NAME"
 
-for p in bin/*; do install -m 755 "$p" "$ROOT$BIN/"; done
-for p in share/deskprefs/*; do install -m 644 "$p" "$ROOT/usr/share/gsh-desktop/deskprefs/"; done
-for p in share/desksettings/*; do install -m 644 "$p" "$ROOT/usr/share/gsh-desktop/desksettings/"; done
+# each program, page and plugin with its version stamp (stamp.sh): the Troubleshooting page reads it
+for p in bin/*; do ./stamp.sh "$p" "$ROOT$BIN/$(basename "$p")"; chmod 755 "$ROOT$BIN/$(basename "$p")"; done
+for p in share/deskprefs/*; do d="$ROOT/usr/share/gsh-desktop/deskprefs/$(basename "$p")"; ./stamp.sh "$p" "$d"; chmod 644 "$d"; done
+for p in share/desksettings/*; do d="$ROOT/usr/share/gsh-desktop/desksettings/$(basename "$p")"; ./stamp.sh "$p" "$d"; chmod 644 "$d"; done
 install -d "$ROOT/usr/share/gsh-desktop/desksplash/.src"
 install -m 644 share/desksplash/.project "$ROOT/usr/share/gsh-desktop/desksplash/"
 install -m 644 share/desksplash/.src/* "$ROOT/usr/share/gsh-desktop/desksplash/.src/"

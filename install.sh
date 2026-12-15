@@ -132,13 +132,14 @@ else
 fi
 
 mkdir -p "$BIN" "$AUTO" "$APPS" "$PLUGINS" "$PAGES" "$KEEP" "$PORTALS"
-for p in $PROGRAMS; do install -m 755 "bin/$p" "$BIN/$p"; done
+# each program, page and plugin with its version stamp (stamp.sh)
+for p in $PROGRAMS; do ./stamp.sh "bin/$p" "$BIN/$p"; chmod 755 "$BIN/$p"; done
 for p in $GONEPROGRAMS; do rm -f "$BIN/$p"; done
 for e in $ENTRIES; do sed "s#@BINDIR@#$BIN#g" "share/$e" > "$AUTO/$e"; done
 for d in $GONEDBUS; do rm -f "$SERVICES/$d"; done
 for a in $APPFILES; do sed "s#@BINDIR@#$BIN#g" "share/applications/$a" > "$APPS/$a"; done
-for p in $PLUGINFILES; do install -m 644 "share/desksettings/$p" "$PLUGINS/$p"; done
-for p in $PAGEFILES; do install -m 644 "share/deskprefs/$p" "$PAGES/$p"; done
+for p in $PLUGINFILES; do ./stamp.sh "share/desksettings/$p" "$PLUGINS/$p"; chmod 644 "$PLUGINS/$p"; done
+for p in $PAGEFILES; do ./stamp.sh "share/deskprefs/$p" "$PAGES/$p"; chmod 644 "$PAGES/$p"; done
 for p in $PORTALFILES; do install -m 644 "share/xdg-desktop-portal/$p" "$PORTALS/$p"; done
 mkdir -p "$ICONS" && install -m 644 share/icons/gsh-desktop.svg "$ICONS/gsh-desktop.svg"
 if command -v gbc3 > /dev/null && command -v gba3 > /dev/null; then   # the first picture at login, for this Gambas

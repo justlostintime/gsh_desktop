@@ -31,6 +31,11 @@ Private $hFind As TextBox
 Private $hText As TextArea
 Private $hReportNote As TextLabel
 Private $bFilling As Boolean
+Private $hFiles As Panel                                ' the Files section's lines
+Private $hCheckNote As TextLabel                        ' the check against the package: what it found
+Private $hCheckButton As Button
+Private $hCheck As Process
+Private $aCheckOut As New String[]
 Private $iTicks As Integer
 
 Public Sub PageName() As String
@@ -87,6 +92,14 @@ Public Sub Build(hHost As Object)
   Next
   hHost.Note(hHost.Page, "\"Your own copy\": a copy of the part in ~/.local/bin runs in place of the installed one.")
 
+  hHost.Section("Files")
+  $hFiles = New Panel(hHost.Page)
+  $hFiles.Arrangement = Arrange.Vertical
+  hRow = hHost.Row(hHost.Page, "", 0)
+  AddButton(hRow, "Check against the package", "Check")
+  $hCheckButton = hRow.Children[hRow.Children.Count - 1]
+  $hCheckNote = hHost.Note(hHost.Page, "Downloads the installed version's package again (apt checks its signature) and compares every installed file with it: a file replaced in the system folders shows up here, even if its checksums were changed too.")
+
   hHost.Section("Logs")
   hRow = hHost.Row(hHost.Page, "Log", LabelWidth)
   $hLogs = New ComboBox(hRow) As "Logs"
@@ -115,6 +128,7 @@ Public Sub Build(hHost As Object)
 
   FillLogs()
   ShowStates()
+  ShowFiles()
   $hTick = New Timer As "Tick"
   $hTick.Delay = 1000
   $hTick.Start()
@@ -125,6 +139,8 @@ Public Sub PageLeave()
 
   If $hTick Then $hTick.Stop()
   $hTick = Null
+  If $hCheck Then Try $hCheck.Kill()
+  $hCheck = Null
 
 End
 
@@ -158,6 +174,8 @@ Public Sub Action_Click()
       ClearLog()
     Case "Report"
       SaveReport()
+    Case "Check"
+      CheckPackage()
   End Select
 
 Catch
@@ -610,6 +628,9 @@ Private Sub SaveReport()
     aText.Add("  " & $aParts[i] & " (" & $aNames[i] & "): " & StateText($aParts[i], cPid[$aParts[i]], cUse))
   Next
   aText.Add("")
+  aText.Add("Files (version, last change, commit):")
+  aText.Insert(FileLines(True))
+  aText.Add("")
   aText.Add("Logs (~/.gshdesktop):")
   For Each sFile In Dir(LogDir(), "*.log").Sort()
     sLines = Tail(sFile, ReportLines)
@@ -638,5 +659,260 @@ Private Sub SaveReport()
   sPath = sDir &/ "gsh-desktop-report-" & Format(Now, "yyyy-mm-dd-hhnn") & ".txt"
   File.Save(sPath, aText.Join("\n") & "\n")
   $hReportNote.Text = Html$("Saved: " & sPath & ". The logs can name your files: read it before sending it.")
+
+End
+
+' ---------------------------------------------------------------- the files and their versions
+
+Private Const StampPattern As String = "^[#'] gsh-desktop-stamp: "
+
+'' The installed files that carry a stamp (programs, pages, plugins), from the package's own list
+Private Sub InstalledFiles() As String[]
+
+  Dim sOut, sFile As String
+  Dim aFiles As New String[]
+
+  Try Exec ["dpkg-query", "-L", "gsh-desktop"] To sOut
+  For Each sFile In Split(sOut, "\n", "", True)
+    If sFile Begins "/usr/bin/" Or If sFile Begins "/usr/share/gsh-desktop/deskprefs/" Or If sFile Begins "/usr/share/gsh-desktop/desksettings/" Then
+      If Exist(sFile) And If Not IsDir(sFile) Then aFiles.Add(sFile)
+    Endif
+  Next
+  Return aFiles
+
+End
+
+'' Copies of your own that run in place of the installed ones: ~/.local/bin (ours by name), ~/.local/share/gsh-desktop,
+'' and gsh_assets' copies in ~/.gshdesktop (plugins, prefs)
+Private Sub OwnFiles(aInstalled As String[]) As String[]
+
+  Dim aFiles As New String[]
+  Dim aNames As New String[]
+  Dim sFile, sDir As String
+
+  For Each sFile In aInstalled
+    If sFile Begins "/usr/bin/" Then aNames.Add(File.Name(sFile))
+  Next
+  If IsDir(User.Home &/ ".local/bin") Then
+    For Each sFile In Dir(User.Home &/ ".local/bin")
+      If aNames.Exist(sFile) Or If (aNames.Count = 0 And (sFile Begins "desk" Or sFile = "gsh_assets")) Then aFiles.Add(User.Home &/ ".local/bin" &/ sFile)
+    Next
+  Endif
+  For Each sDir In [User.Home &/ ".local/share/gsh-desktop/deskprefs", User.Home &/ ".local/share/gsh-desktop/desksettings", User.Home &/ ".gshdesktop/plugins", User.Home &/ ".gshdesktop/prefs"]
+    If Not IsDir(sDir) Then Continue
+    For Each sFile In Dir(sDir, "*", gb.File)
+      aFiles.Add(sDir &/ sFile)
+    Next
+  Next
+  Return aFiles
+
+End
+
+'' Each file's stamp and the checksum of the rest: path -> [stamp line, checksum]
+Private Sub Stamps(aFiles As String[]) As Collection
+
+  Dim cStamps As New Collection
+  Dim sOut, sLine As String
+  Dim aField As String[]
+  Dim aCommand As String[]
+
+  If aFiles.Count = 0 Then Return cStamps
+  aCommand = ["sh", "-c", "p=\"$1\"; shift; for f; do s=$(head -n 3 \"$f\" | grep -m1 \"$p\"); h=$(grep -v \"$p\" \"$f\" | sha256sum | cut -c1-64); printf '%s\\t%s\\t%s\\n' \"$f\" \"$s\" \"$h\"; done", "sh", StampPattern]
+  aCommand.Insert(aFiles)
+  Try Exec aCommand To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    aField = Split(sLine, "\t", "", False, True)
+    If aField.Count = 3 Then cStamps[aField[0]] = [aField[1], aField[2]]
+  Next
+  Return cStamps
+
+End
+
+'' The installed files apt's own checksums say were changed or are missing (dpkg --verify)
+Private Sub Changed() As String[]
+
+  Dim sOut, sLine As String
+  Dim aChanged As New String[]
+  Dim aField As String[]
+
+  Try Exec ["dpkg", "--verify", "gsh-desktop"] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    aField = Split(Trim(sLine), " ", "", True)
+    If aField.Count >= 2 Then aChanged.Add(aField[aField.Max])
+  Next
+  Return aChanged
+
+End
+
+'' A file's version in words: "version 2026-12-15 1d78185" (the file's last change in git) and unchanged / edited since; or no stamp
+Private Sub FileVersion(aStamp As String[]) As String
+
+  Dim aField As String[]
+  Dim sText As String
+
+  If Not aStamp Or If Not aStamp[0] Then Return "no version stamp (copied from the source, or from before 0.1.8.3)"
+  aField = Split(Trim(aStamp[0]), " ", "", True)    ' ', gsh-desktop-stamp:, name, date, commit, sha256:...
+  If aField.Count < 6 Then Return "a damaged version stamp"
+  sText = "version " & aField[3] & " " & aField[4]
+  If aField[5] = "sha256:" & aStamp[1] Then
+    sText &= ", unchanged since"
+  Else
+    sText &= ", EDITED since"
+  Endif
+  Return sText
+
+End
+
+'' The lines of the Files section: every file (bAll, for the report), or the installed ones in one line when all are
+'' as the package made them, then each copy of your own
+Private Sub FileLines(bAll As Boolean) As String[]
+
+  Dim aInstalled As String[] = InstalledFiles()
+  Dim aOwn As String[] = OwnFiles(aInstalled)
+  Dim aAll As New String[]
+  Dim cStamps As Collection
+  Dim aChanged As String[] = Changed()
+  Dim aLines As New String[]
+  Dim sFile, sText, sInstalled As String
+  Dim iOdd As Integer
+
+  aAll.Insert(aInstalled)
+  aAll.Insert(aOwn)
+  cStamps = Stamps(aAll)
+  If aInstalled.Count = 0 Then aLines.Add("  no gsh-desktop package installed")
+  For Each sFile In aInstalled
+    sText = FileVersion(cStamps[sFile])
+    If aChanged.Exist(sFile) Then
+      sText = "CHANGED since it was installed (not the package's file): " & sText
+      Inc iOdd
+    Else If InStr(sText, "EDITED") Then
+      Inc iOdd
+    Else If Not bAll Then
+      Continue
+    Endif
+    aLines.Add("  " & sFile & ": " & sText)
+  Next
+  If Not bAll And If aInstalled.Count > 0 And If iOdd = 0 Then
+    aLines.Add("  " & CStr(aInstalled.Count) & " installed files, all as the package installed them (" & Package("gsh-desktop") & ")")
+  Endif
+  For Each sFile In aOwn
+    sText = "your own copy: " & FileVersion(cStamps[sFile])
+    sInstalled = InstalledTwin(sFile, aInstalled)
+    If sInstalled And If cStamps.Exist(sInstalled) And If cStamps[sFile][1] = cStamps[sInstalled][1] Then
+      sText &= "; the same as the installed one"
+    Else If sInstalled Then
+      sText &= "; differs from the installed one"
+    Endif
+    aLines.Add("  ~" & Mid(sFile, Len(User.Home) + 1) & ": " & sText)
+  Next
+  Return aLines
+
+End
+
+'' The installed file a copy of your own stands in for (the same name in the same kind of folder)
+Private Sub InstalledTwin(sOwn As String, aInstalled As String[]) As String
+
+  Dim sKind As String
+  Dim sFile As String
+
+  If sOwn Begins User.Home &/ ".local/bin/" Then
+    sKind = "/usr/bin/"
+  Else If InStr(sOwn, "/deskprefs/") Or If sOwn Begins User.Home &/ ".gshdesktop/prefs/" Then
+    sKind = "/usr/share/gsh-desktop/deskprefs/"
+  Else
+    sKind = "/usr/share/gsh-desktop/desksettings/"
+  Endif
+  sFile = sKind & File.Name(sOwn)
+  If aInstalled.Exist(sFile) Then Return sFile
+  Return ""
+
+End
+
+Private Sub ShowFiles()
+
+  Dim sLine As String
+  Dim hNote As TextLabel
+  Dim iHeight As Integer
+
+  $hFiles.Children.Clear()
+  For Each sLine In FileLines(False)
+    hNote = $hHost.Note($hFiles, Trim(sLine))
+    iHeight += hNote.Height
+  Next
+  $hFiles.Height = iHeight                              ' (a Panel is not sized by its children)
+  $hHost.Fit()
+
+End
+
+'' The installed version's package fetched again by apt (its signature checked) and each installed file compared with
+'' the one in it
+Private Sub CheckPackage()
+
+  Dim sVersion As String = Package("gsh-desktop")
+  Dim sScript As String
+
+  If $hCheck Then Return
+  If sVersion Begins "not installed" Then
+    $hCheckNote.Text = Html$("No gsh-desktop package is installed: nothing to compare.")
+    Return
+  Endif
+  sScript = "d=$(mktemp -d) || exit 0; trap 'rm -rf \"$d\"' EXIT; cd \"$d\" || exit 0; "
+  sScript &= "if ! apt-get download \"gsh-desktop=$1\" > err 2>&1; then echo \"FAIL $(tail -n 1 err)\"; exit 0; fi; "
+  sScript &= "dpkg-deb -x gsh-desktop_*.deb x || { echo 'FAIL the package cannot be opened'; exit 0; }; "
+  sScript &= "n=0; cd x; for f in $(find . -type f | sort); do p=${f#.}; n=$((n+1)); "
+  sScript &= "if [ ! -e \"$p\" ]; then echo \"MISSING $p\"; elif ! cmp -s \"$f\" \"$p\"; then echo \"DIFF $p\"; fi; done; echo \"DONE $n\""
+  $aCheckOut.Clear()
+  $hCheckButton.Enabled = False
+  $hCheckNote.Text = Html$("Downloading gsh-desktop " & sVersion & " and comparing...")
+  $hCheck = Exec ["sh", "-c", sScript, "sh", sVersion] For Read As "CheckRun"
+
+Catch
+  $hHost.Problem("troubleshooting: check: " & Error.Text)
+
+End
+
+Public Sub CheckRun_Read()
+
+  Dim sLine As String
+
+  While Not Eof(Last)
+    Line Input #Last, sLine
+    $aCheckOut.Add(sLine)
+  Wend
+
+End
+
+Public Sub CheckRun_Kill()
+
+  Dim sLine, sText As String
+  Dim aBad As New String[]
+  Dim iCount As Integer
+
+  $hCheck = Null
+  If $hCheckButton Then $hCheckButton.Enabled = True
+  For Each sLine In $aCheckOut
+    If sLine Begins "FAIL " Then
+      sText = "The check could not be done: " & Mid(sLine, 6)
+    Else If sLine Begins "DIFF " Then
+      aBad.Add(Mid(sLine, 6) & " is NOT the package's file")
+    Else If sLine Begins "MISSING " Then
+      aBad.Add(Mid(sLine, 9) & " is missing")
+    Else If sLine Begins "DONE " Then
+      iCount = CInt(Mid(sLine, 6))
+    Endif
+  Next
+  If Not sText Then
+    If aBad.Count = 0 Then
+      sText = "All " & CStr(iCount) & " files are the same as in the signed package " & Package("gsh-desktop") & "."
+    Else
+      sText = CStr(aBad.Count) & " of " & CStr(iCount) & " files differ from the signed package " & Package("gsh-desktop") & ":\n" & aBad.Join("\n")
+    Endif
+  Endif
+  $hCheckNote.Text = Replace(Html$(sText), "\n", "<br>")
+  $hCheckNote.Height = $hCheckNote.Font.RichTextHeight($hCheckNote.Text, $hCheckNote.Width) + 4
+  $hHost.Fit()
+
+Catch
+  $hHost.Problem("troubleshooting: check: " & Error.Text)
 
 End
