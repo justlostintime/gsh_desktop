@@ -1038,6 +1038,7 @@ Private Sub Unmanage(hClient As Client, bDestroyed As Boolean)
   Endif
   If hClient.Strut Then WorkAreas()
   ClientLists()
+  Restack()                                             ' _NET_CLIENT_LIST_STACKING without it: taskbars list the closed window
   If hClient = $hActive Then
     $hActive = Null
     If hClient.Transient And If $cClients.Exist(CStr(hClient.Transient)) And If Shown($cClients[CStr(hClient.Transient)]) Then
