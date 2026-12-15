@@ -609,6 +609,21 @@ Private Sub SaveReport()
   For i = 0 To $aParts.Max
     aText.Add("  " & $aParts[i] & " (" & $aNames[i] & "): " & StateText($aParts[i], cPid[$aParts[i]], cUse))
   Next
+  aText.Add("")
+  aText.Add("Logs (~/.gshdesktop):")
+  For Each sFile In Dir(LogDir(), "*.log").Sort()
+    sLines = Tail(sFile, ReportLines)
+    If Not Trim(sLines) Then
+      aText.Add("  " & sFile & ": empty, nothing to report")
+    Else
+      aText.Add("  " & sFile & ": " & Size(Stat(LogDir() &/ sFile).Size) & ", its newest lines below")
+    Endif
+  Next
+  If IsDir(LogDir() &/ "logs-archive") Then
+    For Each sFile In Dir(LogDir() &/ "logs-archive", "*.log*").Sort(gb.Descent)
+      aText.Add("  archived: " & sFile & ", " & Size(Stat(LogDir() &/ "logs-archive" &/ sFile).Size))
+    Next
+  Endif
   For Each sFile In Dir(LogDir(), "*.log").Sort()
     sLines = Tail(sFile, ReportLines)
     If Not Trim(sLines) Then Continue
