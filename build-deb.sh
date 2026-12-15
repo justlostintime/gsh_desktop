@@ -67,11 +67,7 @@ License: GPL-2.0-or-later
 EOF
 chmod 644 "$ROOT"/etc/xdg/autostart/* "$ROOT"/usr/share/applications/* "$ROOT/usr/share/doc/$NAME/copyright"
 
-GAMBAS="gambas3-runtime (>= 3.22)"
-GAMBAS="$GAMBAS, gambas3-dev-tools (>= 3.22)"                # gbc3, gba3: postinst compiles desksplash
-for c in gtk3 form form-editor desktop desktop-x11 settings dbus signal image image-io xml util-web inotify pcre highlight; do
-    GAMBAS="$GAMBAS, gambas3-gb-$c (>= 3.22)"
-done
+DEPENDS=$(grep -v '^#' DEPENDS | grep . | paste -sd, - | sed 's/,/, /g')   # the file DEPENDS, which install.sh checks too
 cat > "$ROOT/DEBIAN/control" <<EOF
 Package: $NAME
 Version: $VERSION
@@ -81,9 +77,7 @@ Section: x11
 Priority: optional
 Homepage: https://github.com/justlostintime/gsh_desktop
 Installed-Size: $(du -sk "$ROOT/usr" "$ROOT/etc" | awk '{s += $1} END {print s}')
-Depends: gsh (>= 1.8.5), $GAMBAS, x11-xserver-utils, xinput, mesa-utils, dconf-cli, libglib2.0-bin, pulseaudio-utils,
- network-manager, udisks2, polkitd, util-linux, curl, systemd, picom, xsecurelock, libx11-6, libxft2, libxrandr2, libxcursor1,
- libxss1, libdbus-1-3, mate-desktop-common, marco-common, mate-settings-daemon-common, mate-control-center-common
+Depends: $DEPENDS
 Description: the gsh desktop: an X11 desktop written as gsh scripts
  A whole desktop for X11, written in Gambas and run by gsh: its own session manager, window manager, panel,
  applications menu, launcher, desktop icons, notifications, screensaver and lock, settings daemon, password box and

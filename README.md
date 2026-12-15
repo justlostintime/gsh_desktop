@@ -22,7 +22,9 @@ Two ways to install:
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
   the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.1). Tested on a fresh
   Linux Mint 22.3 MATE.
-- **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. The login screen's
+- **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
+  what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
+  is missing with `sudo apt install`; without gsh's PPA and the openSUSE Gambas source it names them and stops. The login screen's
   choice needs root: install.sh prints the two `sudo` commands (the session file, and the gsh logo as its icon on
   Linux Mint's login screen).
 

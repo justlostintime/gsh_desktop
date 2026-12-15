@@ -27,6 +27,9 @@
 #                                   there (slick-greeter's badges). Only root may install them, so install.sh prints
 #                                   the sudo commands that do
 #
+# First it checks that what the desktop needs (the file DEPENDS: gsh, Gambas 3.22 or later and the rest) is installed;
+# if not, it offers to install it with sudo apt install, or names the package sources to add, and installs nothing.
+#
 # It changes nothing of MATE's: the MATE session runs as it did before.
 #
 #   ./install.sh              install, or update an installed copy
@@ -87,6 +90,46 @@ if [ "$1" = "--uninstall" ]; then
     exit 0
 fi
 [ -n "$1" ] && { echo "install.sh [--uninstall]" >&2; exit 2; }
+
+# What the desktop needs (the file DEPENDS) must be installed first: without gsh and Gambas nothing of it can run.
+# Missing or too old: offered to apt when it can get them all, else the package sources to add are named.
+if command -v dpkg-query > /dev/null; then
+    MISSING=""; NOSOURCE=""
+    while read -r PKG OP VER; do
+        case "$PKG" in ""|"#"*) continue ;; esac
+        OP=${OP#(}; VER=${VER%)}
+        HAVE=$(dpkg-query -W -f='${Status} ${Version}' "$PKG" 2>/dev/null | sed -n 's/^install ok installed //p')
+        if [ -n "$HAVE" ] && { [ -z "$VER" ] || dpkg --compare-versions "$HAVE" "$OP" "$VER"; }; then continue; fi
+        MISSING="$MISSING $PKG"
+        CAND=$(LC_ALL=C apt-cache policy "$PKG" 2>/dev/null | sed -n 's/^ *Candidate: //p')
+        if [ -z "$CAND" ] || [ "$CAND" = "(none)" ] || { [ -n "$VER" ] && ! dpkg --compare-versions "$CAND" "$OP" "$VER"; }; then
+            NOSOURCE="$NOSOURCE $PKG"
+        fi
+    done < DEPENDS
+    if [ -n "$MISSING" ]; then
+        echo "the gsh desktop needs these, missing or too old:$MISSING"
+        if [ -n "$NOSOURCE" ]; then
+            echo "apt cannot get:$NOSOURCE"
+            echo "add the package sources first: gsh's PPA for gsh, the openSUSE build service (home:gambas:master) for"
+            echo "Gambas 3.22 or later; the steps: https://github.com/justlostintime/gsh_desktop/wiki/Installation"
+            echo "then run sudo apt update and ./install.sh again"
+            exit 1
+        fi
+        if [ -t 0 ]; then
+            printf "install them now with sudo apt install%s? [y/N] " "$MISSING"
+            read -r ANSWER
+            case "$ANSWER" in
+                [yY]*) sudo apt install$MISSING || { echo "apt did not install them: nothing installed" >&2; exit 1; } ;;
+                *) echo "nothing installed: run sudo apt install$MISSING, then ./install.sh again"; exit 1 ;;
+            esac
+        else
+            echo "run sudo apt install$MISSING, then ./install.sh again"
+            exit 1
+        fi
+    fi
+else
+    echo "note: no dpkg here: check by hand that gsh, Gambas 3.22 or later and the rest of the file DEPENDS are installed"
+fi
 
 mkdir -p "$BIN" "$AUTO" "$APPS" "$PLUGINS" "$PAGES" "$KEEP" "$PORTALS"
 for p in $PROGRAMS; do install -m 755 "bin/$p" "$BIN/$p"; done
