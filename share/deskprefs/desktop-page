@@ -38,7 +38,6 @@ Public Sub Build(hHost As Object)
   hHost.Check(hHost.Page, "Home", "gs", Places, "home-icon-visible")
   hHost.Check(hHost.Page, "Network", "gs", Places, "network-icon-visible")
   hHost.Check(hHost.Page, "Trash", "gs", Places, "trash-icon-visible")
-  hHost.Note(hHost.Page, "The same settings as MATE's desktop: hidden here, hidden in the MATE session too.")
 
 End
 
