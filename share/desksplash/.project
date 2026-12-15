@@ -1,7 +1,7 @@
 # Gambas Project File 3.0
 Title=desksplash
 Startup=MMain
-Version=0.1.7
+Version=0.1.8
 Component=gb.image
 Component=gb.image.io
 Description=The first picture of the gsh desktop at login, before gsh has compiled anything
