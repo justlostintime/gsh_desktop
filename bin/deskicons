@@ -593,6 +593,7 @@ Private Sub ReadLauncher(hItem As DeskItem)
 
   Dim sText, sLine, sName, sIcon As String
   Dim bEntry As Boolean
+  Dim cNames As New Collection
 
   Try sText = File.Load(hItem.Path)                    ' unreadable: the file's name and a plain icon
   For Each sLine In Split(sText, "\n")
@@ -602,13 +603,37 @@ Private Sub ReadLauncher(hItem As DeskItem)
       Continue
     Endif
     If Not bEntry Then Continue
-    If sLine Begins "Name=" And If Not sName Then sName = Trim(Mid(sLine, 6))
+    If sLine Begins "Name" And If InStr(sLine, "=") Then cNames[Trim(Left(sLine, InStr(sLine, "=") - 1))] = Trim(Mid(sLine, InStr(sLine, "=") + 1))
     If sLine Begins "Icon=" And If Not sIcon Then sIcon = Trim(Mid(sLine, 6))
   Next
-  hItem.Label = If(sName, sName, Left(hItem.Name, -8))
+  sName = LocalName(cNames)
+  If sName Then
+    hItem.Label = sName
+  Else
+    hItem.Label = Left(hItem.Name, -8)
+  Endif
   hItem.Picture = Icon(sIcon)
   If Not hItem.Picture Then hItem.Picture = Icon("application-x-executable")
   If Not hItem.Picture Then hItem.Picture = Icon("text-x-generic")
+
+End
+
+'' The Name for your language (Name[en_US], then Name[en]), else Name: as menus, caja and the launcher editor show it
+Private Sub LocalName(cNames As Collection) As String
+
+  Dim sLang As String = Env["LC_ALL"]
+  Dim sBase As String
+
+  If Not sLang Then sLang = Env["LC_MESSAGES"]
+  If Not sLang Then sLang = Env["LANG"]
+  If sLang Then                                         ' en_US.UTF-8: en_US, then en
+    sLang = Split(sLang, ".@")[0]
+    If sLang And If cNames.Exist("Name[" & sLang & "]") Then Return cNames["Name[" & sLang & "]"]
+    If sLang Then sBase = Split(sLang, "_")[0]
+    If sBase And If cNames.Exist("Name[" & sBase & "]") Then Return cNames["Name[" & sBase & "]"]
+  Endif
+  If cNames.Exist("Name") Then Return cNames["Name"]
+  Return ""
 
 End
 
