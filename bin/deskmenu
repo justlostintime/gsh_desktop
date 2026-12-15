@@ -65,6 +65,7 @@ Private $iMinH As Integer = 560                         ' the menu at least this
 Private $iHoverMs As Integer = 180                      ' the pointer this long on a category opens it
 
 Private $sSegment As String
+Private $iAnnounced As Integer                          ' programs announced to deskd as starting
 Private $sPidFile As String
 Private $sRequest As String
 Private $hConf As Settings
@@ -642,7 +643,29 @@ End
 Private Sub Launch(sId As String)
 
   Close()
+  If $cApps.Exist(sId) Then Announce($cApps[sId][0], $cApps[sId][1], DesktopFile(sId), "")
   Start(["gtk-launch", Replace(sId, ".desktop", "")])
+
+End
+
+' ---------------------------------------------------------------- telling deskd a program is starting
+
+'' deskd shows a program as starting (the panel's Starting button, the busy pointer) until its window appears: a file
+'' of its name, icon, menu entry file and command, moved whole into deskd's folder. Nothing when deskd does not run
+Private Sub Announce(sName As String, sIcon As String, sEntry As String, sCommand As String)
+
+  Dim sDir, sId As String
+
+  If Not Env["XDG_RUNTIME_DIR"] Then Return
+  sDir = Env["XDG_RUNTIME_DIR"] &/ "deskstarting-" & $sSegment
+  If Not IsDir(sDir) Then Return
+  Inc $iAnnounced
+  sId = "gsh-" & CStr(Application.Id) & "-" & CStr($iAnnounced)
+  File.Save(sDir &/ "." & sId, sName & "\n" & sIcon & "\n" & sEntry & "\n" & sCommand & "\n")
+  Move sDir &/ "." & sId To sDir &/ sId
+
+Catch
+  Error "deskmenu: cannot tell deskd a program is starting: "; Error.Text
 
 End
 

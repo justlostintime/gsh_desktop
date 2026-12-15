@@ -47,6 +47,7 @@ Private Const IconSize As Integer = 32
 Private Const MostUsed As Integer = 8                   ' how many of the most used programs head the empty list
 
 Private $sSegment As String
+Private $iAnnounced As Integer                          ' programs announced to deskd as starting
 Private $sPidFile As String
 Private $bAttached As Boolean
 Private $sPid As String                                 ' deskpid when the notifications were registered
@@ -554,17 +555,40 @@ Private Sub Start(iRow As Integer)
   sId = $aRows[iRow]
   aCmd = CleanEnv()
   If sId Then
+    Announce($cApps[sId]["name"], $cApps[sId]["icon"], $cApps[sId]["path"], "")
     aCmd.Insert(["gio", "launch", $cApps[sId]["path"]])
     cCounts = Counts()
     cCounts[sId] = Used(cCounts, sId) + 1
     SaveCounts(cCounts)
   Else
     If Not Trim($hSearch.Text) Then Return
+    Announce(Trim($hSearch.Text), "system-run", "", Trim($hSearch.Text))
     aCmd.Insert(["setsid", "sh", "-c", $hSearch.Text])
   Endif
   HideLauncher()
   Try Exec aCmd As "Started"
   If Error Then Error "desklaunch: cannot start "; aCmd.Join(" "); ": "; Error.Text
+
+End
+
+' ---------------------------------------------------------------- telling deskd a program is starting
+
+'' deskd shows a program as starting (the panel's Starting button, the busy pointer) until its window appears: a file
+'' of its name, icon, menu entry file and command, moved whole into deskd's folder. Nothing when deskd does not run
+Private Sub Announce(sName As String, sIcon As String, sEntry As String, sCommand As String)
+
+  Dim sDir, sId As String
+
+  If Not Env["XDG_RUNTIME_DIR"] Then Return
+  sDir = Env["XDG_RUNTIME_DIR"] &/ "deskstarting-" & $sSegment
+  If Not IsDir(sDir) Then Return
+  Inc $iAnnounced
+  sId = "gsh-" & CStr(Application.Id) & "-" & CStr($iAnnounced)
+  File.Save(sDir &/ "." & sId, sName & "\n" & sIcon & "\n" & sEntry & "\n" & sCommand & "\n")
+  Move sDir &/ "." & sId To sDir &/ sId
+
+Catch
+  Error "desklaunch: cannot tell deskd a program is starting: "; Error.Text
 
 End
 

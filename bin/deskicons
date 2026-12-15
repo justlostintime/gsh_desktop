@@ -60,6 +60,7 @@ Private $iCellH As Integer = 96
 Private Const Margin As Integer = 8
 
 Private $sSegment As String
+Private $iAnnounced As Integer                          ' programs announced to deskd as starting
 Private $sPidFile As String
 Private $hConf As Settings
 Private $bAttached As Boolean
@@ -1407,11 +1408,15 @@ End
 Private Sub OpenItems(aItems As DeskItem[])
 
   Dim hItem As DeskItem
+  Dim aInfo As String[]
 
   For Each hItem In aItems
     If hItem.IsLauncher Then
+      aInfo = AppInfo(hItem.Path)
+      Announce(hItem.Label, aInfo[1], hItem.Path, "")
       Start(["gio", "launch", hItem.Path], User.Home)
     Else If hItem.IsSpecial Or If hItem.IsDir Then
+      AnnounceApp(MimeApps("inode/directory")[0])     ' the file manager
       Start(["gio", "open", hItem.Path], User.Home)
     Else
       OpenFile(hItem.Path)
@@ -1466,6 +1471,7 @@ Private Sub OpenFile(sPath As String)
     Return
   Endif
   If MimeApps(sType)[0] Then
+    AnnounceApp(MimeApps(sType)[0])
     Start(["sh", "-c", "gio open \"$1\" > /dev/null 2>&1 || notify-send -i dialog-error \"Cannot open ${1##*/}\" \"No program opened it. Try Open With in its right-click menu.\"", "sh", sPath], User.Home)
   Else
     OpenWith(sPath, sType)
@@ -1500,9 +1506,11 @@ Private Sub Run(sPath As String, bTerminal As Boolean)
   Dim sArg As String = GSetting("org.mate.applications-terminal", "exec-arg")
 
   If Not bTerminal Then
+    Announce(File.Name(sPath), "application-x-executable", "", sPath)
     Start([sPath], File.Dir(sPath))
     Return
   Endif
+  Announce(File.Name(sPath), "utilities-terminal", "", sTerminal)
   If Not sTerminal Then sTerminal = "x-terminal-emulator"
   Select Case File.Name(Split(sTerminal, " ", "", True)[0])
     Case "mate-terminal"                                ' MATE's setting is for its own terminal (-x)
@@ -1519,6 +1527,41 @@ Private Sub Run(sPath As String, bTerminal As Boolean)
   Else
     Start([sTerminal, sPath], File.Dir(sPath))
   Endif
+
+End
+
+' ---------------------------------------------------------------- telling deskd a program is starting
+
+'' deskd shows a program as starting (the panel's Starting button, the busy pointer) until its window appears: a file
+'' of its name, icon, menu entry file and command, moved whole into deskd's folder. Nothing when deskd does not run
+Private Sub Announce(sName As String, sIcon As String, sEntry As String, sCommand As String)
+
+  Dim sDir, sId As String
+
+  If Not Env["XDG_RUNTIME_DIR"] Then Return
+  sDir = Env["XDG_RUNTIME_DIR"] &/ "deskstarting-" & $sSegment
+  If Not IsDir(sDir) Then Return
+  Inc $iAnnounced
+  sId = "gsh-" & CStr(Application.Id) & "-" & CStr($iAnnounced)
+  File.Save(sDir &/ "." & sId, sName & "\n" & sIcon & "\n" & sEntry & "\n" & sCommand & "\n")
+  Move sDir &/ "." & sId To sDir &/ sId
+
+Catch
+  Error "deskicons: cannot tell deskd a program is starting: "; Error.Text
+
+End
+
+'' A program by its menu entry id (the one opening a file): its name and icon
+Private Sub AnnounceApp(sId As String)
+
+  Dim sFile As String
+  Dim aInfo As String[]
+
+  If Not sId Then Return
+  sFile = AppPath(sId)
+  If Not sFile Then Return
+  aInfo = AppInfo(sFile)
+  Announce(aInfo[0], aInfo[1], sFile, "")
 
 End
 
@@ -1628,6 +1671,7 @@ Private Sub OpenWithApp(sPath As String, sId As String)
     Try Exec ["notify-send", "-i", "dialog-error", "Cannot open " & File.Name(sPath), "The program " & sId & " is not installed."]
     Return
   Endif
+  AnnounceApp(sId)
   Start(["sh", "-c", "gio launch \"$1\" \"$2\" > /dev/null 2>&1 || notify-send -i dialog-error \"Cannot open ${2##*/}\" \"The program did not start.\"", "sh", sApp, sPath], User.Home)
 
 End

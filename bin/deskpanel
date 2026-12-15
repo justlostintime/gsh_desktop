@@ -90,12 +90,17 @@ Extern cfree(pMemory As Pointer) In "libc:6" Exec "free"
 Private Const Modes As String = "dark,light,system"
 Private Const Sides As String = "top,bottom,left,right"
 Private Const Sizes As String = "24,28,32,40,48"
-Private Const Watched As String = "deskwindows,deskactive,deskworkspace,deskworkspaces,deskmode,desklaunchpinned"
+Private Const Watched As String = "deskwindows,deskactive,deskworkspace,deskworkspaces,deskmode,desklaunchpinned,deskstarting"
+Private Const SpinFrames As String = "◐◓◑◒"           ' a Starting button's spinner
 Private Const TrayName As String = "org.x.StatusIcon."   ' the bus names of the status icons, one per program
 Private Const TrayPath As String = "/org/x/StatusIcon"   ' its icons are the objects Icon, Icon_1... below this
 Private Const TrayInterface As String = "org.x.StatusIcon"
 
 Private $sSegment As String
+Private $iAnnounced As Integer                          ' programs announced to deskd as starting
+Private $aSpinning As New ToolButton[]                  ' the Starting buttons: programs started, no window yet
+Private $hSpin As Timer
+Private $iSpin As Integer
 Private $sPidFile As String
 Private $bAttached As Boolean
 Private $sPid As String                                 ' deskpid when the notifications were registered
@@ -1013,7 +1018,7 @@ Public Sub AppMenu_Click()
 
   Select Case Last.Tag
     Case "start"
-      Start(["gtk-launch", Replace($sAppMenuId, ".desktop", "")])
+      LaunchApp($sAppMenuId)
     Case "desktop"
       AddToDesktop(DesktopFile($sAppMenuId))
   End Select
@@ -1064,6 +1069,63 @@ Public Sub ShowDesktop_Click()
 
 End
 
+' ---------------------------------------------------------------- telling deskd a program is starting
+
+'' deskd shows a program as starting (the panel's Starting button, the busy pointer) until its window appears: a file
+'' of its name, icon, menu entry file and command, moved whole into deskd's folder. Nothing when deskd does not run
+Private Sub Announce(sName As String, sIcon As String, sEntry As String, sCommand As String)
+
+  Dim sDir, sId As String
+
+  If Not Env["XDG_RUNTIME_DIR"] Then Return
+  sDir = Env["XDG_RUNTIME_DIR"] &/ "deskstarting-" & $sSegment
+  If Not IsDir(sDir) Then Return
+  Inc $iAnnounced
+  sId = "gsh-" & CStr(Application.Id) & "-" & CStr($iAnnounced)
+  File.Save(sDir &/ "." & sId, sName & "\n" & sIcon & "\n" & sEntry & "\n" & sCommand & "\n")
+  Move sDir &/ "." & sId To sDir &/ sId
+
+Catch
+  Error "deskpanel: cannot tell deskd a program is starting: "; Error.Text
+
+End
+
+'' A program of the menu (a pinned button, a menu entry): deskd is told it is starting, then gtk-launch starts it
+Private Sub LaunchApp(sId As String)
+
+  Dim sPath As String = DesktopFile(sId)
+  Dim cKeys As Collection
+
+  If sPath Then
+    cKeys = EntryKeys(sPath)
+    Announce(cKeys["Name"], cKeys["Icon"], sPath, "")
+  Endif
+  Start(["gtk-launch", Replace(sId, ".desktop", "")])
+
+End
+
+'' The Starting buttons' spinners turn while there are any
+Public Sub Spin_Timer()
+
+  Dim hButton As ToolButton
+
+  If $aSpinning.Count = 0 Then
+    $hSpin.Stop()
+    Return
+  Endif
+  $iSpin = ($iSpin + 1) Mod String.Len(SpinFrames)
+  For Each hButton In $aSpinning
+    Try hButton.Text = String.Mid(SpinFrames, $iSpin + 1, 1) & String.Mid(hButton.Text, 2)
+  Next
+
+End
+
+Public Sub StartingButton_Click()
+
+  ' nothing to do: the program's own button replaces it when its window shows
+
+End
+
 '' Start a program with the environment the panel was started with: not its colours, not its own variables
 '' Starts a program in your home folder (a .desktop Path= still wins), without the panel's own colours
 Private Sub Start(aProgram As String[])
@@ -1088,6 +1150,10 @@ Private Sub Fill()
   Dim vId As Variant
   Dim aIds As New String[]
   Dim hButton As ToolButton
+  Dim sStarting, sLine As String
+  Dim aStarting As New String[][]
+  Dim aField As String[]
+  Dim iCount As Integer
 
   If $bAttached And If Shm.Exist("deskwindows") Then
     cWindows = Shm["deskwindows"]                       ' one copy: each read is a copy
@@ -1097,6 +1163,11 @@ Private Sub Fill()
   Else
     cWindows = New Collection
   Endif
+  If $bAttached And If Shm.Exist("deskstarting") Then sStarting = Shm["deskstarting"]
+  For Each sLine In Split(sStarting, "\n", "", True)     ' id, name, icon: programs started, no window yet
+    aField = Split(sLine, "\t")
+    If aField.Count >= 3 Then aStarting.Add(aField)
+  Next
   If $bAttached And If Shm.Exist("desklaunchpinned") Then
     For Each vId In Shm["desklaunchpinned"]             ' a ShmArray: copy it
       aPinned.Add(vId)
@@ -1107,7 +1178,7 @@ Private Sub Fill()
     If cWin["desktop"] <> iSpace And If cWin["desktop"] <> -1 Then Continue
     aIds.Add(cWindows.Key)
   Next
-  sKey = aPinned.Join(";") & "|" & sActive & "|" & CStr(iSpace) & "/" & CStr(iSpaces) & "|"
+  sKey = aPinned.Join(";") & "|" & sActive & "|" & CStr(iSpace) & "/" & CStr(iSpaces) & "|" & sStarting & "|"
   For Each sId In aIds
     sKey &= sId & "=" & cWindows[sId]["title"] & IIf(cWindows[sId]["minimized"], "~", "") & ";"
   Next
@@ -1121,6 +1192,8 @@ Private Sub Fill()
   Next
 
   $hWindows.Children.Clear()
+  $aSpinning.Clear()
+  iCount = Max(1, aIds.Count + aStarting.Count)
   For Each sId In aIds
     cWin = cWindows[sId]
     hButton = New ToolButton($hWindows) As "WinButton"
@@ -1133,13 +1206,36 @@ Private Sub Fill()
       hButton.Resize($iHeight - 4, $iHeight - 4)        ' icons only, the title in the tooltip
       If Not hButton.Picture Then hButton.Text = Left(cWin["title"], 2)
     Else
-      hButton.Width = Min(240, Max(120, ($hWindows.Width - 4 * aIds.Count) / Max(1, aIds.Count)))
+      hButton.Width = Min(240, Max(120, ($hWindows.Width - 4 * iCount) / iCount))
       hButton.Text = Shorten(cWin["title"], hButton.Font, hButton.Width - $iIcon - 20)
       hButton.Height = $iHeight - 4
     Endif
     If $iBack >= 0 Then hButton.Foreground = ButtonText(hButton.Value)
     If cWin["minimized"] Then hButton.Foreground = Color.Merge(TextColor(), BackColor(), 0.5)
   Next
+  For Each aField In aStarting                          ' a spinner, its icon, "Starting <name>…"
+    hButton = New ToolButton($hWindows) As "StartingButton"
+    hButton.Tag = aField[0]
+    hButton.Tooltip = "Starting " & aField[1] & "…"
+    hButton.Picture = Icon(aField[2])
+    If $bVertical Then
+      hButton.Resize($iHeight - 4, $iHeight - 4)
+      If Not hButton.Picture Then hButton.Text = String.Left(SpinFrames, 1)
+    Else
+      hButton.Width = Min(240, Max(120, ($hWindows.Width - 4 * iCount) / iCount))
+      hButton.Text = String.Mid(SpinFrames, $iSpin + 1, 1) & " " & Shorten("Starting " & aField[1] & "…", hButton.Font, hButton.Width - $iIcon - 36)
+      hButton.Height = $iHeight - 4
+      $aSpinning.Add(hButton)
+    Endif
+    hButton.Foreground = Color.Merge(TextColor(), BackColor(), 0.35)
+  Next
+  If $aSpinning.Count Then
+    If Not $hSpin Then
+      $hSpin = New Timer As "Spin"
+      $hSpin.Delay = 150
+    Endif
+    If Not $hSpin.Enabled Then $hSpin.Start()
+  Endif
 
   $hSpaces.Children.Clear()
   For i = 0 To iSpaces - 1
@@ -1267,7 +1363,7 @@ End
 
 Public Sub PinButton_Click()
 
-  Start(["gtk-launch", Replace(Last.Tag, ".desktop", "")])
+  LaunchApp(Last.Tag)
 
 End
 

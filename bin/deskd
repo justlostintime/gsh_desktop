@@ -34,6 +34,12 @@
 '                      deskthemename is that GTK theme. Everything of the gsh desktop follows desktheme
 '   deskevent          the last event, "window_opened 0x03e00007" and so on
 '   deskpid            the process id of deskd
+'   deskstarting       the programs being started, a line each: launch id, name, icon (a tab between). A launcher (the
+'                      menu, the panel, the launcher, the desktop) writes a file into
+'                      $XDG_RUNTIME_DIR/deskstarting-<segment> (lines: name, icon, menu entry file, command) and moves it
+'                      to its id; the program is starting until a window of it appears (its _NET_STARTUP_ID, its
+'                      WM_CLASS, else the first new window), StartingTime seconds at most. The root window's
+'                      _GSH_STARTING (CARDINAL) counts them: the window manager shows a busy pointer meanwhile
 ' Window ids are written the way wmctrl writes them, 0x and 8 hex digits.
 '
 ' Events: window_opened, window_closed, window_activated, window_title, window_state (minimized, maximized or
@@ -68,7 +74,7 @@
 ' ClassRef, not Class: in a script with a Class ... End Class block a plain Class line starts another class
 ClassRef Shm
 ClassRef ShmMem
-Use "gb.desktop", "gb.desktop.x11", "gb.settings", "westwood.shmmem:2.4", "gb.signal"
+Use "gb.desktop", "gb.desktop.x11", "gb.settings", "gb.inotify", "westwood.shmmem:2.4", "gb.signal"
 
 ' X errors: GTK ends the program on one it did not expect, such as reading a window that closed a moment ago (as a
 ' panel restarts). A handler of our own ignores them; GTK puts its handler back in place for the errors it checks.
@@ -91,14 +97,20 @@ Private Const DeskSymbols As Integer = 2000             ' and how many variables
 Private Const ScanDelay As Integer = 25                 ' ms: events come in bursts, often twice; one scan after them
 Private Const TitleDelay As Integer = 500                ' ms: at most two scans a second for title changes alone, a
                                                         ' terminal's busy spinner changes its title many times a second
+Private Const StartingTime As Integer = 20               ' s: a program that shows no window by then is no longer starting
 Private Const SettleDelay As Integer = 300              ' ms: a new window often gets its title just after it shows
-Private Const Variables As String = "deskwindows,deskactive,deskactivetitle,deskworkspace,deskworkspaces,desktheme,deskthemename,deskevent,deskpid"
+Private Const Variables As String = "deskwindows,deskactive,deskactivetitle,deskworkspace,deskworkspaces,desktheme,deskthemename,deskevent,deskpid,deskstarting"
 
 Private $sSegment As String
 Private $sPidFile As String
 Private $sHandlers As String                            ' ~/.gshdesktop/handlers
 Private $bVerbose As Boolean
 Private $bEnded As Boolean
+Private $sStartDir As String                            ' $XDG_RUNTIME_DIR/deskstarting-<segment>: a file per launch
+Private $hStartWatch As Watch
+Private $cStarting As New Collection                    ' launch id -> [name, icon, hints (lower case, a space between), started]
+Private $hStartTimer As Timer
+Private $iStartingSet As Integer = -1                   ' the count last put in _GSH_STARTING
 Private $hConf As Settings                              ' config/desktop.conf
 Private $sConfStamp As String                           ' its date when last read (Reread)
 Private $hModeWatch As DeskModeWatch
@@ -207,6 +219,8 @@ Public Sub Main()
 
   Shm["deskpid"] = Application.Id
   Shm["deskevent"] = ""
+  Shm["deskstarting"] = ""
+  StartingInit()
   ReadDesktop(False)                                    ' the desktop as it is now: no events for what is already there
   ReadTheme(False)
   LoadSettings()
@@ -481,6 +495,7 @@ Private Sub ReadDesktop(bEvents As Boolean)
   Dim sId, sActive, sTitle As String
   Dim iWorkspace, iWorkspaces As Integer
   Dim iId As Integer
+  Dim aNew As New Integer[]
 
   iWorkspace = RootValue("current")
   iWorkspaces = RootValue("count")
@@ -509,6 +524,7 @@ Private Sub ReadDesktop(bEvents As Boolean)
     ' A new window: ask X11 for its property changes and moves, without them the watcher reports no title,
     ' state or geometry change for it. Try: it may have closed already
     If Not $cWindows.Exist(sId) Then
+      aNew.Add(hWin.Id)
       Try X11.WatchWindow(hWin.Id, True)
       If Error And If $bVerbose Then Problem("cannot watch " & sId & ": " & Error.Text)
     Endif
@@ -554,6 +570,10 @@ Private Sub ReadDesktop(bEvents As Boolean)
     If sActive <> $sActive And If sActive Then FireWindow("window_activated", sActive, cNow[sActive]["title"])
     If iWorkspaces <> $iWorkspaces Then Fire("workspaces_changed", [CStr(iWorkspaces)])
     If iWorkspace <> $iWorkspace Then Fire("workspace_changed", [CStr(iWorkspace)])
+    For Each iId In aNew                                ' a program being started showed its window
+      StartedWindow(iId, True)
+    Next
+    If sActive <> $sActive And If sActive Then StartedWindow(ActiveId(), False)   ' or raised the one it had
   Endif
 
   $cWindows = cNow
@@ -678,6 +698,171 @@ Public Sub Application_Signal(iSignal As Integer)
   Note("stopped by signal " & CStr(iSignal))
   Finish()
   Quit 0
+
+End
+
+' ---------------------------------------------------------------- programs being started
+
+'' The folder the launchers write to, emptied of what an earlier deskd left, and watched
+Private Sub StartingInit()
+
+  Dim sName As String
+
+  If Not Env["XDG_RUNTIME_DIR"] Then Return
+  $sStartDir = Env["XDG_RUNTIME_DIR"] &/ "deskstarting-" & $sSegment
+  If Not IsDir($sStartDir) Then Try Mkdir $sStartDir
+  If Not IsDir($sStartDir) Then
+    Problem("cannot make " & $sStartDir & ": no busy pointer while programs start")
+    Return
+  Endif
+  For Each sName In Dir($sStartDir)
+    Try Kill $sStartDir &/ sName
+  Next
+  SetStarting(0)
+  $hStartTimer = New Timer As "StartTimer"
+  $hStartTimer.Delay = 1000
+  $hStartWatch = New Watch($sStartDir, False, Watch.MoveTo) As "StartDir"
+
+Catch
+  Problem("programs being started: " & Error.Text)
+
+End
+
+'' A launcher announced a program (its file moved in, whole): name, icon, menu entry file, command
+Public Sub StartDir_MoveTo()
+
+  Dim sName As String = Watch.Name
+  Dim sText As String
+  Dim aLines As String[]
+
+  If sName Begins "." Then Return
+  Try sText = File.Load($sStartDir &/ sName)
+  Try Kill $sStartDir &/ sName
+  If Not sText Then Return
+  aLines = Split(sText, "\n")
+  While aLines.Count < 4
+    aLines.Add("")
+  Wend
+  $cStarting[sName] = [aLines[0], aLines[1], LaunchHints(aLines[2], aLines[3]), CStr(Timer)]
+  Note("starting " & aLines[0] & " (" & sName & ")")
+  PublishStarting()
+
+Catch
+  Problem("a program being started: " & Error.Text)
+
+End
+
+'' What its window's WM_CLASS may be, in lower case: the menu entry's name and StartupWMClass, the program's file name
+Private Sub LaunchHints(sEntry As String, sCommand As String) As String
+
+  Dim aHints As New String[]
+  Dim sText, sLine, sExec As String
+  Dim aWords As String[]
+
+  If sEntry Then
+    aHints.Add(LCase(File.BaseName(sEntry)))
+    Try sText = File.Load(sEntry)
+    For Each sLine In Split(sText, "\n")
+      If sLine Begins "[" And If Trim(sLine) <> "[Desktop Entry]" Then Break
+      If sLine Begins "StartupWMClass=" Then aHints.Add(LCase(Trim(Mid(sLine, 16))))
+      If sLine Begins "Exec=" Then sExec = Trim(Mid(sLine, 6))
+    Next
+  Endif
+  If Not sExec Then sExec = sCommand
+  aWords = Split(sExec, " ", "\"", True)
+  If aWords.Count Then aHints.Add(LCase(File.Name(aWords[0])))
+  Return aHints.Join(" ")
+
+End
+
+'' A window appeared (bNew) or was made active: the program being started it belongs to has started
+Private Sub StartedWindow(iId As Integer, bNew As Boolean)
+
+  Dim sStartup, sClass, sFound, sWord As String
+  Dim aEntry As String[]
+
+  If $cStarting.Count = 0 Or If iId = 0 Then Return
+  Try sStartup = X11.GetWindowProperty(iId, "_NET_STARTUP_ID")
+  If sStartup And If $cStarting.Exist(sStartup) Then sFound = sStartup
+  If Not sFound Then
+    Try sClass = X11.GetWindowProperty(iId, "WM_CLASS")
+    For Each sWord In Split(LCase(sClass), "\x00", "", True)
+      For Each aEntry In $cStarting
+        If InStr(" " & aEntry[2] & " ", " " & sWord & " ") Then
+          sFound = $cStarting.Key
+          Break
+        Endif
+      Next
+      If sFound Then Break
+    Next
+  Endif
+  If Not sFound And If bNew Then                        ' none matched: the one waiting longest
+    For Each aEntry In $cStarting
+      sFound = $cStarting.Key
+      Break
+    Next
+  Endif
+  If Not sFound Then Return
+  Note("started " & $cStarting[sFound][0] & ": window " & WindowId(iId))
+  $cStarting.Remove(sFound)
+  PublishStarting()
+
+End
+
+'' Programs that showed no window in time are no longer shown as starting
+Public Sub StartTimer_Timer()
+
+  Dim aEntry As String[]
+  Dim aGone As New String[]
+  Dim sKey As String
+
+  For Each aEntry In $cStarting
+    If Timer - CFloat(aEntry[3]) >= StartingTime Then aGone.Add($cStarting.Key)
+  Next
+  If aGone.Count = 0 Then Return
+  For Each sKey In aGone
+    Note("no window from " & $cStarting[sKey][0] & " in " & CStr(StartingTime) & " s")
+    $cStarting.Remove(sKey)
+  Next
+  PublishStarting()
+
+Catch
+  Problem("programs being started: " & Error.Text)
+
+End
+
+'' deskstarting and _GSH_STARTING from what is starting now; the timer runs while something is
+Private Sub PublishStarting()
+
+  Dim aLines As New String[]
+  Dim aEntry As String[]
+  Dim sText As String
+
+  For Each aEntry In $cStarting
+    aLines.Add($cStarting.Key & "\t" & aEntry[0] & "\t" & aEntry[1])
+  Next
+  sText = aLines.Join("\n")
+  If Shm["deskstarting"] <> sText Then Shm["deskstarting"] = sText
+  SetStarting($cStarting.Count)
+  If $cStarting.Count Then
+    If Not $hStartTimer.Enabled Then $hStartTimer.Start()
+  Else
+    $hStartTimer.Stop()
+  Endif
+
+End
+
+'' The root window's _GSH_STARTING, for the window manager's busy pointer
+Private Sub SetStarting(iCount As Integer)
+
+  If iCount = $iStartingSet Then Return
+  Try X11.SetWindowProperty(X11.RootWindow, "_GSH_STARTING", "CARDINAL", [iCount])
+  If Error Then
+    Problem("cannot set _GSH_STARTING: " & Error.Text)
+    Return
+  Endif
+  Try X11.Flush()
+  $iStartingSet = iCount
 
 End
 
@@ -931,6 +1116,10 @@ Private Sub Finish()
     Try hProcess.Kill()
   Next
   $hWatcher = Null
+  If $hStartTimer Then $hStartTimer.Stop()
+  $hStartWatch = Null
+  $cStarting.Clear()
+  SetStarting(0)                                        ' no busy pointer left behind
   For Each sName In Split(Variables, ",")
     If Shm.Exist(sName) Then Try Shm.Free(sName)
   Next

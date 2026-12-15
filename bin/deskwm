@@ -88,6 +88,7 @@ Extern XGrabPointer(hDisplay As Pointer, iWindow As Long, bOwnerEvents As Intege
 Extern XUngrabPointer(hDisplay As Pointer, iTime As Long) As Integer In "libX11:6"
 Extern XQueryPointer(hDisplay As Pointer, iWindow As Long, pRoot As Pointer, pChild As Pointer, pRootX As Pointer, pRootY As Pointer, pX As Pointer, pY As Pointer, pMask As Pointer) As Integer In "libX11:6"
 Extern XCreateFontCursor(hDisplay As Pointer, iShape As Integer) As Long In "libX11:6"
+Extern XcursorLibraryLoadCursor(hDisplay As Pointer, sName As String) As Long In "libXcursor:1"
 Extern XDefineCursor(hDisplay As Pointer, iWindow As Long, iCursor As Long) As Integer In "libX11:6"
 Extern XGetWindowProperty(hDisplay As Pointer, iWindow As Long, iProperty As Long, iOffset As Long, iLength As Long, bDelete As Integer, iReqType As Long, pType As Pointer, pFormat As Pointer, pCount As Pointer, pAfter As Pointer, pData As Pointer) As Integer In "libX11:6"
 Extern XChangeProperty(hDisplay As Pointer, iWindow As Long, iProperty As Long, iType As Long, iFormat As Integer, iMode As Integer, pData As Pointer, iCount As Integer) As Integer In "libX11:6"
@@ -204,6 +205,8 @@ Private $sColourOut As String
 Private $hLook As Timer                                 ' every 2 seconds: the colour mode changed?
 Private $sModeStamp As String
 Private $cCursors As New Collection
+Private $iBusyCursor As Long                            ' the arrow with a spinner: a program is being started
+Private $bStarting As Boolean                           ' deskd's _GSH_STARTING on the root is above 0
 ' the window theme (org.mate.Marco.general theme)
 Private $sThemeName As String
 Private $bThemeRead As Boolean
@@ -523,7 +526,10 @@ Private Sub Setup()
   $cCursors["5"] = XCreateFontCursor($pDisplay, 16)     ' bottom
   $cCursors["6"] = XCreateFontCursor($pDisplay, 12)     ' bottom left
   $cCursors["7"] = XCreateFontCursor($pDisplay, 70)     ' left
+  Try $iBusyCursor = XcursorLibraryLoadCursor($pDisplay, "left_ptr_watch")   ' the cursor theme's, as MATE shows it
+  If $iBusyCursor = 0 Then $iBusyCursor = XCreateFontCursor($pDisplay, 150)   ' no libXcursor or no such cursor: the watch
   XDefineCursor($pDisplay, $iRoot, $cCursors["arrow"])
+  StartingChanged()
   ' keys: marco's settings, followed
   XkbSetDetectableAutoRepeat($pDisplay, 1, Alloc(8))    ' a held Alt sends no releases until let go
   $hRegrab = New Timer As "Regrab"
@@ -787,7 +793,10 @@ Private Sub PropertyNotify(iWin As Long, iAtom As Long)
   Dim sName, sKind As String
   Dim aState As Long[]
 
-  If iWin = $iRoot Then Return
+  If iWin = $iRoot Then
+    If iAtom = Atom("_GSH_STARTING") Then StartingChanged()
+    Return
+  Endif
   If Not $cClients.Exist(CStr(iWin)) Then Return
   hClient = $cClients[CStr(iWin)]
   sName = AtomName(iAtom)
@@ -2194,6 +2203,38 @@ Private Sub CanMinimize(hClient As Client) As Boolean
 
 End
 
+'' The arrow, or the busy arrow while a program is being started
+Private Sub BaseCursor() As Long
+
+  If $bStarting And If $iBusyCursor Then Return $iBusyCursor
+  Return $cCursors["arrow"]
+
+End
+
+'' deskd counts the programs being started in the root's _GSH_STARTING: the busy arrow on the desktop and the frames
+'' (and the windows inside them that keep their frame's cursor) while there are any
+Private Sub StartingChanged()
+
+  Dim aCount As Long[] = GetLongs($iRoot, Atom("_GSH_STARTING"))
+  Dim bNow As Boolean
+  Dim hClient As Client
+
+  If aCount.Count > 0 Then bNow = aCount[0] > 0
+  If bNow = $bStarting Then Return
+  $bStarting = bNow
+  XDefineCursor($pDisplay, $iRoot, BaseCursor())
+  For Each hClient In $cClients
+    If Not hClient.Framed Then Continue
+    If hClient.Frame = $iHoverFrame And If IsDigit($sHover) Then Continue   ' showing which way it sizes
+    XDefineCursor($pDisplay, hClient.Frame, BaseCursor())
+  Next
+  XFlush($pDisplay)
+
+Catch
+  Problem("busy pointer: " & Error.Text)
+
+End
+
 '' The pointer over a frame: its buttons lit, the cursor showing which way it sizes
 Private Sub Hover(iFrame As Long, iX As Integer, iY As Integer)
 
@@ -2209,11 +2250,15 @@ Private Sub Hover(iFrame As Long, iX As Integer, iY As Integer)
   $iHoverFrame = If(hClient, iFrame, 0)
   $sHover = sRegion
   If iOld And If iOld <> iFrame And If $cFrames.Exist(CStr(iOld)) Then   ' left it (into its window, too):
-    XDefineCursor($pDisplay, iOld, $cCursors["arrow"])  ' the arrow again, as the window inherits the frame's
+    XDefineCursor($pDisplay, iOld, BaseCursor())        ' the arrow again, as the window inherits the frame's
     DrawFrame($cFrames[CStr(iOld)])
   Endif
   If hClient Then
-    XDefineCursor($pDisplay, iFrame, If(IsDigit(sRegion), $cCursors[sRegion], $cCursors["arrow"]))
+    If IsDigit(sRegion) Then
+      XDefineCursor($pDisplay, iFrame, $cCursors[sRegion])
+    Else
+      XDefineCursor($pDisplay, iFrame, BaseCursor())
+    Endif
     DrawFrame(hClient)
   Endif
 
