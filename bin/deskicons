@@ -93,6 +93,11 @@ Private $bBand As Boolean
 Private $aBand As Integer[]
 
 Private $hMenu As Menu
+Private $hWithList As ListView                          ' the Open With box's list while it shows
+Private $sWithId As String                              ' the program picked there (its menu entry's id)
+Private $sWithType As String                            ' the file's type
+Private $bWithAlways As Boolean                         ' make it the type's default
+Private $bWithFilling As Boolean                        ' the box sets its own check box
 Private $iMenuX As Integer
 Private $iMenuY As Integer
 
@@ -1398,6 +1403,7 @@ End
 
 ' ---------------------------------------------------------------- actions
 
+'' Opens each item as caja would: launchers, folders and the places as before; a file by what it is (OpenFile)
 Private Sub OpenItems(aItems As DeskItem[])
 
   Dim hItem As DeskItem
@@ -1405,10 +1411,369 @@ Private Sub OpenItems(aItems As DeskItem[])
   For Each hItem In aItems
     If hItem.IsLauncher Then
       Start(["gio", "launch", hItem.Path], User.Home)
-    Else
+    Else If hItem.IsSpecial Or If hItem.IsDir Then
       Start(["gio", "open", hItem.Path], User.Home)
+    Else
+      OpenFile(hItem.Path)
     Endif
   Next
+
+Catch
+  Error "deskicons: open: "; Error.Text
+
+End
+
+'' A program runs; a script asks first (caja's own setting, executable-text-activation: ask, launch or display); an
+'' AppImage not yet runnable asks to be made runnable; any other file goes to its type's default program, or to the
+'' Open With box when its type has none
+Private Sub OpenFile(sPath As String)
+
+  Dim sType As String = ContentType(sPath)
+  Dim sKind As String = ProgramKind(sPath, sType)
+
+  If sKind = "program" Then
+    Run(sPath, False)
+    Return
+  Endif
+  If sKind = "script" Then
+    Select Case GSetting("org.mate.caja.preferences", "executable-text-activation")
+      Case "launch"
+        Run(sPath, False)
+        Return
+      Case "display"
+      Case Else
+        Select Case AskChoice(File.Name(sPath) & " is a script, a program written as text. Run it, or show what it says?", ["Run in Terminal", "Display", "Cancel", "Run"])
+          Case 0
+            Run(sPath, True)
+            Return
+          Case 1
+          Case 3
+            Run(sPath, False)
+            Return
+          Case Else
+            Return
+        End Select
+    End Select
+  Else If sType = "application/vnd.appimage" Or If LCase(sPath) Ends ".appimage" Then
+    If Confirm(File.Name(sPath) & " is a program that is not marked as runnable yet. Make it runnable and run it?", "Make Runnable and Run") Then
+      Exec ["chmod", "u+x", sPath] Wait
+      If Process.LastValue = 0 Then
+        Run(sPath, False)
+      Else
+        Confirm("Cannot make " & File.Name(sPath) & " runnable: is it on a drive that allows no programs?", "")
+      Endif
+    Endif
+    Return
+  Endif
+  If MimeApps(sType)[0] Then
+    Start(["sh", "-c", "gio open \"$1\" > /dev/null 2>&1 || notify-send -i dialog-error \"Cannot open ${1##*/}\" \"No program opened it. Try Open With in its right-click menu.\"", "sh", sPath], User.Home)
+  Else
+    OpenWith(sPath, sType)
+  Endif
+
+End
+
+'' "program" (a runnable file in machine code: an AppImage made runnable too), "script" (runnable, as text), or "" for
+'' anything else, runnable or not (files on a Windows drive are all marked runnable)
+Private Sub ProgramKind(sPath As String, sType As String) As String
+
+  Dim hFile As File
+  Dim sHead As String
+
+  If IsDir(sPath) Or If Not Access(sPath, gb.Exec) Then Return ""
+  Try hFile = Open sPath For Read
+  If Error Then Return ""
+  Try sHead = Read #hFile, -4
+  Try Close #hFile
+  If sHead Begins "#!" Then Return "script"
+  If sHead = Chr$(127) & "ELF" Then Return "program"
+  If sType Begins "text/" Or If sType = "application/x-shellscript" Then Return "script"
+  Return ""
+
+End
+
+'' Runs a program in its own folder, or in a terminal (MATE's terminal setting, as the desktop's own Open a Terminal;
+'' the argument before the command as that terminal wants it)
+Private Sub Run(sPath As String, bTerminal As Boolean)
+
+  Dim sTerminal As String = GSetting("org.mate.applications-terminal", "exec")
+  Dim sArg As String = GSetting("org.mate.applications-terminal", "exec-arg")
+
+  If Not bTerminal Then
+    Start([sPath], File.Dir(sPath))
+    Return
+  Endif
+  If Not sTerminal Then sTerminal = "x-terminal-emulator"
+  Select Case File.Name(Split(sTerminal, " ", "", True)[0])
+    Case "mate-terminal"                                ' MATE's setting is for its own terminal (-x)
+      If Not sArg Then sArg = "-x"
+    Case "gnome-terminal"
+      sArg = "--"
+    Case "kitty"
+      sArg = ""
+    Case Else                                           ' konsole, xterm, xfce4-terminal, x-terminal-emulator...
+      sArg = "-e"
+  End Select
+  If sArg Then
+    Start([sTerminal, sArg, sPath], File.Dir(sPath))
+  Else
+    Start([sTerminal, sPath], File.Dir(sPath))
+  Endif
+
+End
+
+'' The file's type as GIO tells it (from its name and contents), "" when unknown
+Private Sub ContentType(sPath As String) As String
+
+  Dim sOut, sLine As String
+
+  Try Exec ["gio", "info", "-a", "standard::content-type", sPath] To sOut
+  For Each sLine In Split(sOut, "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "standard::content-type: " Then Return Mid(sLine, 25)
+  Next
+  Return ""
+
+End
+
+'' The programs for a type, as the system lists them for caja: [0] the default ("" none), then each registered one
+Private Sub MimeApps(sType As String) As String[]
+
+  Dim aApps As String[] = [""]
+  Dim sOut, sLine As String
+
+  If Not sType Then Return aApps
+  Try Exec ["env", "LC_ALL=C", "gio", "mime", sType] To sOut
+  For Each sLine In Split(sOut, "\n")
+    If sLine Begins "Default application" And If RInStr(sLine, ": ") Then
+      aApps[0] = Trim(Mid(sLine, RInStr(sLine, ": ") + 2))
+    Else If sLine Begins "\t" Then
+      sLine = Trim(sLine)
+      If sLine And If Not aApps.Exist(sLine) Then aApps.Add(sLine)
+    Endif
+  Next
+  Return aApps
+
+End
+
+'' The folders that hold programs' menu entries, the user's own first
+Private Sub AppDirs() As String[]
+
+  Dim aDirs As New String[]
+  Dim sDir As String
+  Dim sData As String = Env["XDG_DATA_DIRS"]
+
+  If Not sData Then sData = "/usr/local/share:/usr/share"
+  If Env["XDG_DATA_HOME"] Then
+    aDirs.Add(Env["XDG_DATA_HOME"] &/ "applications")
+  Else
+    aDirs.Add(User.Home &/ ".local/share/applications")
+  Endif
+  For Each sDir In Split(sData, ":", "", True)
+    If Not aDirs.Exist(sDir &/ "applications") Then aDirs.Add(sDir &/ "applications")
+  Next
+  Return aDirs
+
+End
+
+'' A program's menu entry file from its id (kde4-foo.desktop may be kde4/foo.desktop), "" when none
+Private Sub AppPath(sId As String) As String
+
+  Dim sDir, sSub As String
+  Dim i As Integer = InStr(sId, "-")
+
+  If i > 1 Then sSub = Left(sId, i - 1) & "/" & Mid(sId, i + 1)
+  For Each sDir In AppDirs()
+    If Exist(sDir &/ sId) Then Return sDir &/ sId
+    If sSub And If Exist(sDir &/ sSub) Then Return sDir &/ sSub
+  Next
+  Return ""
+
+End
+
+'' A menu entry's Name, Icon, whether it shows (not NoDisplay/Hidden, an application) and takes a file: [name, icon, "1"|""]
+Private Sub AppInfo(sFile As String) As String[]
+
+  Dim sText, sLine, sName, sIcon, sExec As String
+  Dim bEntry, bHidden, bFile As Boolean
+  Dim bApp As Boolean = True
+
+  Try sText = File.Load(sFile)
+  For Each sLine In Split(sText, "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      bEntry = sLine = "[Desktop Entry]"
+      Continue
+    Endif
+    If Not bEntry Then Continue
+    If sLine Begins "Name=" And If Not sName Then sName = Mid(sLine, 6)
+    If sLine Begins "Icon=" Then sIcon = Mid(sLine, 6)
+    If sLine Begins "Exec=" Then sExec = Mid(sLine, 6)
+    If sLine = "NoDisplay=true" Or If sLine = "Hidden=true" Then bHidden = True
+    If sLine Begins "Type=" And If sLine <> "Type=Application" Then bApp = False
+  Next
+  If Not sName Then sName = File.BaseName(sFile)
+  If InStr(sExec, "%f") Or InStr(sExec, "%F") Or InStr(sExec, "%u") Or InStr(sExec, "%U") Then bFile = True
+  If bApp And Not bHidden And bFile Then Return [sName, sIcon, "1"]
+  Return [sName, sIcon, ""]
+
+End
+
+'' Opens a file with one program, by its menu entry
+Private Sub OpenWithApp(sPath As String, sId As String)
+
+  Dim sApp As String = AppPath(sId)
+
+  If Not sApp Then
+    Try Exec ["notify-send", "-i", "dialog-error", "Cannot open " & File.Name(sPath), "The program " & sId & " is not installed."]
+    Return
+  Endif
+  Start(["sh", "-c", "gio launch \"$1\" \"$2\" > /dev/null 2>&1 || notify-send -i dialog-error \"Cannot open ${2##*/}\" \"The program did not start.\"", "sh", sApp, sPath], User.Home)
+
+End
+
+'' The Open With box: the programs for the file's type, or every program; the one picked can become the type's default
+Private Sub OpenWith(sPath As String, sType As String)
+
+  Dim hBox As Window = DialogBox("Open With")
+  Dim aColours As Integer[] = Colours()
+  Dim hLabel As TextLabel
+  Dim hCheck, hAll As CheckBox
+  Dim hRow As Panel
+  Dim hSpring As Panel
+  Dim hButton As Button
+  Dim sDesc As String = sType
+
+  $sWithType = sType
+  $sWithId = ""
+  $bWithAlways = False
+  hLabel = New TextLabel(hBox)
+  hLabel.Text = "Open " & File.Name(sPath) & " with:"
+  hLabel.Height = 24
+  $hWithList = New ListView(hBox) As "WithList"
+  $hWithList.Expand = True
+  $hWithList.Background = aColours[3]
+  $hWithList.Foreground = aColours[1]
+  hAll = New CheckBox(hBox) As "WithAll"
+  hAll.Text = "Show all programs"
+  hAll.Foreground = aColours[1]
+  hAll.Height = 24
+  If sType Then
+    hCheck = New CheckBox(hBox) As "WithAlways"
+    hCheck.Text = "Always open this kind of file (" & sDesc & ") with it"
+    hCheck.Foreground = aColours[1]
+    hCheck.Height = 24
+  Endif
+  hRow = New Panel(hBox)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 32
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  hButton = DialogButton(hRow, "Cancel", False)
+  hButton.Tag = "no"
+  hButton = DialogButton(hRow, "Open", True)
+  hButton.Tag = "yes"
+  FillWith(False)
+  If $hWithList.Count = 0 Then
+    $bWithFilling = True
+    hAll.Value = True                                   ' none for this type: every program
+    $bWithFilling = False
+    FillWith(True)
+  Endif
+  hBox.Resize(440, 460)
+  hBox.Center()
+  $hWithList.SetFocus()
+  If hBox.ShowModal() = 1 And If $sWithId Then
+    If $bWithAlways And If $sWithType Then Exec ["gio", "mime", $sWithType, $sWithId] Wait
+    OpenWithApp(sPath, $sWithId)
+  Endif
+  $hWithList = Null
+
+Catch
+  Error "deskicons: open with: "; Error.Text
+
+End
+
+'' The Open With list: the programs registered for the type, or every program that takes a file
+Private Sub FillWith(bAll As Boolean)
+
+  Dim aIds As New String[]
+  Dim aInfo As String[]
+  Dim cSeen As New Collection
+  Dim sId, sDir, sFile As String
+  Dim hImage As Image
+  Dim aMime As String[]
+  Dim aRows As New String[]
+
+  $hWithList.Clear()
+  $sWithId = ""
+  If bAll Then
+    For Each sDir In AppDirs()
+      If Not IsDir(sDir) Then Continue
+      For Each sFile In Dir(sDir, "*.desktop")
+        If Not cSeen.Exist(sFile) Then
+          cSeen[sFile] = True
+          aIds.Add(sFile)
+        Endif
+      Next
+    Next
+  Else
+    aMime = MimeApps($sWithType)
+    For Each sId In aMime
+      If sId And If Not aIds.Exist(sId) Then aIds.Add(sId)
+    Next
+  Endif
+  For Each sId In aIds
+    sFile = AppPath(sId)
+    If Not sFile Then Continue
+    aInfo = AppInfo(sFile)
+    If bAll And If Not aInfo[2] Then Continue           ' every program: those that take a file, shown in a menu
+    aRows.Add(aInfo[0] & "\t" & sId & "\t" & aInfo[1])
+  Next
+  If bAll Then aRows.Sort(gb.IgnoreCase + gb.Natural)   ' by name; the type's own programs as the system orders them
+  For Each sFile In aRows
+    aInfo = Split(sFile, "\t")
+    If $hWithList.Exist(aInfo[1]) Then Continue
+    hImage = Icon(aInfo[2])
+    If hImage Then
+      $hWithList.Add(aInfo[1], aInfo[0], hImage.Stretch(24, 24).Picture)
+    Else
+      $hWithList.Add(aInfo[1], aInfo[0])
+    Endif
+  Next
+  If $hWithList.Count Then
+    $hWithList.MoveFirst()
+    $hWithList.Item.Selected = True
+    $sWithId = $hWithList.Item.Key
+  Endif
+
+End
+
+Public Sub WithList_Select()
+
+  If $hWithList.Current Then $sWithId = $hWithList.Current.Key
+
+End
+
+Public Sub WithList_Activate()
+
+  If Not $hWithList.Current Then Return
+  $sWithId = $hWithList.Current.Key
+  $hWithList.Window.Close(1)
+
+End
+
+Public Sub WithAll_Click()
+
+  If $bWithFilling Then Return                          ' (set by the box itself)
+  FillWith(Last.Value)
+
+End
+
+Public Sub WithAlways_Click()
+
+  $bWithAlways = Last.Value
 
 End
 
@@ -1479,6 +1844,7 @@ Private Sub IconMenu()
   hItem = New Menu($hMenu) As "Act"
   hItem.Text = IIf(aSel.Count > 1, "Open " & CStr(aSel.Count) & " Items", "Open")
   hItem.Tag = "open"
+  If aSel.Count = 1 And If Not aSel[0].IsSpecial And If Not aSel[0].IsDir And If Not aSel[0].IsLauncher Then WithMenu(aSel[0].Path)
   If aSel.Count = 1 And If aSel[0].IsLauncher Then
     hItem = New Menu($hMenu) As "Act"
     hItem.Text = "Edit Launcher…"
@@ -1501,6 +1867,38 @@ Private Sub IconMenu()
     hItem.Tag = "trash"
   Endif
   $hMenu.Popup()
+
+End
+
+'' The Open With submenu: the programs for the file's type, the default first, then Other Program…
+Private Sub WithMenu(sPath As String)
+
+  Dim hWith, hItem As Menu
+  Dim aApps As String[] = MimeApps(ContentType(sPath))
+  Dim aInfo As String[]
+  Dim sId, sFile As String
+  Dim aDone As New String[]
+  Dim hImage As Image
+
+  hWith = New Menu($hMenu)
+  hWith.Text = "Open With"
+  For Each sId In aApps
+    If Not sId Or If aDone.Exist(sId) Then Continue
+    aDone.Add(sId)
+    sFile = AppPath(sId)
+    If Not sFile Then Continue
+    aInfo = AppInfo(sFile)
+    hItem = New Menu(hWith) As "Act"
+    hItem.Text = aInfo[0]
+    If sId = aApps[0] Then hItem.Text = aInfo[0] & " (default)"
+    hItem.Tag = "with:" & sId
+    hImage = Icon(aInfo[1])
+    If hImage Then hItem.Picture = hImage.Stretch(16, 16).Picture
+  Next
+  If aDone.Count Then hItem = New Menu(hWith)
+  hItem = New Menu(hWith) As "Act"
+  hItem.Text = "Other Program…"
+  hItem.Tag = "withother"
 
 End
 
@@ -1596,8 +1994,11 @@ Public Sub Act_Click()
       Start(["deskprefs", "--page", "appearance"], User.Home)   ' the gsh Settings window's Appearance page
     Case "displays"
       Start(["deskprefs", "--page", "displays"], User.Home)     ' its Displays page: the screens' layout
+    Case "withother"
+      If aSel.Count = 1 Then OpenWith(aSel[0].Path, ContentType(aSel[0].Path))
     Case Else
       If sTag Begins "size" Then Resize(CInt(Mid(sTag, 5)))
+      If sTag Begins "with:" And If aSel.Count = 1 Then OpenWithApp(aSel[0].Path, Mid(sTag, 6))
       If sTag Begins "drop" Then
         $hConf["Drop/Action"] = Mid(sTag, 5)
         $hConf.Save()
@@ -1767,6 +2168,10 @@ End
 '' Closes the box with 1 for its yes button, 0 for no: ShowModal returns it (the box is gone by then: its Tag cannot be read)
 Public Sub DialogButton_Click()
 
+  If CStr(Last.Tag) Begins "c" Then                     ' a button of AskChoice: its number + 1
+    Last.Window.Close(CInt(Mid(CStr(Last.Tag), 2)) + 1)
+    Return
+  Endif
   If Last.Tag = "yes" Then
     Last.Window.Close(1)
   Else
@@ -1811,6 +2216,39 @@ Private Sub Ask(sTitle As String, sPrompt As String, sValue As String) As String
   If InStr(sValue, ".") > 1 And Not IsDir($sDesk &/ sValue) Then hText.Select(0, RInStr(sValue, ".") - 1)   ' the name, not its extension
   If hBox.ShowModal() = 1 Then Return Trim(hText.Text)
   Return ""
+
+End
+
+'' A question with several buttons, the last one the default: the number of the one pressed, -1 when the box was closed
+Private Sub AskChoice(sText As String, aButtons As String[]) As Integer
+
+  Dim hBox As Window = DialogBox("Desktop")
+  Dim hLabel As TextLabel
+  Dim hRow As Panel
+  Dim hSpring As Panel
+  Dim hButton As Button
+  Dim i As Integer
+  Dim iWidth As Integer = 24
+
+  hLabel = New TextLabel(hBox)
+  hLabel.Text = sText
+  hLabel.Wrap = True
+  hLabel.Height = 60
+  hRow = New Panel(hBox)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 32
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  For i = 0 To aButtons.Max
+    hButton = DialogButton(hRow, aButtons[i], i = aButtons.Max)
+    hButton.Cancel = aButtons[i] = "Cancel"
+    hButton.Tag = "c" & CStr(i)
+    iWidth += hButton.Width + 6
+  Next
+  hBox.Resize(Max(384, iWidth), 130)
+  hBox.Center()
+  Return hBox.ShowModal() - 1
 
 End
 
