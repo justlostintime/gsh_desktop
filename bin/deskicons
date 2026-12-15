@@ -1751,18 +1751,27 @@ Private Sub DialogButton(hParent As Container, sText As String, bDefault As Bool
 
   hButton.Text = sText
   hButton.Width = Max(90, hButton.Font.TextWidth(sText) + 30)
-  hButton.Background = IIf(bDefault, &H4A6152, aColours[3])
-  hButton.Foreground = IIf(bDefault, &HF0F0F0, aColours[1])     ' set: gb.gtk3 draws a button's own text dark under the pointer
+  If bDefault Then                                      ' Foreground set: gb.gtk3 draws a button's own text dark under the pointer
+    hButton.Background = &H4A6152
+    hButton.Foreground = &HF0F0F0
+  Else
+    hButton.Background = aColours[3]
+    hButton.Foreground = aColours[1]
+  Endif
   hButton.Default = bDefault
   hButton.Cancel = Not bDefault
   Return hButton
 
 End
 
+'' Closes the box with 1 for its yes button, 0 for no: ShowModal returns it (the box is gone by then: its Tag cannot be read)
 Public Sub DialogButton_Click()
 
-  Last.Window.Tag = Last.Tag
-  Last.Window.Close()
+  If Last.Tag = "yes" Then
+    Last.Window.Close(1)
+  Else
+    Last.Window.Close(0)
+  Endif
 
 End
 
@@ -1800,8 +1809,7 @@ Private Sub Ask(sTitle As String, sPrompt As String, sValue As String) As String
   hText.SetFocus()
   hText.SelectAll()
   If InStr(sValue, ".") > 1 And Not IsDir($sDesk &/ sValue) Then hText.Select(0, RInStr(sValue, ".") - 1)   ' the name, not its extension
-  hBox.ShowModal()
-  If hBox.Tag = "yes" Then Return Trim(hText.Text)
+  If hBox.ShowModal() = 1 Then Return Trim(hText.Text)
   Return ""
 
 End
@@ -1809,13 +1817,18 @@ End
 '' A question with a yes button (sYes), or a message with OK when sYes is ""
 Private Sub Confirm(sText As String, sYes As String) As Boolean
 
-  Dim hBox As Window = DialogBox(If(sYes, sYes, "Desktop"))
-  Dim hLabel As Label
+  Dim hBox As Window
+  Dim hLabel As TextLabel
   Dim hRow As Panel
   Dim hSpring As Panel
   Dim hButton As Button
 
-  hLabel = New Label(hBox)
+  If sYes Then
+    hBox = DialogBox(sYes)
+  Else
+    hBox = DialogBox("Desktop")
+  Endif
+  hLabel = New TextLabel(hBox)
   hLabel.Text = sText
   hLabel.Wrap = True
   hLabel.Width = 360
@@ -1837,8 +1850,7 @@ Private Sub Confirm(sText As String, sYes As String) As Boolean
   Endif
   hBox.Resize(384, 110)
   hBox.Center()
-  hBox.ShowModal()
-  Return hBox.Tag = "yes"
+  Return hBox.ShowModal() = 1
 
 End
 
