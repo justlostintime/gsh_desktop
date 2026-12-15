@@ -1,0 +1,613 @@
+' troubleshooting-page - a page of the gsh Settings window (deskprefs): to find out what is wrong with the desktop.
+' The desktop's parts (running or not, for how long, their memory, run from the package or from a copy of your own in
+' ~/.local/bin, and a Restart button: `<part> -q`, then the part started again as at login), the logs in ~/.gshdesktop
+' (the newest lines, a filter, Copy, Clear), the versions (gsh desktop, gsh, Gambas, the system, the screens) and a
+' report: all of it in one text file on the desktop, to attach to a bug report.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings"
+
+Private Const LabelWidth As Integer = 170
+Private Const LogLines As Integer = 1000                ' the newest lines of a log shown
+Private Const ReportLines As Integer = 100              ' of each log in a report
+Private Const StopTime As Integer = 20                  ' seconds a part has to end after -q
+Private Const StartTime As Integer = 120                ' ...and to start again (a first start compiles)
+
+Private $hHost As Object
+Private $aParts As New String[]                         ' program names
+Private $aNames As New String[]                         ' what each is
+Private $cState As New Collection                       ' program -> its state Label
+Private $cButton As New Collection                      ' program -> its Restart Button
+Private $cRestart As New Collection                     ' program -> ["stop"|"start", the time it began]
+Private $hTick As Timer
+Private $hLogs As ComboBox
+Private $aLogFiles As New String[]
+Private $hFind As TextBox
+Private $hText As TextArea
+Private $hReportNote As TextLabel
+Private $bFilling As Boolean
+Private $iTicks As Integer
+
+Public Sub PageName() As String
+
+  Return "Troubleshooting"
+
+End
+
+Public Sub Build(hHost As Object)
+
+  Dim hRow As Panel
+  Dim hLabel As Label
+  Dim hButton As Button
+  Dim i As Integer
+
+  $hHost = hHost
+  $aParts.Clear()                                       ' (the same object builds the page again at each visit)
+  $aNames.Clear()
+  $cState.Clear()
+  $cButton.Clear()
+  $cRestart.Clear()
+  $aLogFiles.Clear()
+  $iTicks = 0
+  hHost.Heading("Troubleshooting", "To find out what is wrong: the desktop's parts, their logs and the versions. How much the parts log is set on the System page.")
+
+  AddPart("deskwm", "Window manager")
+  AddPart("deskpanel", "Panel")
+  AddPart("deskicons", "Desktop icons")
+  AddPart("deskmenu", "Applications menu")
+  AddPart("desklaunch", "Launcher")
+  AddPart("desknotify", "Notifications")
+  AddPart("deskscreen", "Screensaver and lock")
+  AddPart("desksettings", "Settings daemon")
+  AddPart("deskpolkit", "Password box")
+  AddPart("deskd", "Desktop daemon")
+  AddPart("gsh_assets", "Parts list (tray)")
+  AddPart("desksession", "Session")
+  AddPart("picom", "Compositor")
+
+  hHost.Section("The desktop's parts")
+  For i = 0 To $aParts.Max
+    hRow = hHost.Row(hHost.Page, $aNames[i], LabelWidth)
+    hLabel = New Label(hRow)
+    hLabel.Expand = True
+    $cState[$aParts[i]] = hLabel
+    If $aParts[i] <> "desksession" And If $aParts[i] <> "picom" Then   ' the session: restarting it ends it
+      hButton = New Button(hRow) As "Restart"
+      hButton.Text = "Restart"
+      hButton.Width = 90
+      hButton.Foreground = Color.Foreground             ' (else drawn dark on dark while pressed)
+      hButton.Tag = $aParts[i]
+      $cButton[$aParts[i]] = hButton
+    Endif
+  Next
+  hHost.Note(hHost.Page, "\"Your own copy\": a copy of the part in ~/.local/bin runs in place of the installed one.")
+
+  hHost.Section("Logs")
+  hRow = hHost.Row(hHost.Page, "Log", LabelWidth)
+  $hLogs = New ComboBox(hRow) As "Logs"
+  $hLogs.ReadOnly = True
+  $hLogs.Expand = True
+  hRow = hHost.Row(hHost.Page, "Show only lines with", LabelWidth)
+  $hFind = New TextBox(hRow) As "Find"
+  $hFind.Expand = True
+  $hText = New TextArea(hHost.Page)
+  $hText.ReadOnly = True
+  $hText.Wrap = False
+  $hText.Font = Font["Monospace,-1"]
+  $hText.Height = 300
+  hRow = hHost.Row(hHost.Page, "", 0)
+  AddButton(hRow, "Refresh", "LogRefresh")
+  AddButton(hRow, "Copy", "LogCopy")
+  AddButton(hRow, "Clear this log", "LogClear")
+
+  hHost.Section("Versions")
+  hHost.Note(hHost.Page, Versions())
+
+  hHost.Section("Report")
+  hRow = hHost.Row(hHost.Page, "", 0)
+  AddButton(hRow, "Save a report", "Report")
+  $hReportNote = hHost.Note(hHost.Page, "One text file on the desktop with the versions, the parts and the newest lines of each log, to attach to a bug report. The logs can name your files: read it before sending it.")
+
+  FillLogs()
+  ShowStates()
+  $hTick = New Timer As "Tick"
+  $hTick.Delay = 1000
+  $hTick.Start()
+
+End
+
+Public Sub PageLeave()
+
+  If $hTick Then $hTick.Stop()
+  $hTick = Null
+
+End
+
+Private Sub AddPart(sProgram As String, sName As String)
+
+  $aParts.Add(sProgram)
+  $aNames.Add(sName)
+
+End
+
+Private Sub AddButton(hRow As Panel, sText As String, sEvent As String)
+
+  Dim hButton As Button
+
+  hButton = New Button(hRow) As "Action"
+  hButton.Text = sText
+  hButton.Tag = sEvent
+  hButton.AutoResize = True
+  hButton.Foreground = Color.Foreground
+
+End
+
+Public Sub Action_Click()
+
+  Select Case Last.Tag
+    Case "LogRefresh"
+      ShowLog()
+    Case "LogCopy"
+      Clipboard.Copy($hText.Text)
+    Case "LogClear"
+      ClearLog()
+    Case "Report"
+      SaveReport()
+  End Select
+
+Catch
+  $hHost.Problem("troubleshooting: " & Error.Where & ": " & Error.Text)
+
+End
+
+' ---------------------------------------------------------------- the parts
+
+'' The pid of a running part: from its pid file, else (the session, the compositor: none) found among the processes
+Private Sub PartPid(sProgram As String) As Integer
+
+  Dim sPid As String
+  Dim aArg As String[]
+  Dim i As Integer
+
+  If sProgram <> "desksession" And If sProgram <> "picom" Then Return $hHost.Pid(sProgram)
+  For Each sPid In Dir("/proc", "[0-9]*")
+    If Stat("/proc" &/ sPid).User <> User.Name Then Continue
+    aArg = ProcessArgs(CInt(sPid))
+    If aArg.Count = 0 Then Continue
+    If sProgram = "picom" Then
+      If File.Name(aArg[0]) = "picom" Then Return CInt(sPid)
+      Continue
+    Endif
+    i = aArg.Find("-a")
+    If i >= 0 And If i < aArg.Max And If File.Name(aArg[i + 1]) = sProgram Then Return CInt(sPid)
+  Next
+  Return 0
+
+Catch
+  Return 0
+
+End
+
+'' A process's command line, an item each
+Private Sub ProcessArgs(iPid As Integer) As String[]
+
+  Dim sLine As String
+
+  Try sLine = File.Load("/proc" &/ CStr(iPid) &/ "cmdline")
+  If Error Or If Not sLine Then Return New String[]
+  If Right(sLine) = Chr$(0) Then sLine = Left(sLine, -1)
+  Return Split(sLine, Chr$(0))
+
+End
+
+'' The file a Gambas part runs from: the argument after gbr3's -a (else the program itself)
+Private Sub PartFile(iPid As Integer) As String
+
+  Dim aArg As String[] = ProcessArgs(iPid)
+  Dim i As Integer = aArg.Find("-a")
+
+  If i >= 0 And If i < aArg.Max Then Return aArg[i + 1]
+  If aArg.Count Then Return aArg[0]
+  Return ""
+
+End
+
+'' Seconds running and memory (kB) of these pids, from one ps: pid -> [seconds, kB]
+Private Sub Usage(aPids As String[]) As Collection
+
+  Dim cUse As New Collection
+  Dim sOut, sLine As String
+  Dim aField As String[]
+
+  If aPids.Count = 0 Then Return cUse
+  Try Exec ["ps", "-o", "pid=,etimes=,rss=", "-p", aPids.Join(",")] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    aField = Split(Trim(sLine), " ", "", True)
+    If aField.Count = 3 Then cUse[aField[0]] = [CInt(aField[1]), CInt(aField[2])]
+  Next
+  Return cUse
+
+End
+
+Private Sub Duration(iSeconds As Integer) As String
+
+  If iSeconds < 60 Then Return CStr(iSeconds) & " s"
+  If iSeconds < 3600 Then Return CStr(iSeconds \ 60) & " min"
+  If iSeconds < 86400 Then Return CStr(iSeconds \ 3600) & " h " & Format(iSeconds Mod 3600 \ 60, "00") & " min"
+  Return CStr(iSeconds \ 86400) & " days " & CStr(iSeconds Mod 86400 \ 3600) & " h"
+
+End
+
+'' A part's state in words
+Private Sub StateText(sProgram As String, iPid As Integer, cUse As Collection) As String
+
+  Dim sText As String
+  Dim sFile As String
+  Dim aUse As Integer[]
+
+  If iPid = 0 Then Return "not running"
+  sText = "running"
+  If cUse.Exist(CStr(iPid)) Then
+    aUse = cUse[CStr(iPid)]
+    sText &= " for " & Duration(aUse[0]) & ", " & CStr(Round(aUse[1] / 1024)) & " MB"
+  Endif
+  sFile = PartFile(iPid)
+  If sFile Begins "/usr/" Or If Not InStr(sFile, "/") Then
+    sText &= ", installed"
+  Else If sFile Begins User.Home & "/" Then
+    sText &= ", your own copy in ~" & Mid(File.Dir(sFile), Len(User.Home) + 1)
+  Else If sFile Then
+    sText &= ", from " & File.Dir(sFile)
+  Endif
+  Return sText
+
+End
+
+'' Every part's state, in its row (a part being restarted shows that instead)
+Private Sub ShowStates()
+
+  Dim cPid As New Collection
+  Dim aPids As New String[]
+  Dim sProgram As String
+  Dim iPid As Integer
+  Dim cUse As Collection
+
+  For Each sProgram In $aParts
+    iPid = PartPid(sProgram)
+    cPid[sProgram] = iPid
+    If iPid Then aPids.Add(CStr(iPid))
+  Next
+  cUse = Usage(aPids)
+  For Each sProgram In $aParts
+    If $cRestart.Exist(sProgram) Then Continue
+    $cState[sProgram].Text = StateText(sProgram, cPid[sProgram], cUse)
+    $cState[sProgram].Tooltip = ""
+    If cPid[sProgram] Then $cState[sProgram].Tooltip = PartFile(cPid[sProgram])   ' the whole path
+    If cPid[sProgram] Then
+      $cState[sProgram].Foreground = Color.Default
+    Else
+      $cState[sProgram].Foreground = &HFF8A80         ' not running: light red, readable on dark
+    Endif
+    If $cButton.Exist(sProgram) And If cPid[sProgram] Then
+      $cButton[sProgram].Text = "Restart"
+    Else If $cButton.Exist(sProgram) Then
+      $cButton[sProgram].Text = "Start"
+    Endif
+  Next
+
+End
+
+'' Restart: ask the part to end (-q; the window manager is replaced by a new one instead), then start it as at login
+Public Sub Restart_Click()
+
+  Dim sProgram As String = Last.Tag
+
+  If $cRestart.Exist(sProgram) Then Return
+  Last.Enabled = False
+  $cState[sProgram].Foreground = Color.Default
+  If sProgram = "deskwm" Then
+    StartPart(sProgram)
+    Return
+  Endif
+  $cRestart[sProgram] = ["stop", Now]
+  $cState[sProgram].Text = "ending..."
+  If $hHost.Pid(sProgram) Then
+    Exec QuitCommand(sProgram)
+  Endif
+
+Catch
+  $hHost.Problem("troubleshooting: restart " & sProgram & ": " & Error.Text)
+
+End
+
+Private Sub QuitCommand(sProgram As String) As String[]
+
+  Dim aCommand As String[] = [sProgram, "-q"]
+
+  AddSegment(aCommand)
+  Return aCommand
+
+End
+
+'' The segment, when it is not the login's (a test desktop): its parts, not the login's
+Private Sub AddSegment(aCommand As String[])
+
+  If $hHost.Segment() <> User.Name & "desk" Then aCommand.Add($hHost.Segment())
+
+End
+
+'' A part started as at login (its startup entry's arguments)
+Private Sub StartPart(sProgram As String)
+
+  Dim aCommand As String[] = [sProgram]
+
+  If sProgram = "desklaunch" Or If sProgram = "deskmenu" Then aCommand.Add("--hidden")
+  If sProgram = "deskwm" Then aCommand.Add("--replace")
+  AddSegment(aCommand)
+  $hHost.Start(aCommand)
+  $cRestart[sProgram] = ["start", Now]
+  $cState[sProgram].Text = "starting..."
+
+End
+
+'' Each second: the restarts going on, then (every 3 s) every part's state
+Public Sub Tick_Timer()
+
+  Dim sProgram As String
+  Dim aStep As Variant[]
+  Dim iSeconds As Integer
+  Dim aDone As New String[]
+  Dim aGoing As New String[]
+
+  For Each aStep In $cRestart                           ' (the names first: StartPart changes the collection)
+    aGoing.Add($cRestart.Key)
+  Next
+  For Each sProgram In aGoing
+    aStep = $cRestart[sProgram]
+    iSeconds = DateDiff(aStep[1], Now, gb.Second)
+    If aStep[0] = "stop" Then
+      If $hHost.Pid(sProgram) = 0 Then
+        StartPart(sProgram)
+      Else If iSeconds > StopTime Then
+        $cState[sProgram].Text = "did not end: see its log"
+        aDone.Add(sProgram)
+      Endif
+    Else If $hHost.Pid(sProgram) And If (sProgram <> "deskwm" Or iSeconds > 3) Then
+      aDone.Add(sProgram)                               ' (deskwm: the old one's pid until the new one takes over)
+    Else If iSeconds > StartTime Then
+      $cState[sProgram].Text = "did not start: see its log"
+      aDone.Add(sProgram)
+    Endif
+  Next
+  For Each sProgram In aDone
+    $cRestart.Remove(sProgram)
+    If $cButton.Exist(sProgram) Then $cButton[sProgram].Enabled = True
+  Next
+  If $iTicks = 0 Then $cButton["deskwm"].SetFocus()    ' (the filter box had it: the page opened scrolled down to it)
+  $iTicks += 1
+  If aDone.Count Or If $iTicks Mod 3 = 0 Then ShowStates()
+
+Catch
+  $hHost.Problem("troubleshooting: " & Error.Where & ": " & Error.Text)
+
+End
+
+' ---------------------------------------------------------------- the logs
+
+Private Sub LogDir() As String
+
+  Return User.Home &/ ".gshdesktop"
+
+End
+
+'' The log list: each *.log in ~/.gshdesktop with its size, the one shown kept
+Private Sub FillLogs()
+
+  Dim sFile, sKeep As String
+  Dim aFiles As String[]
+
+  If $hLogs.Index >= 0 And If $hLogs.Index < $aLogFiles.Count Then sKeep = $aLogFiles[$hLogs.Index]
+  aFiles = Dir(LogDir(), "*.log").Sort()
+  $bFilling = True
+  $hLogs.Clear()
+  $aLogFiles.Clear()
+  For Each sFile In aFiles
+    $aLogFiles.Add(sFile)
+    $hLogs.Add(sFile & "   (" & Size(Stat(LogDir() &/ sFile).Size) & ")")
+  Next
+  If $aLogFiles.Count Then
+    $hLogs.Index = Max(0, $aLogFiles.Find(sKeep))
+  Endif
+  $bFilling = False
+  ShowLog()
+
+End
+
+Private Sub Size(iBytes As Long) As String
+
+  If iBytes = 0 Then Return "empty"
+  If iBytes < 1024 Then Return CStr(iBytes) & " bytes"
+  If iBytes < 1048576 Then Return CStr(Round(iBytes / 1024)) & " kB"
+  Return Format(iBytes / 1048576, "0.0") & " MB"
+
+End
+
+Public Sub Logs_Click()
+
+  If $bFilling Then Return
+  ShowLog()
+
+Catch
+  $hHost.Problem("troubleshooting: " & Error.Where & ": " & Error.Text)
+
+End
+
+Public Sub Find_Change()
+
+  ShowLog()
+
+Catch
+  $hHost.Problem("troubleshooting: " & Error.Where & ": " & Error.Text)
+
+End
+
+'' The newest lines of a log (those with the filter's text, when there is one)
+Private Sub Tail(sFile As String, iLines As Integer, Optional sFind As String) As String
+
+  Dim sOut, sLine As String
+  Dim aKeep As New String[]
+
+  Try Exec ["tail", "-n", CStr(iLines), LogDir() &/ sFile] To sOut
+  If Not sFind Then Return sOut
+  For Each sLine In Split(sOut, "\n")
+    If InStr(sLine, sFind, 1, gb.IgnoreCase) Then aKeep.Add(sLine)
+  Next
+  Return aKeep.Join("\n")
+
+End
+
+Private Sub ShowLog()
+
+  Dim sText As String
+
+  If $hLogs.Index < 0 Or If $hLogs.Index >= $aLogFiles.Count Then
+    $hText.Text = "(no logs in ~/.gshdesktop)"
+    Return
+  Endif
+  sText = Tail($aLogFiles[$hLogs.Index], LogLines, Trim($hFind.Text))
+  If Not Trim(sText) Then
+    If Trim($hFind.Text) Then
+      sText = "(no line with \"" & Trim($hFind.Text) & "\")"
+    Else
+      sText = "(empty: nothing to report, or the parts log nothing: see the System page)"
+    Endif
+  Endif
+  $hText.Text = sText
+  $hText.Pos = Len($hText.Text)                         ' the newest at the bottom, in view
+
+End
+
+'' The log shown emptied (a part keeps writing at its end: they write in append mode)
+Private Sub ClearLog()
+
+  If $hLogs.Index < 0 Or If $hLogs.Index >= $aLogFiles.Count Then Return
+  File.Save(LogDir() &/ $aLogFiles[$hLogs.Index], "")
+  FillLogs()
+
+End
+
+' ---------------------------------------------------------------- versions and the report
+
+Private Sub Package(sName As String) As String
+
+  Dim sOut As String
+
+  Try Exec ["dpkg-query", "-W", "-f=${Status}|${Version}", sName] To sOut
+  If sOut Begins "install ok installed|" Then Return Mid(sOut, Len("install ok installed|") + 1)
+  Return "not installed as a package"
+
+End
+
+Private Sub Versions() As String
+
+  Dim aText As New String[]
+  Dim sOut, sLine, sSystem As String
+
+  aText.Add("gsh desktop: " & Package("gsh-desktop"))
+  aText.Add("gsh: " & Package("gsh"))
+  Try Exec ["gbr3", "--version"] To sOut
+  aText.Add("Gambas: " & Trim(sOut))
+  Try sOut = File.Load("/etc/os-release")
+  For Each sLine In Split(sOut, "\n")
+    If sLine Begins "PRETTY_NAME=" Then sSystem = UnQuote(Mid(sLine, 13))
+  Next
+  Try Exec ["uname", "-r"] To sOut
+  aText.Add("System: " & sSystem & ", Linux " & Trim(sOut))
+  Try Exec ["xrandr", "--listmonitors"] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    If sLine Begins "Monitors:" Then Continue
+    aText.Add("Screen " & ScreenText(sLine))
+  Next
+  aText.Add("Logging: " & LogLevel())
+  Return aText.Join("\n")
+
+End
+
+'' A line of xrandr --listmonitors (" 0: +*DP-1 1920/527x1080/296+0+0  DP-1") as "DP-1: 1920x1080 at 0,0 (primary)"
+Private Sub ScreenText(sLine As String) As String
+
+  Dim aField As String[] = Split(Trim(sLine), " ", "", True)
+  Dim sSize, sWidth, sRest, sHeight, sAt, sText As String
+
+  If aField.Count < 4 Then Return Trim(sLine)
+  sSize = aField[2]
+  sWidth = Left(sSize, InStr(sSize, "/") - 1)
+  sRest = Mid(sSize, InStr(sSize, "x") + 1)
+  sHeight = Left(sRest, InStr(sRest, "/") - 1)
+  sAt = Replace(Mid(sRest, InStr(sRest, "+") + 1), "+", ",")
+  sText = aField[3] & ": " & sWidth & "x" & sHeight & " at " & sAt
+  If InStr(aField[1], "*") Then sText &= " (primary)"
+  Return sText
+
+End
+
+'' Log/Level in words
+Private Sub LogLevel() As String
+
+  Dim sLevel As String
+
+  Try sLevel = $hHost.Conf("desktop")["Log/Level", "errors"]
+  Select Case sLevel
+    Case "off"
+      Return "nothing"
+    Case "all"
+      Return "everything"
+  End Select
+  Return "problems only"
+
+End
+
+'' The report: versions, the parts, the newest lines of each log, in a text file on the desktop
+Private Sub SaveReport()
+
+  Dim aText As New String[]
+  Dim sProgram, sFile, sDir, sPath, sLines As String
+  Dim cUse As Collection
+  Dim aPids As New String[]
+  Dim cPid As New Collection
+  Dim i As Integer
+
+  aText.Add("gsh desktop report, " & Format(Now, "yyyy-mm-dd hh:nn:ss"))
+  aText.Add("")
+  aText.Add(Versions())
+  aText.Add("")
+  aText.Add("Parts:")
+  For Each sProgram In $aParts
+    cPid[sProgram] = PartPid(sProgram)
+    If cPid[sProgram] Then aPids.Add(CStr(cPid[sProgram]))
+  Next
+  cUse = Usage(aPids)
+  For i = 0 To $aParts.Max
+    aText.Add("  " & $aParts[i] & " (" & $aNames[i] & "): " & StateText($aParts[i], cPid[$aParts[i]], cUse))
+  Next
+  For Each sFile In Dir(LogDir(), "*.log").Sort()
+    sLines = Tail(sFile, ReportLines)
+    If Not Trim(sLines) Then Continue
+    aText.Add("")
+    aText.Add("== " & sFile & " (the newest " & CStr(ReportLines) & " lines)")
+    aText.Add(RTrim(sLines))
+  Next
+
+  Try Exec ["xdg-user-dir", "DESKTOP"] To sDir
+  sDir = Trim(sDir)
+  If Not sDir Or If Not IsDir(sDir) Then sDir = User.Home
+  sPath = sDir &/ "gsh-desktop-report-" & Format(Now, "yyyy-mm-dd-hhnn") & ".txt"
+  File.Save(sPath, aText.Join("\n") & "\n")
+  $hReportNote.Text = Html$("Saved: " & sPath & ". The logs can name your files: read it before sending it.")
+
+End

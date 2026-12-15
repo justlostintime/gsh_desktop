@@ -37,7 +37,7 @@ Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 
 Private Const Modes As String = "dark,light,system"
-Private Const Order As String = "drives,appearance,windows,mouse,keyboard,shortcuts,sound,defaults,startup,panel,menu,desktop,notifications,screensaver,power,displays,system"
+Private Const Order As String = "drives,appearance,windows,mouse,keyboard,shortcuts,sound,defaults,startup,panel,menu,desktop,notifications,screensaver,power,displays,system,troubleshooting"
 Private Const ListWidth As Integer = 170
 Public Const Pad As Integer = 16
 
@@ -963,6 +963,11 @@ Class PrefsHost
     Return CInt(sPid)
   Catch
     Return 0
+  End
+
+  '' The desktop segment this window is for (briandesk: <user>desk at login; another in a test)
+  Public Function Segment() As String
+    Return MMain.Segment
   End
 
   '' Send a running desktop program a signal (USR1, HUP...); False when it does not run
