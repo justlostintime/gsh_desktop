@@ -256,7 +256,7 @@ Private Sub StartAll()
     hHost = New PluginHost(sName)
     Try hPlugin.Start(hHost)
     If Error Then
-      Problem(sName & ": cannot start: " & Error.Text)
+      Problem(sName & ": cannot start: " & Error.Text & " (" & Error.Where & ")")
       $cState[sName] = "failed: " & Error.Text
       Try hPlugin.Stop()
       Continue
