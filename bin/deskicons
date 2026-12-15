@@ -2147,6 +2147,10 @@ Private Sub RenameItem(hItem As DeskItem)
   Dim sName As String
 
   If hItem.IsSpecial Then Return
+  If hItem.IsLauncher Then
+    RenameLauncher(hItem)
+    Return
+  Endif
   sName = Ask("Rename", "New name for " & hItem.Name & ":", hItem.Name)
   If Not sName Or If sName = hItem.Name Then Return
   If InStr(sName, "/") Then
@@ -2166,6 +2170,76 @@ Private Sub RenameItem(hItem As DeskItem)
   $cPlaces.Remove(hItem.Name)
   hItem.Name = sName
   SavePlaces()
+  Reload()
+
+End
+
+'' A launcher shows the Name in its file: renaming it changes that (and the Name for your language, as menus show
+'' that), as caja does; the file keeps its own name and place. A link to a launcher elsewhere becomes a launcher here
+Private Sub RenameLauncher(hItem As DeskItem)
+
+  Dim sName, sText, sLine, sKey, sLang, sTemp As String
+  Dim aLines As New String[]
+  Dim aLangs As New String[]
+  Dim bEntry, bDone, bWasEntry As Boolean
+
+  sName = Ask("Rename", "New name for " & hItem.Label & ":", hItem.Label)
+  If Not sName Or If sName = hItem.Label Then Return
+  Try sText = File.Load(hItem.Path)
+  If Error Then
+    Confirm("Cannot rename " & hItem.Label & ": " & Error.Text, "")
+    Return
+  Endif
+  sLang = Split(Split(Env["LANG"], ".")[0], "@")[0]    ' en_US: Name[en_US] and Name[en]
+  If sLang And If sLang <> "C" And If sLang <> "POSIX" Then
+    aLangs.Add(sLang)
+    If InStr(sLang, "_") Then aLangs.Add(Split(sLang, "_")[0])
+  Endif
+  For Each sLine In Split(sText, "\n")
+    If Trim(sLine) Begins "[" Then
+      If bEntry And If Not bDone Then                   ' the group had no Name: one now
+        aLines.Add("Name=" & sName)
+        bDone = True
+      Endif
+      bEntry = Trim(sLine) = "[Desktop Entry]"
+      If bEntry Then bWasEntry = True
+    Else If bEntry And If InStr(sLine, "=") Then
+      sKey = Trim(Left(sLine, InStr(sLine, "=") - 1))
+      If sKey = "Name" And If Not bDone Then
+        sLine = "Name=" & sName
+        bDone = True
+      Else If sKey Begins "Name[" And If aLangs.Exist(Mid(sKey, 6, Len(sKey) - 6)) Then
+        sLine = sKey & "=" & sName
+      Endif
+    Endif
+    aLines.Add(sLine)
+  Next
+  If Not bWasEntry Then
+    Confirm("Cannot rename " & hItem.Label & ": it is not a launcher (no [Desktop Entry] group)", "")
+    Return
+  Endif
+  If bEntry And If Not bDone Then aLines.Add("Name=" & sName)
+  If Stat(hItem.Path).Type = gb.Link Then               ' a copy in its place, not the file it points to (the system's)
+    sTemp = File.Dir(hItem.Path) &/ "." & File.Name(hItem.Path) & ".renamed"
+    Try File.Save(sTemp, aLines.Join("\n"))
+    If Error Then
+      Confirm("Cannot rename " & hItem.Label & ": " & Error.Text, "")
+      Return
+    Endif
+    Exec ["chmod", "--reference=" & hItem.Path, sTemp] Wait   ' runnable as the one it pointed to
+    Exec ["mv", "-f", sTemp, hItem.Path] Wait
+    If Process.LastValue Then
+      Try Kill sTemp
+      Confirm("Cannot rename " & hItem.Label & ": the link could not be replaced", "")
+      Return
+    Endif
+  Else
+    Try File.Save(hItem.Path, aLines.Join("\n"))         ' in place: it keeps its permissions
+    If Error Then
+      Confirm("Cannot rename " & hItem.Label & ": " & Error.Text, "")
+      Return
+    Endif
+  Endif
   Reload()
 
 End
