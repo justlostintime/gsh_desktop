@@ -1,4 +1,5 @@
-' system-page - a page of the gsh Settings window (deskprefs): how much the desktop's programs log (Log/Level in
+' system-page - a page of the gsh Settings window (deskprefs): how much the desktop's programs log, and how big a log
+' grows before it is archived and how long archives are kept (Log/Level, Log/MaxSize, Log/KeepDays in
 ' ~/.gshdesktop/config/desktop.conf, read again by each when the file changes), the low disk space warning and the
 ' thumbnail cleanup (desksettings' housekeeping plugin: MATE's settings org.mate.SettingsDaemon.plugins.housekeeping
 ' and org.mate.thumbnail-cache, followed at once).
@@ -37,6 +38,11 @@ Public Sub Build(hHost As Object)
   hRow = hHost.Row(hHost.Page, "The desktop's programs log", LabelWidth)
   hHost.Combo(hRow, "Problems only,Nothing,Everything (to find a problem; it writes a lot)", "errors,off,all", "conf", "desktop", "Log/Level", "s", "errors")
   hHost.Note(hHost.Page, "In ~/.gshdesktop: deskd.log, deskwm.log, desksession.log, desksettings.log, deskpanel.log...")
+  hRow = hHost.Row(hHost.Page, "Archive a log when it reaches", LabelWidth)
+  hHost.Spin(hRow, 0, 1000, "conf", "desktop", "Log/MaxSize", "i", "MB", 1)
+  hRow = hHost.Row(hHost.Page, "Delete archived logs after", LabelWidth)
+  hHost.Spin(hRow, 0, 365, "conf", "desktop", "Log/KeepDays", "i", "days", 7)
+  hHost.Note(hHost.Page, "Checked every hour: a log over the size is kept compressed in ~/.gshdesktop/logs-archive and starts again empty. 0: no limit, kept for ever. The Troubleshooting page shows the archived logs too.")
 
   hHost.Section("Low disk space")
   hRow = hHost.Row(hHost.Page, "Warn when a disk has less free than", LabelWidth)

@@ -1,7 +1,7 @@
 ' troubleshooting-page - a page of the gsh Settings window (deskprefs): to find out what is wrong with the desktop.
 ' The desktop's parts (running or not, for how long, their memory, run from the package or from a copy of your own in
 ' ~/.local/bin, and a Restart button: `<part> -q`, then the part started again as at login), the logs in ~/.gshdesktop
-' (the newest lines, a filter, Copy, Clear), the versions (gsh desktop, gsh, Gambas, the system, the screens) and a
+' and the archived ones in ~/.gshdesktop/logs-archive (the newest lines, a filter, Copy, Clear; an archive is deleted), the versions (gsh desktop, gsh, Gambas, the system, the screens) and a
 ' report: all of it in one text file on the desktop, to attach to a bug report.
 '
 ' Copyright (C) 2026 Brian G
@@ -420,6 +420,12 @@ Private Sub FillLogs()
     $aLogFiles.Add(sFile)
     $hLogs.Add(sFile & "   (" & Size(Stat(LogDir() &/ sFile).Size) & ")")
   Next
+  If IsDir(LogDir() &/ "logs-archive") Then             ' the archived ones (housekeeping), the newest first
+    For Each sFile In Dir(LogDir() &/ "logs-archive", "*.log*").Sort(gb.Descent)
+      $aLogFiles.Add("logs-archive" &/ sFile)
+      $hLogs.Add("archived: " & sFile & "   (" & Size(Stat(LogDir() &/ "logs-archive" &/ sFile).Size) & ")")
+    Next
+  Endif
   If $aLogFiles.Count Then
     $hLogs.Index = Max(0, $aLogFiles.Find(sKeep))
   Endif
@@ -462,7 +468,11 @@ Private Sub Tail(sFile As String, iLines As Integer, Optional sFind As String) A
   Dim sOut, sLine As String
   Dim aKeep As New String[]
 
-  Try Exec ["tail", "-n", CStr(iLines), LogDir() &/ sFile] To sOut
+  If sFile Ends ".gz" Then
+    Try Exec ["sh", "-c", "zcat -- \"$1\" | tail -n \"$2\"", "sh", LogDir() &/ sFile, CStr(iLines)] To sOut
+  Else
+    Try Exec ["tail", "-n", CStr(iLines), LogDir() &/ sFile] To sOut
+  Endif
   If Not sFind Then Return sOut
   For Each sLine In Split(sOut, "\n")
     If InStr(sLine, sFind, 1, gb.IgnoreCase) Then aKeep.Add(sLine)
@@ -496,7 +506,11 @@ End
 Private Sub ClearLog()
 
   If $hLogs.Index < 0 Or If $hLogs.Index >= $aLogFiles.Count Then Return
-  File.Save(LogDir() &/ $aLogFiles[$hLogs.Index], "")
+  If $aLogFiles[$hLogs.Index] Begins "logs-archive/" Then
+    Kill LogDir() &/ $aLogFiles[$hLogs.Index]           ' an archived one: deleted
+  Else
+    File.Save(LogDir() &/ $aLogFiles[$hLogs.Index], "")
+  Endif
   FillLogs()
 
 End

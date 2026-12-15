@@ -14,11 +14,18 @@
 ' maximum-age days (180) go, then the oldest until the cache is under maximum-size MB (512); -1 is no limit.
 ' Settings: org.mate.thumbnail-cache.
 '
-' While mate-settings-daemon's own housekeeping plugin is on, it does nothing (MATE does).
+' Logs: 1 minute after the start, then every hour, each log in ~/.gshdesktop larger than Log/MaxSize MB (1; 0: no
+' limit) is copied, compressed, into ~/.gshdesktop/logs-archive (deskwm-2026-12-15-130000.log.gz) and emptied (the
+' parts write in append mode: they go on at its start); archives older than Log/KeepDays days (7; 0: kept) are
+' deleted. Settings: ~/.gshdesktop/config/desktop.conf, [Log], the System page of gsh Settings.
+'
+' While mate-settings-daemon's own housekeeping plugin is on, the disks and thumbnails are left to it (MATE does);
+' the logs are this desktop's own and always looked after.
 '
 ' For tests, nothing warned or deleted:
 '   desksettings --run housekeeping Disks         each disk: free space, and whether it would be warned about
 '   desksettings --run housekeeping Thumbnails    what the cleanup would delete
+'   desksettings --run housekeeping Logs          what the log upkeep would archive and delete
 '
 ' Needs df, timeout, stdbuf (coreutils), notify-send, gdbus; mate-disk-usage-analyzer for Examine, gio for Empty Trash.
 '
@@ -35,6 +42,7 @@ Private Const SystemTypes As String = ",proc,sysfs,devtmpfs,devpts,tmpfs,ramfs,s
 Private $hHost As Object
 Private $hCheck As Timer                                ' every minute: the disks
 Private $hThumbs As Timer                               ' 5 minutes after the start, then every hour: the thumbnails
+Private $hLogs As Timer                                 ' 1 minute after the start, then every hour: the logs
 Private $hMonitor As Process                            ' gsettings monitor of the housekeeping settings
 Private $fNotify As Float = 0.05                        ' the settings
 Private $fAgain As Float = 0.01
@@ -63,6 +71,9 @@ Public Sub Start(Host As Object)
   $hThumbs = New Timer As "Thumbs"
   $hThumbs.Delay = 300000
   $hThumbs.Start()
+  $hLogs = New Timer As "Logs"
+  $hLogs.Delay = 60000
+  $hLogs.Start()
   Check_Timer()
 
 End
@@ -84,6 +95,7 @@ Public Sub Stop()
   $aAnswers.Clear()
   If $hCheck Then $hCheck.Stop()
   If $hThumbs Then $hThumbs.Stop()
+  If $hLogs Then $hLogs.Stop()
   If $hMonitor Then Try $hMonitor.Kill()
   For Each hProcess In $cRunning
     Try hProcess.Kill()
@@ -113,6 +125,13 @@ End
 Public Function Thumbnails() As String
 
   Return CleanThumbnails(False)
+
+End
+
+'' What the log upkeep would archive and delete
+Public Function Logs() As String
+
+  Return CleanLogs(False)
 
 End
 
@@ -358,6 +377,77 @@ Private Sub MountOf(sPath As String) As String
 End
 
 ' ---------------------------------------------------------------- thumbnails
+
+' ---------------------------------------------------------------- logs
+
+Public Sub Logs_Timer()
+
+  $hLogs.Delay = 3600000
+  CleanLogs(True)
+
+Catch
+  $hHost.Problem("logs: " & Error.Where & ": " & Error.Text)
+
+End
+
+'' A number in [Log] of ~/.gshdesktop/config/desktop.conf (MaxSize, KeepDays), else iDefault
+Private Sub LogSetting(sKey As String, iDefault As Integer) As Integer
+
+  Dim sLine, sSection As String
+  Dim iValue As Integer = iDefault
+
+  For Each sLine In Split(File.Load(User.Home &/ ".gshdesktop/config/desktop.conf"), "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      sSection = sLine
+    Else If sSection = "[Log]" And If sLine Begins sKey & "=" Then
+      Try iValue = CInt(Replace(Mid(sLine, Len(sKey) + 2), "\"", ""))
+    Endif
+  Next
+  Return iValue
+
+Catch
+  Return iDefault
+
+End
+
+'' Logs over Log/MaxSize MB archived (compressed) and emptied; archives older than Log/KeepDays days deleted; done
+'' (bAct) or listed
+Private Sub CleanLogs(bAct As Boolean) As String
+
+  Dim sDir As String = User.Home &/ ".gshdesktop"
+  Dim sArchive As String = sDir &/ "logs-archive"
+  Dim iMax As Integer = LogSetting("MaxSize", 1)
+  Dim iDays As Integer = LogSetting("KeepDays", 7)
+  Dim sFile, sCopy, sText, sOut As String
+  Dim hStat As Stat
+
+  If iMax > 0 Then
+    For Each sFile In Dir(sDir, "*.log")
+      hStat = Stat(sDir &/ sFile)
+      If hStat.Size <= CLong(iMax) * 1048576 Then Continue
+      sCopy = sArchive &/ File.BaseName(sFile) & "-" & Format(Now, "yyyy-mm-dd-hhnnss") & ".log"
+      sText &= "archive " & sFile & " (" & CStr(hStat.Size \ 1024) & " kB) as " & File.Name(sCopy) & ".gz\n"
+      If Not bAct Then Continue
+      If Not IsDir(sArchive) Then Mkdir sArchive
+      Copy sDir &/ sFile To sCopy
+      File.Save(sDir &/ sFile, "")                     ' emptied: its part goes on writing at its start
+      Exec ["gzip", "-f", sCopy] To sOut
+      $hHost.Log("logs: " & sFile & " archived (" & CStr(hStat.Size \ 1024) & " kB)")
+    Next
+  Endif
+  If iDays > 0 And If IsDir(sArchive) Then
+    For Each sFile In Dir(sArchive, "*.log*")
+      hStat = Stat(sArchive &/ sFile)
+      If DateDiff(hStat.LastModified, Now, gb.Day) < iDays Then Continue
+      sText &= "delete " & sFile & " (" & CStr(DateDiff(hStat.LastModified, Now, gb.Day)) & " days old)\n"
+      If bAct Then Kill sArchive &/ sFile
+    Next
+  Endif
+  If Not sText Then sText = "nothing to do\n"
+  Return sText & "limits: " & CStr(iMax) & " MB a log (0: none), archives kept " & CStr(iDays) & " days (0: always)"
+
+End
 
 Public Sub Thumbs_Timer()
 
