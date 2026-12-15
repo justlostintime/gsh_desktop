@@ -50,7 +50,7 @@ Public Sub Changed(sKey As String)
   If sKey <> "Notify/Seconds" Then Return
   hConf = $hHost.Conf("desknotify")
   hConf["Notify/Timeout"] = CInt(hConf["Notify/Seconds", 6]) * 1000
-  hConf.Clear("Notify/Seconds")
+  hConf["Notify/Seconds"] = Null
   hConf.Save()
 
 End

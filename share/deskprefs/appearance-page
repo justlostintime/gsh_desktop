@@ -501,7 +501,7 @@ Private Sub SetDefault(sWhat As String)
   If sWhat Then
     hConf["Picture/Default"] = sWhat
   Else
-    hConf.Clear("Picture/Default")
+    hConf["Picture/Default"] = Null                    ' (Clear takes a group, not a key)
   Endif
   hConf.Save()
   $hHost.Tell("deskicons", "USR2")
@@ -517,8 +517,8 @@ Private Sub SetOwn(sScreen As String, sFile As String)
   If sFile Then
     hConf["Picture/" & sScreen] = sFile
   Else
-    hConf.Clear("Picture/" & sScreen)
-    hConf.Clear("Placed/" & sScreen)
+    hConf["Picture/" & sScreen] = Null
+    hConf["Placed/" & sScreen] = Null
   Endif
   hConf.Save()
   $hHost.Tell("deskicons", "USR2")
