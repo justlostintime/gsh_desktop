@@ -106,6 +106,7 @@ Private $hDirWatch As Watch
 Private $hReload As Timer
 Private $hScan As Timer
 Private $hBackWatch As Process
+Private $hPlacesWatch As Process                       ' gsettings monitor of caja's desktop settings: which places show
 Private $hBackReload As Timer
 
 Private $aThemes As String[]
@@ -180,6 +181,7 @@ Public Sub Main()
   $hBackReload = New Timer As "BackReload"
   $hBackReload.Delay = 300
   $hBackWatch = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", "org.mate.background"] For Read As "BackWatch"   ' ends with us, a crash too
+  Try $hPlacesWatch = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", "org.mate.caja.desktop"] For Read As "PlacesWatch"   ' (no caja: no such settings)
   $hScan = New Timer As "Scan"
   $hScan.Delay = 3000
   $hScan.Start()
@@ -472,6 +474,16 @@ Catch
 
 End
 
+'' Computer, Home, Network or Trash shown or hidden, or named, in caja's settings (the Desktop Icons page): shown again
+Public Sub PlacesWatch_Read()
+
+  Dim sLine As String
+
+  Try Line Input #Last, sLine
+  If $hReload Then $hReload.Restart()
+
+End
+
 Public Sub BackWatch_Read()
 
   Dim sLine As String
@@ -501,6 +513,7 @@ End
 Private Sub Reload()
 
   Dim aOld As DeskItem[] = $aItems
+  Dim cPlaces As Collection
   Dim cSelected As New Collection
   Dim hItem As DeskItem
   Dim cTypes As Collection
@@ -511,10 +524,11 @@ Private Sub Reload()
     If hItem.Selected Then cSelected[hItem.Name] = True
   Next
   $aItems = New DeskItem[]
-  AddSpecial("::computer", "Computer", "computer:///", "computer")
-  AddSpecial("::home", "Home", User.Home, "user-home")
-  AddSpecial("::network", "Network", "network:///", "network-workgroup")
-  AddSpecial("::trash", "Trash", "trash:///", TrashIcon())
+  cPlaces = PlaceSettings()                             ' MATE's: shown or not, and a name of your own
+  If cPlaces["computer-icon-visible"] <> "false" Then AddSpecial("::computer", PlaceName(cPlaces, "computer", "Computer"), "computer:///", "computer")
+  If cPlaces["home-icon-visible"] <> "false" Then AddSpecial("::home", PlaceName(cPlaces, "home", "Home"), User.Home, "user-home")
+  If cPlaces["network-icon-visible"] <> "false" Then AddSpecial("::network", PlaceName(cPlaces, "network", "Network"), "network:///", "network-workgroup")
+  If cPlaces["trash-icon-visible"] <> "false" Then AddSpecial("::trash", PlaceName(cPlaces, "trash", "Trash"), "trash:///", TrashIcon())
   If IsDir($sDesk) Then
     cTypes = ContentTypes()
     aNames = Dir($sDesk)
@@ -542,6 +556,34 @@ Private Sub Reload()
   Place(False)
   $hHover = Null
   $hArea.Refresh()
+
+End
+
+'' caja's desktop settings (org.mate.caja.desktop), which the gsh desktop shares with MATE's: key -> value, quotes off;
+'' empty without caja (every place shown then)
+Private Sub PlaceSettings() As Collection
+
+  Dim cKeys As New Collection
+  Dim sOut, sLine, sValue As String
+  Dim aField As String[]
+
+  Try Exec ["gsettings", "list-recursively", "org.mate.caja.desktop"] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    aField = Split(sLine, " ")
+    If aField.Count < 3 Then Continue
+    sValue = Trim(Mid(sLine, Len(aField[0]) + Len(aField[1]) + 3))
+    If sValue Begins "'" And If sValue Ends "'" Then sValue = Mid(sValue, 2, Len(sValue) - 2)
+    cKeys[aField[1]] = sValue
+  Next
+  Return cKeys
+
+End
+
+'' A place's own name if one is set (computer-icon-name...), else its usual one
+Private Sub PlaceName(cPlaces As Collection, sPlace As String, sDefault As String) As String
+
+  If cPlaces[sPlace & "-icon-name"] Then Return cPlaces[sPlace & "-icon-name"]
+  Return sDefault
 
 End
 
@@ -2837,6 +2879,7 @@ Private Sub Restart()
   If $hConf Then $hConf.Save()
   If $bAttached Then Shm.End(False)
   If $hBackWatch Then Try $hBackWatch.Kill()
+  If $hPlacesWatch Then Try $hPlacesWatch.Kill()
   ' exec keeps the pid: remove the Gambas temporary folders Quit would have removed, else gb.jit fails
   aDirs = [Application.TempDir]
   If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))
@@ -2895,6 +2938,7 @@ Private Sub Finish()
 
   If $hScan Then $hScan.Stop()
   If $hBackWatch Then Try $hBackWatch.Kill()
+  If $hPlacesWatch Then Try $hPlacesWatch.Kill()
   If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
   If $bAttached Then
     $bAttached = False
