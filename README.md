@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.2). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.3). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
@@ -143,7 +143,14 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
     long archives are kept, the low disk space warning, the thumbnail cache.
   - Troubleshooting: the desktop's parts (running or not, for how long, their memory, installed or your own copy in
     `~/.local/bin`; Restart or Start), the logs and the archived ones (the newest lines, a filter, Copy, Clear), the
-    versions, and Save a report: all of it in one text file on the desktop, for a bug report.
+    versions, the files (each one's version stamp, whether it was edited or changed since it was installed, your own
+    copies; Check against the package compares every installed file with the signed package fetched again), and Save
+    a report: all of it in one text file on the desktop, for a bug report.
+
+  Version stamps: `build-deb.sh` and `install.sh` copy each program, page and plugin through `stamp.sh`, which adds
+  one comment line, `' gsh-desktop-stamp: deskwm 2026-12-15 1d78185 sha256:...`: the date and commit of the file's
+  last change in git and a checksum of the rest. No release number: a file that did not change is the same in every
+  release.
 
   Pages write MATE's own settings (gsettings) or the desktop's config files at each change; the program concerned
   reads them again at once: deskpanel, deskicons and deskscreen on SIGUSR2 (the panel restarts only when its place,
