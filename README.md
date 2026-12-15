@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.1). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.2). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
@@ -139,7 +139,11 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
     or off, resolution, refresh rate, rotation, mirror, primary, exact position. Apply sets the layout with xrandr
     and asks to keep it: with no answer in 15 s the layout before comes back. Identify shows each screen's name on
     it. desksettings' display plugin remembers what it sets. (Formerly the program deskdisplay.)
-  - System: the desktop's log level (off, problems only, everything), the low disk space warning, the thumbnail cache.
+  - System: the desktop's log level (off, problems only, everything), the size at which a log is archived and how
+    long archives are kept, the low disk space warning, the thumbnail cache.
+  - Troubleshooting: the desktop's parts (running or not, for how long, their memory, installed or your own copy in
+    `~/.local/bin`; Restart or Start), the logs and the archived ones (the newest lines, a filter, Copy, Clear), the
+    versions, and Save a report: all of it in one text file on the desktop, for a bug report.
 
   Pages write MATE's own settings (gsettings) or the desktop's config files at each change; the program concerned
   reads them again at once: deskpanel, deskicons and deskscreen on SIGUSR2 (the panel restarts only when its place,
@@ -398,6 +402,10 @@ Level="errors"
 - `errors` (the default) - only problems: errors, failures, crashes, the keeper's restarts.
 - `all` - everything: each window taken, each key used, each program started, each screen change. For finding a
   problem; it writes a lot.
+
+Logs are kept small by desksettings' housekeeping plugin, every hour: a log over `Log/MaxSize` MB (default 1) is
+copied, compressed, into `~/.gshdesktop/logs-archive` (`deskwm-2026-12-15-130000.log.gz`) and emptied; archives
+older than `Log/KeepDays` days (default 7) are deleted. 0 is no limit. Both are on the System page.
 
 The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptied at logout.
 
