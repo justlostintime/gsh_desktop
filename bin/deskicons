@@ -1442,7 +1442,9 @@ Private Sub OpenItems(aItems As DeskItem[])
       aInfo = AppInfo(hItem.Path)
       Announce(hItem.Label, aInfo[1], hItem.Path, "")
       Start(["gio", "launch", hItem.Path], User.Home)
-    Else If hItem.IsSpecial Or If hItem.IsDir Then
+    Else If hItem.IsSpecial Then
+      OpenPlace(hItem, "")
+    Else If hItem.IsDir Then
       AnnounceApp(MimeApps("inode/directory")[0])     ' the file manager
       Start(["gio", "open", hItem.Path], User.Home)
     Else
@@ -1554,6 +1556,101 @@ Private Sub Run(sPath As String, bTerminal As Boolean)
   Else
     Start([sTerminal, sPath], File.Dir(sPath))
   Endif
+
+End
+
+' ---------------------------------------------------------------- Computer, Home, Network, Trash
+
+'' The file managers this desktop knows how to give a place to, those installed: [menu entry id, program]
+Private Sub FileManagers() As String[][]
+
+  Dim aAll As String[][] = [["caja.desktop", "caja"], ["org.kde.dolphin.desktop", "dolphin"], ["nemo.desktop", "nemo"], ["org.gnome.Nautilus.desktop", "nautilus"], ["thunar.desktop", "thunar"], ["pcmanfm.desktop", "pcmanfm"]]
+  Dim aHave As New String[][]
+  Dim aFm As String[]
+
+  For Each aFm In aAll
+    If System.Find(aFm[1]) Then aHave.Add(aFm)
+  Next
+  Return aHave
+
+End
+
+'' A place as each file manager names it: GVfs's computer:///, network:///, trash:/// for caja, nemo, thunar and
+'' pcmanfm; KDE's remote:/ and trash:/ for Dolphin, which has no Computer (the root folder instead)
+Private Sub PlaceAddress(hItem As DeskItem, sProgram As String) As String
+
+  If sProgram = "dolphin" Then
+    Select Case hItem.Name
+      Case "::computer"
+        Return "/"
+      Case "::network"
+        Return "remote:/"
+      Case "::trash"
+        Return "trash:/"
+    End Select
+  Else If sProgram = "nautilus" And If hItem.Name = "::computer" Then
+    Return "other-locations:///"
+  Endif
+  Return hItem.Path
+
+End
+
+'' Opens Computer, Home, Network or Trash with a file manager (sProgram), else as chosen for folders: Computer in caja
+'' (the one with a Computer view), the others in the default file manager, or the first one installed
+Private Sub OpenPlace(hItem As DeskItem, sProgram As String)
+
+  Dim aFms As String[][] = FileManagers()
+  Dim aFm As String[]
+  Dim sDefault As String
+  Dim sId As String
+
+  If Not sProgram And If hItem.Name = "::computer" And If System.Find("caja") Then sProgram = "caja"
+  If Not sProgram Then
+    sDefault = MimeApps("inode/directory")[0]
+    For Each aFm In aFms
+      If sDefault = aFm[0] Or If (aFm[1] = "caja" And sDefault Begins "caja") Then sProgram = aFm[1]
+    Next
+  Endif
+  If Not sProgram And If aFms.Count Then sProgram = aFms[0][1]
+  If Not sProgram Then                                  ' no file manager known here: as GIO opens it
+    Start(["gio", "open", hItem.Path], User.Home)
+    Return
+  Endif
+  For Each aFm In aFms
+    If aFm[1] = sProgram Then sId = aFm[0]
+  Next
+  If sId Then
+    AnnounceApp(sId)
+  Else
+    Announce(hItem.Label, "system-file-manager", "", sProgram)
+  Endif
+  Start([sProgram, PlaceAddress(hItem, sProgram)], User.Home)
+
+End
+
+'' The Open With submenu of a place: the file managers installed
+Private Sub PlaceMenu()
+
+  Dim hWith, hItem As Menu
+  Dim aFm, aInfo As String[]
+  Dim sFile As String
+  Dim hImage As Image
+
+  hWith = New Menu($hMenu)
+  hWith.Text = "Open With"
+  For Each aFm In FileManagers()
+    hItem = New Menu(hWith) As "Act"
+    hItem.Text = aFm[1]
+    hItem.Tag = "place:" & aFm[1]
+    sFile = AppPath(aFm[0])
+    If sFile Then
+      aInfo = AppInfo(sFile)
+      hItem.Text = aInfo[0]
+      hImage = Icon(aInfo[1])
+      If hImage Then hItem.Picture = hImage.Stretch(16, 16).Picture
+    Endif
+  Next
+  If hWith.Children.Count = 0 Then hWith.Delete()
 
 End
 
@@ -1915,7 +2012,8 @@ Private Sub IconMenu()
   hItem = New Menu($hMenu) As "Act"
   hItem.Text = IIf(aSel.Count > 1, "Open " & CStr(aSel.Count) & " Items", "Open")
   hItem.Tag = "open"
-  If aSel.Count = 1 And If Not aSel[0].IsSpecial And If Not aSel[0].IsDir And If Not aSel[0].IsLauncher Then WithMenu(aSel[0].Path)
+  If aSel.Count = 1 And If Not aSel[0].IsSpecial And If Not aSel[0].IsLauncher Then WithMenu(aSel[0].Path)   ' a file or a folder
+  If aSel.Count = 1 And If aSel[0].IsSpecial Then PlaceMenu()
   If aSel.Count = 1 And If aSel[0].IsLauncher Then
     hItem = New Menu($hMenu) As "Act"
     hItem.Text = "Edit Launcher…"
@@ -2075,6 +2173,7 @@ Public Sub Act_Click()
     Case Else
       If sTag Begins "size" Then Resize(CInt(Mid(sTag, 5)))
       If sTag Begins "with:" And If aSel.Count = 1 Then OpenWithApp(aSel[0].Path, Mid(sTag, 6))
+      If sTag Begins "place:" And If aSel.Count = 1 Then OpenPlace(aSel[0], Mid(sTag, 7))
       If sTag Begins "drop" Then
         $hConf["Drop/Action"] = Mid(sTag, 5)
         $hConf.Save()
