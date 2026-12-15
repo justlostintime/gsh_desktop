@@ -11,8 +11,8 @@
 ' ends up under one (a panel moved, a screen gone) moves to the nearest free place. Clicks: a click selects an icon
 ' (Ctrl adds or removes one), a drag on empty space selects those in the rectangle, a double click or Enter opens
 ' them, a drag moves them (onto Trash: to the trash; onto a folder: into it). Delete moves the selected ones to the
-' trash, F2 renames, Ctrl+A selects all. A right click on an icon: open, rename, move to trash; on empty space: new
-' folder, new document, open the Desktop folder, a terminal there, arrange by name, the background settings, the
+' trash, F2 renames, F5 refreshes, Ctrl+A selects all. A right click on an icon: open, rename, move to trash; on empty space: new
+' folder, new document, open the Desktop folder, a terminal there, arrange by name, refresh, the background settings, the
 ' screens' layout (the gsh Settings window's Appearance and Displays pages).
 '
 ' Places are kept in ~/.gshdesktop/config/deskicons.conf (Icons/Names, Icons/Places). The first time, the places
@@ -1303,6 +1303,8 @@ Public Sub Area_KeyPress()
       OpenItems(Selected())
     Case Key.F2
       If Selected().Count = 1 Then RenameItem(Selected()[0])
+    Case Key.F5
+      Refresh()
     Case Key.Escape
       SelectOnly(Null)
     Case Else
@@ -1999,6 +2001,9 @@ Private Sub DesktopMenu()
   hItem = New Menu($hMenu) As "Act"
   hItem.Text = "Arrange Icons by Name"
   hItem.Tag = "arrange"
+  hItem = New Menu($hMenu) As "Act"
+  hItem.Text = "Refresh"
+  hItem.Tag = "refresh"
   hItem = New Menu($hMenu)
   hSize = New Menu($hMenu)
   hSize.Text = "Icon Size"
@@ -2059,6 +2064,8 @@ Public Sub Act_Click()
       Start(Split(If(GSetting("org.mate.applications-terminal", "exec"), GSetting("org.mate.applications-terminal", "exec"), "x-terminal-emulator"), " ", "", True), $sDesk)
     Case "arrange"
       Arrange()
+    Case "refresh"
+      Refresh()
     Case "background"
       Start(["deskprefs", "--page", "appearance"], User.Home)   ' the gsh Settings window's Appearance page
     Case "displays"
@@ -2100,6 +2107,21 @@ Private Sub SetSize(iSize As Integer)
 End
 
 '' A new icon size: each icon keeps its column and row on its screen, in cells of the new size
+'' Everything read again: the icon theme and its icons, the files and launchers and their names, the background
+Private Sub Refresh()
+
+  $aThemes = Null
+  $aIconDirs = Null
+  $cIcons = New Collection
+  $cGeneric = Null
+  Reload()
+  LoadBackground()
+
+Catch
+  Error "deskicons: refresh: "; Error.Text
+
+End
+
 Private Sub Resize(iSize As Integer)
 
   Dim hItem As DeskItem
