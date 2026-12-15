@@ -762,6 +762,7 @@ Private Sub ConfigureRequest(pEv As Pointer)
     iY = hClient.Y
     iH = hClient.H
   Endif
+  If iMask And 3 Then KeepOnScreen(hClient, ByRef iX, ByRef iY, iW, iH)   ' a place it asked for: its title bar on a screen
   Place(hClient, iX, iY, iW, iH)
   If (iMask And 64) And If Int@(pEv + 80) = 0 Then      ' stack mode Above
     Raise(hClient)
@@ -1109,6 +1110,21 @@ Private Sub PlaceNew(hClient As Client)
   iFH = hClient.H + hClient.T + hClient.B
   hClient.X = Max(aWork[0], Min(hClient.X, aWork[0] + aWork[2] - iFW))
   hClient.Y = Max(aWork[1], Min(hClient.Y, aWork[1] + aWork[3] - iFH))
+
+End
+
+'' A place a program asked for, kept as marco keeps it: the title bar inside the work area of the screen it lands on
+'' (not above its top, under a panel or below its bottom), and at least 64 pixels of the window on that screen sideways.
+'' Programs restoring a saved place or centring themselves after they showed put their title bar out of reach
+Private Sub KeepOnScreen(hClient As Client, ByRef iX As Integer, ByRef iY As Integer, iW As Integer, iH As Integer)
+
+  Dim iFW As Integer = iW + hClient.L + hClient.R
+  Dim iTitle As Integer = Max(hClient.T, 24)            ' no title bar: 24 pixels of the window
+  Dim aWork As Integer[]
+
+  aWork = $aWork[MonitorAt(iX + iFW \ 2, iY + iTitle \ 2)]
+  iY = Max(aWork[1], Min(iY, aWork[1] + aWork[3] - iTitle))
+  iX = Max(aWork[0] - iFW + 64, Min(iX, aWork[0] + aWork[2] - 64))
 
 End
 
@@ -1881,6 +1897,7 @@ Private Sub ClientMessage(pEv As Pointer)
   Dim aData As New Long[5]
   Dim hClient As Client
   Dim i As Integer
+  Dim iX, iY, iW, iH As Integer
 
   For i = 0 To 4
     aData[i] = Long@(pEv + 56 + i * 8)
@@ -1926,7 +1943,18 @@ Private Sub ClientMessage(pEv As Pointer)
           WriteState(hClient)
         Endif
       Endif
-      If hClient.Framed Then Place(hClient, If(aData[0] And 256, CInt(aData[1]), hClient.X), If(aData[0] And 512, CInt(aData[2]), hClient.Y), If(aData[0] And 1024, CInt(aData[3]), hClient.W), If(aData[0] And 2048, CInt(aData[4]), hClient.H))
+      If hClient.Framed Then
+        iX = hClient.X
+        iY = hClient.Y
+        iW = hClient.W
+        iH = hClient.H
+        If aData[0] And 256 Then iX = CInt(aData[1])
+        If aData[0] And 512 Then iY = CInt(aData[2])
+        If aData[0] And 1024 Then iW = CInt(aData[3])
+        If aData[0] And 2048 Then iH = CInt(aData[4])
+        If aData[0] And (256 Or 512) Then KeepOnScreen(hClient, ByRef iX, ByRef iY, iW, iH)
+        Place(hClient, iX, iY, iW, iH)
+      Endif
     Case "_NET_WM_MOVERESIZE"                           ' x_root, y_root, direction, button
       If hClient.Framed And aData[2] <= 8 Then
         Raise(hClient)
