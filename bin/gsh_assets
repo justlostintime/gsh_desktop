@@ -914,12 +914,15 @@ End
 '' -q: the running one is asked to end
 Private Sub Stop() As Integer
 
+  Dim sPid As String
+
   If Not Running() Then
     Print "gsh_assets: not running"
     Return 0
   Endif
-  Exec ["kill", "-TERM", Trim(File.Load($sPidFile))] Wait
-  Print "gsh_assets: stopped pid "; Trim(File.Load($sPidFile))
+  sPid = Trim(File.Load($sPidFile))                     ' read once: the stopped one deletes the file as it ends
+  Exec ["kill", "-TERM", sPid] Wait
+  Print "gsh_assets: stopped pid "; sPid
   Return 0
 
 End
