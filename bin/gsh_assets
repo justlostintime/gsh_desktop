@@ -430,6 +430,8 @@ Private Sub HelpOf(sPath As String) As String[]
   While Not Eof(hFile) And i < 400
     Line Input #hFile, sLine
     Inc i
+    If i = 1 And If sLine Begins "#!" Then Continue
+    If Not (sLine Begins "'") Then Break                ' only the comments at the top: '' further down is a function's
     If sLine Begins "'''" Then
       sLine = Mid(sLine, 4)
       If sLine Begins " " Then sLine = Mid(sLine, 2)
