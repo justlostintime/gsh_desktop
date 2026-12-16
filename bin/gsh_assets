@@ -55,6 +55,9 @@ Private $iDim As Integer
 Private $cEditors As New Collection                     ' "kind/name" -> AssetEditor
 Private $hRowMenu As Menu                               ' a row's right-click menu
 Private $hHelpItem As Menu
+Private $hHelpLine As Menu                              ' the line above Help
+Private $hRestartItem As Menu
+Private $hInstalledItem As Menu
 Private $sMenuKey As String                             ' the row it was opened on
 Private $hHelpWin As Window                             ' the help of a file, one window kept
 Private $hHelpTitle As Label
@@ -205,9 +208,17 @@ Private Sub ShowList()
     $hList.Header = True
     $hWin.Icon = MakeIcon()
     $hRowMenu = New Menu($hWin, True)
-    With New Menu($hRowMenu) As "RowOpen"
-      .Text = "Open"
+    With New Menu($hRowMenu) As "RowEdit"
+      .Text = "Edit"
     End With
+    With New Menu($hRowMenu) As "RowCheck"
+      .Text = "Check"
+    End With
+    $hRestartItem = New Menu($hRowMenu) As "RowRestart"
+    $hRestartItem.Text = "Restart"
+    $hInstalledItem = New Menu($hRowMenu) As "RowInstalled"
+    $hInstalledItem.Text = "Use installed"
+    $hHelpLine = New Menu($hRowMenu)
     $hHelpItem = New Menu($hRowMenu) As "RowHelp"
     $hHelpItem.Text = "Help"
   Endif
@@ -260,24 +271,76 @@ Public Sub List_Draw(X As Integer, Y As Integer, Width As Integer, Height As Int
 
 End
 
-'' A right click on a part: Open, and Help when its file has help comments ('' and ''')
+'' A right click on a part: Edit and Check always; Restart for a running program that can be; Use installed when
+'' you have your own copy of an installed file; Help when the file has help comments ('' and ''')
 Public Sub List_Menu()
 
-  Dim sKey As String
+  Dim sKey, sKind, sName As String
 
   If $hList.FindAt(Mouse.X, Mouse.Y) Then Return        ' no row there
   sKey = $hList.Key
   If InStr(sKey, "/") = 0 Then Return                   ' a group
   $sMenuKey = sKey
-  $hHelpItem.Visible = HelpOf(InUse(KeyKind(sKey), KeyName(sKey)))[0] <> ""
+  sKind = KeyKind(sKey)
+  sName = KeyName(sKey)
+  $hRestartItem.Visible = sKind = "program" And CanRestart(sName) And sName <> "gsh_assets"
+  $hInstalledItem.Visible = LocalPath(sKind, sName) <> "" And InstalledPath(sKind, sName) <> ""
+  $hHelpItem.Visible = HelpOf(InUse(sKind, sName))[0] <> ""
+  $hHelpLine.Visible = $hHelpItem.Visible
   $hRowMenu.Popup()
   Stop Event
 
 End
 
-Public Sub RowOpen_Click()
+Public Sub RowEdit_Click()
 
   Edit(KeyKind($sMenuKey), KeyName($sMenuKey))
+
+End
+
+'' Check in the part's editor: the messages are listed there, a double click goes to the line
+Public Sub RowCheck_Click()
+
+  Edit(KeyKind($sMenuKey), KeyName($sMenuKey))
+  $cEditors[$sMenuKey].Check_Click()
+
+End
+
+'' With its editor open the editor does it (it warns about changes not saved and shows the outcome)
+Public Sub RowRestart_Click()
+
+  Dim sName As String = KeyName($sMenuKey)
+  Dim sWhy As String
+
+  If $cEditors.Exist($sMenuKey) Then
+    $cEditors[$sMenuKey].Raise()
+    $cEditors[$sMenuKey].Restart_Click()
+    Return
+  Endif
+  sWhy = Restart(sName)
+  If sWhy Then Ask(sWhy, ["Close"])
+
+End
+
+Public Sub RowInstalled_Click()
+
+  Dim sKind As String = KeyKind($sMenuKey)
+  Dim sName As String = KeyName($sMenuKey)
+  Dim sLocal As String = LocalPath(sKind, sName)
+
+  If $cEditors.Exist($sMenuKey) Then
+    $cEditors[$sMenuKey].Raise()
+    $cEditors[$sMenuKey].Installed_Click()
+    Return
+  Endif
+  If Not sLocal Then Return
+  If Ask("Delete your copy " & Home(sLocal) & "?\n\nThe installed " & Home(InstalledPath(sKind, sName)) & " is used again.", ["Cancel", "Delete"]) <> 1 Then Return
+  Try Kill sLocal
+  If Error Then
+    Ask("Not deleted: " & Error.Text, ["Close"])
+    Return
+  Endif
+  Fill()
 
 End
 
@@ -656,6 +719,54 @@ End
 Public Sub Closed(sKind As String, sName As String)
 
   If $cEditors.Exist(sKind & "/" & sName) Then $cEditors.Remove(sKind & "/" & sName)
+
+End
+
+'' A question in the desktop's colours (Message.Question's default button is unreadable on dark themes): the index
+'' of the button pressed, -1 when the box was closed. A window of its own (a Window with a parent is a control inside it)
+Public Sub Ask(sText As String, aButtons As String[]) As Integer
+
+  Dim hBox As Window
+  Dim hText As TextLabel
+  Dim hRow As Panel
+  Dim hButton As Button
+  Dim aColours As Integer[] = Colours()
+  Dim i As Integer
+
+  hBox = New Window
+  hBox.Title = "gsh assets"
+  hBox.Arrangement = Arrange.Vertical
+  hBox.Margin = True
+  hBox.Spacing = True
+  hBox.Background = aColours[0]
+  hText = New TextLabel(hBox)
+  hText.Text = Replace(Html(sText), "\n", "<br>")
+  hText.Foreground = aColours[1]
+  hText.Width = 480
+  hText.Height = hText.Font.RichTextHeight(hText.Text, 480) + 8
+  hRow = New Panel(hBox)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 34
+  With New Panel(hRow)
+    .Expand = True
+  End With
+  For i = 0 To aButtons.Max
+    hButton = New Button(hRow) As "Ask"
+    hButton.Text = aButtons[i]
+    hButton.Tag = i + 1
+    hButton.Width = hButton.Font.TextWidth(aButtons[i]) + 32
+    hButton.Foreground = Color.ButtonForeground
+  Next
+  hBox.Resize(510, hText.Height + 34 + 40)
+  hBox.Center()
+  Return hBox.ShowModal() - 1
+
+End
+
+Public Sub Ask_Click()
+
+  Last.Window.Close(Last.Tag)
 
 End
 
@@ -1231,7 +1342,7 @@ End
 Public Sub CanClose() As Boolean
 
   If Not $bChanged Then Return True
-  Select Case Ask("Your changes to " & $sName & " are not saved.", ["Cancel", "Close without saving", "Save and close"])
+  Select Case MMain.Ask("Your changes to " & $sName & " are not saved.", ["Cancel", "Close without saving", "Save and close"])
     Case 1
       Return True
     Case 2
@@ -1255,57 +1366,9 @@ Private Sub Say(sText As String)
 
 End
 
-'' A question in the desktop's colours (Message.Question's default button is unreadable on dark themes): the index
-'' of the button pressed, -1 when the box was closed. A window of its own (a Window with a parent is a control inside it)
-Private Sub Ask(sText As String, aButtons As String[]) As Integer
-
-  Dim hBox As Window
-  Dim hText As TextLabel
-  Dim hRow As Panel
-  Dim hButton As Button
-  Dim aColours As Integer[] = MMain.Colours()
-  Dim i As Integer
-
-  hBox = New Window
-  hBox.Title = "gsh assets"
-  hBox.Arrangement = Arrange.Vertical
-  hBox.Margin = True
-  hBox.Spacing = True
-  hBox.Background = aColours[0]
-  hText = New TextLabel(hBox)
-  hText.Text = Replace(Html(sText), "\n", "<br>")
-  hText.Foreground = aColours[1]
-  hText.Width = 480
-  hText.Height = hText.Font.RichTextHeight(hText.Text, 480) + 8
-  hRow = New Panel(hBox)
-  hRow.Arrangement = Arrange.Horizontal
-  hRow.Spacing = True
-  hRow.Height = 34
-  With New Panel(hRow)
-    .Expand = True
-  End With
-  For i = 0 To aButtons.Max
-    hButton = New Button(hRow) As "Ask"
-    hButton.Text = aButtons[i]
-    hButton.Tag = i + 1
-    hButton.Width = hButton.Font.TextWidth(aButtons[i]) + 32
-    hButton.Foreground = Color.ButtonForeground
-  Next
-  hBox.Resize(510, hText.Height + 34 + 40)
-  hBox.Center()
-  Return hBox.ShowModal() - 1
-
-End
-
-Public Sub Ask_Click()
-
-  Last.Window.Close(Last.Tag)
-
-End
-
 Private Sub Confirm(sText As String, sYes As String) As Boolean
 
-  Return Ask(sText, ["Cancel", sYes]) = 1
+  Return MMain.Ask(sText, ["Cancel", sYes]) = 1
 
 End
 
