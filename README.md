@@ -337,7 +337,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `~/.local/bin` themselves, so saving a program there replaces it). **Check** compiles the text as it is and lists
   the compiler's messages (a double click goes to the line). A right click on a part: Edit, Check (in its editor),
   Restart (a running program), Revert to distribution version (when you have your own copy), and Help (when the file has help
-  comments: its `''` summary and `'''` text in a window). **Revert to distribution version** deletes your copy (asks first).
+  comments: its `''` summary and `'''` text in a window). **Revert to distribution version** deletes your copy (asks first, and offers to save it elsewhere first, by default in `~/.gshdesktop/saved`).
   **Restart it** stops a running program and starts it again with the file now in use. Closing with changes asks:
   save and close, close without saving, or cancel. The icon's menu: show the list, start with the desktop or not,
   quit. `gsh_assets --show` opens the list, `gsh_assets -q` stops it.

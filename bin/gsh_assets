@@ -15,7 +15,8 @@
 '''                     ~/.local/bin, a program saved is that one
 '''   Check             compiles the text as it is in the editor and lists the compiler's messages
 '''   Revert to distribution version
-'''                     deletes your local copy (asks first): the file the package installed is used again
+'''                     deletes your local copy (asks first, and offers to save it elsewhere first, by default in
+'''                     ~/.gshdesktop/saved): the file the package installed is used again
 '''   Restart it        a program that runs: stopped and started again with the file now in use
 ''' A change takes effect when the program starts again, a page when gsh Settings shows it again, a plugin when
 ''' desksettings starts again.
@@ -336,13 +337,44 @@ Public Sub RowInstalled_Click()
     Return
   Endif
   If Not sLocal Then Return
-  If Ask("Delete your copy " & Home(sLocal) & "?\n\nThe installed " & Home(InstalledPath(sKind, sName)) & " (the distribution version) is used again.", ["Cancel", "Delete"]) <> 1 Then Return
+  If RevertLocal(sKind, sName, "") Then Fill()
+
+End
+
+'' Revert to the distribution version: asks, offers to save your copy first (sText: an editor's text not yet saved,
+'' else the file), then deletes your copy. True when it was deleted
+Public Sub RevertLocal(sKind As String, sName As String, sText As String) As Boolean
+
+  Dim sLocal As String = LocalPath(sKind, sName)
+  Dim sSaved As String = User.Home &/ ".gshdesktop/saved"
+
+  If Not sLocal Then Return False
+  Select Case Ask("Delete your copy " & Home(sLocal) & "?\n\nThe installed " & Home(InstalledPath(sKind, sName)) & " (the distribution version) is used again.", ["Cancel", "Delete", "Save a copy first"])
+    Case 1
+    Case 2
+      Try Exec ["mkdir", "-p", sSaved] Wait
+      Dialog.Title = "Save your copy of " & sName
+      Dialog.Path = sSaved &/ FileName(sKind, sName) & "-" & Format(Now, "yyyy-mm-dd-hhnn")
+      If Dialog.SaveFile() Then Return False             ' cancelled: nothing deleted
+      If Exist(Dialog.Path) Then Try Kill Dialog.Path     ' replacing a file (the dialog asked): Copy will not
+      If sText Then
+        Try File.Save(Dialog.Path, sText)
+      Else
+        Try Copy sLocal To Dialog.Path
+      Endif
+      If Error Then
+        Ask("Not saved, so not deleted: " & Error.Text, ["Close"])
+        Return False
+      Endif
+    Case Else
+      Return False
+  End Select
   Try Kill sLocal
   If Error Then
     Ask("Not deleted: " & Error.Text, ["Close"])
-    Return
+    Return False
   Endif
-  Fill()
+  Return True
 
 End
 
@@ -1259,11 +1291,10 @@ Public Sub Installed_Click()
   Dim sLocal As String = MMain.LocalPath($sKind, $sName)
 
   If Not sLocal Then Return
-  If Not Confirm("Delete your copy " & MMain.Home(sLocal) & "?\n\nThe installed " & MMain.Home(MMain.InstalledPath($sKind, $sName)) & " (the distribution version) is used again.", "Delete") Then Return
-  Try Kill sLocal
-  If Error Then
-    Say("Not deleted: " & Error.Text)
-    Return
+  If $bChanged Then                                     ' a copy saved keeps the changes not yet saved too
+    If Not MMain.RevertLocal($sKind, $sName, $hEditor.Text) Then Return
+  Else
+    If Not MMain.RevertLocal($sKind, $sName, "") Then Return
   Endif
   Load()
   Say("Your copy is deleted: the distribution version is used. " & TakesEffect())
