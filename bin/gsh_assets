@@ -53,6 +53,12 @@ Private $iBack As Integer
 Private $iFore As Integer
 Private $iDim As Integer
 Private $cEditors As New Collection                     ' "kind/name" -> AssetEditor
+Private $hRowMenu As Menu                               ' a row's right-click menu
+Private $hHelpItem As Menu
+Private $sMenuKey As String                             ' the row it was opened on
+Private $hHelpWin As Window                             ' the help of a file, one window kept
+Private $hHelpTitle As Label
+Private $hHelpText As TextArea
 
 Public Sub Main()
 
@@ -198,6 +204,12 @@ Private Sub ShowList()
     $hList.Columns[3].Text = "What it is"
     $hList.Header = True
     $hWin.Icon = MakeIcon()
+    $hRowMenu = New Menu($hWin, True)
+    With New Menu($hRowMenu) As "RowOpen"
+      .Text = "Open"
+    End With
+    $hHelpItem = New Menu($hRowMenu) As "RowHelp"
+    $hHelpItem.Text = "Help"
   Endif
   Fill()
   $hWin.Show()
@@ -245,6 +257,129 @@ Public Sub List_Draw(X As Integer, Y As Integer, Width As Integer, Height As Int
   If Column <> 1 Then Return
   If $hList[Key].Selected Then Return
   Paint.Background = $iDim                              ' the list draws the text itself in this colour
+
+End
+
+'' A right click on a part: Open, and Help when its file has help comments ('' and ''')
+Public Sub List_Menu()
+
+  Dim sKey As String
+
+  If $hList.FindAt(Mouse.X, Mouse.Y) Then Return        ' no row there
+  sKey = $hList.Key
+  If InStr(sKey, "/") = 0 Then Return                   ' a group
+  $sMenuKey = sKey
+  $hHelpItem.Visible = HelpOf(InUse(KeyKind(sKey), KeyName(sKey)))[0] <> ""
+  $hRowMenu.Popup()
+  Stop Event
+
+End
+
+Public Sub RowOpen_Click()
+
+  Edit(KeyKind($sMenuKey), KeyName($sMenuKey))
+
+End
+
+Public Sub RowHelp_Click()
+
+  Dim sName As String = KeyName($sMenuKey)
+  Dim aHelp As String[] = HelpOf(InUse(KeyKind($sMenuKey), sName))
+  Dim hRow As Panel
+  Dim hButton As Button
+
+  If Not $hHelpWin Then
+    $hHelpWin = New Window As "HelpWin"
+    $hHelpWin.Arrangement = Arrange.Vertical
+    $hHelpWin.Margin = True
+    $hHelpWin.Spacing = True
+    $hHelpWin.Background = $iBack
+    $hHelpWin.Icon = MakeIcon()
+    $hHelpTitle = New Label($hHelpWin)
+    $hHelpTitle.Foreground = $iFore
+    $hHelpTitle.Font = Font["Bold"]
+    $hHelpTitle.Height = 24
+    $hHelpText = New TextArea($hHelpWin)
+    $hHelpText.Expand = True
+    $hHelpText.ReadOnly = True
+    $hHelpText.Wrap = False                              ' the usage lines are laid out in columns
+    $hHelpText.Font = Font["Monospace,10"]
+    $hHelpText.Background = $iBack
+    $hHelpText.Foreground = $iFore
+    hRow = New Panel($hHelpWin)
+    hRow.Arrangement = Arrange.Horizontal
+    hRow.Height = 34
+    With New Panel(hRow)
+      .Expand = True
+    End With
+    hButton = New Button(hRow) As "HelpClose"
+    hButton.Text = "Close"
+    hButton.Width = hButton.Font.TextWidth("Close") + 32
+    hButton.Foreground = Color.ButtonForeground         ' set: gb.gtk3 draws a button's own text dark under the pointer
+    $hHelpWin.Resize(900, 560)
+  Endif
+  $hHelpWin.Title = "Help - " & sName
+  $hHelpTitle.Text = sName & ": " & aHelp[0]
+  $hHelpText.Text = aHelp[1]
+  $hHelpText.Pos = 0
+  $hHelpWin.Show()
+  $hHelpWin.Raise()
+
+End
+
+Public Sub HelpClose_Click()
+
+  $hHelpWin.Hide()
+
+End
+
+Public Sub HelpWin_Close()
+
+  $hHelpWin.Hide()
+  Stop Event                                            ' kept for the next time
+
+End
+
+Private Sub KeyKind(sKey As String) As String
+
+  Return Left(sKey, InStr(sKey, "/") - 1)
+
+End
+
+Private Sub KeyName(sKey As String) As String
+
+  Return Mid(sKey, InStr(sKey, "/") + 1)
+
+End
+
+'' A file's help: [the '' summary without its "name: ", the ''' lines without their marks]; ["", ""] when it has none
+Private Sub HelpOf(sPath As String) As String[]
+
+  Dim sLine, sSummary As String
+  Dim aText As New String[]
+  Dim hFile As File
+  Dim i As Integer
+
+  If Not sPath Then Return ["", ""]
+  Try hFile = Open sPath For Read
+  If Error Then Return ["", ""]
+  While Not Eof(hFile) And i < 400
+    Line Input #hFile, sLine
+    Inc i
+    If sLine Begins "'''" Then
+      sLine = Mid(sLine, 4)
+      If sLine Begins " " Then sLine = Mid(sLine, 2)
+      aText.Add(sLine)
+    Else If sLine Begins "'' " Then
+      If sSummary Then Break                            ' a second summary: a declaration's help, past the header
+      sSummary = Trim(Mid(sLine, 4))
+      If InStr(sSummary, ": ") > 0 And If InStr(sSummary, ": ") < 30 Then sSummary = Mid(sSummary, InStr(sSummary, ": ") + 2)
+    Else If sSummary Then
+      Break                                             ' the end of the header
+    Endif
+  Wend
+  Close #hFile
+  Return [sSummary, aText.Join("\n")]
 
 End
 

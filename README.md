@@ -335,7 +335,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   in `~/.local/bin` (before `/usr/bin` in the PATH), a page in `~/.gshdesktop/prefs`, a plugin in
   `~/.gshdesktop/plugins`; the installed files are never changed (with install.sh the programs are in
   `~/.local/bin` themselves, so saving a program there replaces it). **Check** compiles the text as it is and lists
-  the compiler's messages (a double click goes to the line). **Use installed** deletes your copy (asks first).
+  the compiler's messages (a double click goes to the line). A right click on a part: Open, and Help (shown when
+  the file has help comments) opens its `''` summary and `'''` text in a window. **Use installed** deletes your copy (asks first).
   **Restart it** stops a running program and starts it again with the file now in use. Closing with changes asks:
   save and close, close without saving, or cancel. The icon's menu: show the list, start with the desktop or not,
   quit. `gsh_assets --show` opens the list, `gsh_assets -q` stops it.
