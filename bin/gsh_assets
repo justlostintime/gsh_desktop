@@ -277,7 +277,8 @@ Public Sub List_Menu()
 
   Dim sKey, sKind, sName As String
 
-  If $hList.FindAt(Mouse.X, Mouse.Y) Then Return        ' no row there
+  ' no mouse data in a Menu event: the pointer on the screen, less the list's place
+  If $hList.FindAt(Mouse.ScreenX - $hList.ScreenX, Mouse.ScreenY - $hList.ScreenY) Then Return   ' no row there
   sKey = $hList.Key
   If InStr(sKey, "/") = 0 Then Return                   ' a group
   $sMenuKey = sKey
@@ -646,27 +647,36 @@ Private Sub Version(sPath As String) As String
 
 End
 
-'' The file's summary: its help comment line at the top, '' name: what it is (the ''' lines after it explain it)
+'' The file's summary: its help comment line, '' name: what it is (the ''' lines after it explain it). A file
+'' installed before the help comments came (0.1.8.4 and older) has none: its first ' comment line, the name taken off
 Private Sub Describe(sPath As String) As String
 
-  Dim sLine As String
+  Dim sLine, sFirst As String
   Dim hFile As File
   Dim i As Integer
 
   If Not sPath Then Return ""
   Try hFile = Open sPath For Read
   If Error Then Return ""
-  While Not Eof(hFile) And i < 5
+  While Not Eof(hFile) And i < 30
     Line Input #hFile, sLine
     Inc i
-    If Not (sLine Begins "'' ") Then Continue
-    sLine = Trim(Mid(sLine, 4))
-    If InStr(sLine, ": ") > 0 And If InStr(sLine, ": ") < 30 Then sLine = Mid(sLine, InStr(sLine, ": ") + 2)
-    Close #hFile
-    Return sLine
+    If sLine Begins "'' " Then
+      sFirst = Trim(Mid(sLine, 4))
+      Break
+    Endif
+    If sFirst Then Continue
+    If sLine Begins "' gsh-desktop-stamp:" Then Continue
+    If Not (sLine Begins "' ") Then Continue
+    sFirst = Trim(Mid(sLine, 3))                        ' the old header's first line: kept unless a '' line follows
   Wend
   Close #hFile
-  Return ""
+  If InStr(sFirst, ": ") > 0 And If InStr(sFirst, ": ") < 30 Then
+    sFirst = Mid(sFirst, InStr(sFirst, ": ") + 2)
+  Else If InStr(sFirst, " - ") > 0 And If InStr(sFirst, " - ") < 30 Then
+    sFirst = Mid(sFirst, InStr(sFirst, " - ") + 3)
+  Endif
+  Return sFirst
 
 End
 
