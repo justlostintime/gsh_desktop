@@ -1,29 +1,30 @@
 #!/usr/bin/env -S gsh -u --
-' deskpolkit: the password box of the gsh desktop (a polkit authentication agent). When a program asks for something
-' only the administrator may do (installing updates, pkexec, a printer, a system-wide network connection, mounting an
-' internal disk...), polkit asks the session's agent to check that someone allowed is at the keyboard: deskpolkit
-' shows a box with polkit's message, who may answer (you, or another administrator), and a password field.
-'
-' Usage:  deskpolkit [segment]                run it, as the agent of this login session
-'         deskpolkit -q [segment]             stop it
-'         deskpolkit --process PID [segment]  the agent of that one process only (a test: the session keeps its own)
-'
-' deskpolkit never checks a password: polkit's own helper (polkit-agent-helper-1, setuid root) is given the request's
-' cookie and the password through a pipe, asks PAM, and tells polkit itself. The password is never written to the
-' log or kept: the field is cleared once it is sent. A wrong password says so and asks again; Cancel, Escape or
-' closing the box refuses; polkit can withdraw a request (the program asking ended), and the box closes. Several
-' requests at once are shown one after the other.
-'
-' D-Bus: polkit calls the agent on the system bus and waits while the box is open, so each call is answered later.
-' gb.dbus answers a call only inside its handler, and serves an object only after taking a bus name, which the
-' system bus refuses to users: this one connection is libdbus-1 by Extern (read every 100 ms by a timer). When
-' polkit restarts, deskpolkit registers again.
-'
-' Only one agent per session: when another one has it (MATE's polkit-mate-authentication-agent-1), deskpolkit
-' says so and ends. Colours follow the desktop's colour mode (deskmode, as for the other programs; without deskd:
-' dark). Log: ~/.gshdesktop/deskpolkit.log (each request's action and program, and how it ended).
-'
-' Needs X11, gb.gtk3, gb.form, gb.desktop, gb.desktop.x11, gb.signal, libdbus-1, polkit (polkitd and its helper).
+'' deskpolkit: the password box of the gsh desktop (a polkit authentication agent).
+''' When a program asks for something
+''' only the administrator may do (installing updates, pkexec, a printer, a system-wide network connection, mounting an
+''' internal disk...), polkit asks the session's agent to check that someone allowed is at the keyboard: deskpolkit
+''' shows a box with polkit's message, who may answer (you, or another administrator), and a password field.
+'''
+''' Usage:  deskpolkit [segment]                run it, as the agent of this login session
+''' deskpolkit -q [segment]             stop it
+''' deskpolkit --process PID [segment]  the agent of that one process only (a test: the session keeps its own)
+'''
+''' deskpolkit never checks a password: polkit's own helper (polkit-agent-helper-1, setuid root) is given the request's
+''' cookie and the password through a pipe, asks PAM, and tells polkit itself. The password is never written to the
+''' log or kept: the field is cleared once it is sent. A wrong password says so and asks again; Cancel, Escape or
+''' closing the box refuses; polkit can withdraw a request (the program asking ended), and the box closes. Several
+''' requests at once are shown one after the other.
+'''
+''' D-Bus: polkit calls the agent on the system bus and waits while the box is open, so each call is answered later.
+''' gb.dbus answers a call only inside its handler, and serves an object only after taking a bus name, which the
+''' system bus refuses to users: this one connection is libdbus-1 by Extern (read every 100 ms by a timer). When
+''' polkit restarts, deskpolkit registers again.
+'''
+''' Only one agent per session: when another one has it (MATE's polkit-mate-authentication-agent-1), deskpolkit
+''' says so and ends. Colours follow the desktop's colour mode (deskmode, as for the other programs; without deskd:
+''' dark). Log: ~/.gshdesktop/deskpolkit.log (each request's action and program, and how it ended).
+'''
+''' Needs X11, gb.gtk3, gb.form, gb.desktop, gb.desktop.x11, gb.signal, libdbus-1, polkit (polkitd and its helper).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

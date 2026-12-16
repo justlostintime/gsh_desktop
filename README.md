@@ -152,6 +152,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   last change in git and a checksum of the rest. No release number: a file that did not change is the same in every
   release.
 
+  File headers follow Gambas's help comments: the first comment line is the summary, `'' name: what it is.` (one
+  sentence: gsh_assets shows it), then `'''` lines explain it in full, usage and settings included; the copyright
+  and licence lines stay plain `'` comments. A new program, page or plugin starts the same way.
+
   Pages write MATE's own settings (gsettings) or the desktop's config files at each change; the program concerned
   reads them again at once: deskpanel, deskicons and deskscreen on SIGUSR2 (the panel restarts only when its place,
   size or background changed), deskd, desknotify and desksettings when the file's date changed, deskmenu each time
@@ -324,8 +328,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `~/.gshdesktop/deskstart.log`. The compile options cannot be lowered to save time: they are part of the cached
   file's name, so the parts would compile it again.
 - `bin/gsh_assets` - the parts of the gsh desktop, from an icon in the panel's tray (the gsh logo with an orange
-  dot). A click opens a list of the desktop's programs, gsh Settings' pages and desksettings' plugins, each with the
-  file in use (the installed one, or your copy) and what it is. A double click opens the file in an editor (Gambas
+  dot). A click opens a list of the desktop's programs, gsh Settings' pages and desksettings' plugins, each with its
+  version (the date and commit of its stamp), the file in use (the installed one, or your copy) and what it is (its
+  `''` summary line). A double click opens the file in an editor (Gambas
   colours, dark in the dark mode): **Save local copy** (Ctrl+S) saves your copy where it is found first, a program
   in `~/.local/bin` (before `/usr/bin` in the PATH), a page in `~/.gshdesktop/prefs`, a plugin in
   `~/.gshdesktop/plugins`; the installed files are never changed (with install.sh the programs are in

@@ -1,13 +1,14 @@
-' displays-page - a page of the gsh Settings window (deskprefs): the screens. They are shown to scale, as boxes you
-' drag into place (they snap to each other's edges), and for the screen picked: on or off, its resolution and refresh
-' rate, rotation, mirroring, primary, its exact position. Apply sets the layout with xrandr and asks whether to keep
-' it: with no answer in 15 seconds the layout before comes back, so a layout that shows nothing cannot stay.
-' Identify shows each screen's name on it for a few seconds. (Formerly the Displays window, deskdisplay.)
-'
-' It does not save anything itself: desksettings' display plugin saves every layout set for the screens connected,
-' and puts it back at login and when screens are plugged in or out.
-'
-' Needs xrandr (x11-xserver-utils).
+'' displays: a page of the gsh Settings window (deskprefs): the screens.
+''' They are shown to scale, as boxes you
+''' drag into place (they snap to each other's edges), and for the screen picked: on or off, its resolution and refresh
+''' rate, rotation, mirroring, primary, its exact position. Apply sets the layout with xrandr and asks whether to keep
+''' it: with no answer in 15 seconds the layout before comes back, so a layout that shows nothing cannot stay.
+''' Identify shows each screen's name on it for a few seconds. (Formerly the Displays window, deskdisplay.)
+'''
+''' It does not save anything itself: desksettings' display plugin saves every layout set for the screens connected,
+''' and puts it back at login and when screens are plugged in or out.
+'''
+''' Needs xrandr (x11-xserver-utils).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

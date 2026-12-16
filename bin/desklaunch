@@ -1,28 +1,29 @@
 #!/usr/bin/env -S gsh -u --
-' desklaunch: the launcher of the gsh desktop. Type part of a program's name, Enter starts it. A line that is no
-' program runs as a command.
-'
-' Usage:  desklaunch [segment]            show the launcher (start it when it does not run yet)
-'         desklaunch --hidden [segment]   start it without showing it, as at login: the next desklaunch shows it at once
-'         desklaunch -q                   stop the running launcher
-'         desklaunch --pin|--unpin <id>   pin a program (its desktop id, firefox.desktop) or unpin it: the running
-'                                         launcher is asked (a request file and SIGUSR2), else the settings are changed
-'
-' Keys: type to search, Up and Down choose, Enter starts, Escape closes. Drag the bar at the top to move it: it
-' opens there again next time, in the middle of the active window's screen when that is off screen.
-' A click starts too; a right click pins a program to the top of the list or unpins it. With nothing typed the list shows the pinned programs, then the ones
-' used most, then all of them.
-'
-' It searches the applications MATE's menu shows: the .desktop files in ~/.local/share/applications and the
-' applications folders of $XDG_DATA_DIRS, with their name, generic name, keywords, command and comment. Programs are
-' started with gio launch; a command runs with sh -c, without a terminal. The programs started get the environment
-' desklaunch was started with, not its own colours.
-'
-' Only one launcher runs: a second desklaunch shows the running one and ends. The colours follow the colour mode of
-' the gsh desktop (deskmode, see desklist): dark unless set otherwise. Its own settings, the place it opens at, the
-' pinned programs and how often each was started, are in ~/.gshdesktop/config/desklaunch.conf (gb.settings).
-' The pinned programs and the counts are also published in the desktop's segment for other programs:
-' desklaunchpinned (desktop ids, String[]) and desklaunchcounts (Collection: desktop id -> times started).
+'' desklaunch: the launcher of the gsh desktop.
+''' Type part of a program's name, Enter starts it. A line that is no
+''' program runs as a command.
+'''
+''' Usage:  desklaunch [segment]            show the launcher (start it when it does not run yet)
+''' desklaunch --hidden [segment]   start it without showing it, as at login: the next desklaunch shows it at once
+''' desklaunch -q                   stop the running launcher
+''' desklaunch --pin|--unpin <id>   pin a program (its desktop id, firefox.desktop) or unpin it: the running
+''' launcher is asked (a request file and SIGUSR2), else the settings are changed
+'''
+''' Keys: type to search, Up and Down choose, Enter starts, Escape closes. Drag the bar at the top to move it: it
+''' opens there again next time, in the middle of the active window's screen when that is off screen.
+''' A click starts too; a right click pins a program to the top of the list or unpins it. With nothing typed the list shows the pinned programs, then the ones
+''' used most, then all of them.
+'''
+''' It searches the applications MATE's menu shows: the .desktop files in ~/.local/share/applications and the
+''' applications folders of $XDG_DATA_DIRS, with their name, generic name, keywords, command and comment. Programs are
+''' started with gio launch; a command runs with sh -c, without a terminal. The programs started get the environment
+''' desklaunch was started with, not its own colours.
+'''
+''' Only one launcher runs: a second desklaunch shows the running one and ends. The colours follow the colour mode of
+''' the gsh desktop (deskmode, see desklist): dark unless set otherwise. Its own settings, the place it opens at, the
+''' pinned programs and how often each was started, are in ~/.gshdesktop/config/desklaunch.conf (gb.settings).
+''' The pinned programs and the counts are also published in the desktop's segment for other programs:
+''' desklaunchpinned (desktop ids, String[]) and desklaunchcounts (Collection: desktop id -> times started).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

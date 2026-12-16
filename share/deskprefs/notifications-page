@@ -1,6 +1,6 @@
-' notifications-page - a page of the gsh Settings window (deskprefs): the notification pop-ups (desknotify): which
-' corner of the primary screen, how long they stay. Its settings file, ~/.gshdesktop/config/desknotify.conf, which
-' desknotify reads again when it changed. "Show a test" sends a notification through notify-send.
+'' notifications: a page of the gsh Settings window (deskprefs): the notification pop-ups (desknotify): which corner of the primary screen, how long they stay.
+''' Its settings file, ~/.gshdesktop/config/desknotify.conf, which
+''' desknotify reads again when it changed. "Show a test" sends a notification through notify-send.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

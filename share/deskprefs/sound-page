@@ -1,6 +1,6 @@
-' sound - a page of the gsh Settings window (deskprefs): where sound plays and is recorded, their volume, and the
-' sounds of events. The devices and volumes are the sound server's (PulseAudio or PipeWire, through pactl); the event
-' sounds are MATE's settings (org.mate.sound), which desksettings' xsettings plugin gives every program at once.
+'' sound: a page of the gsh Settings window (deskprefs): where sound plays and is recorded, their volume, and the sounds of events.
+''' The devices and volumes are the sound server's (PulseAudio or PipeWire, through pactl); the event
+''' sounds are MATE's settings (org.mate.sound), which desksettings' xsettings plugin gives every program at once.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

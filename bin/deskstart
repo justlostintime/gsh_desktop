@@ -1,21 +1,22 @@
 #!/usr/bin/env -S gsh -u --
-' deskstart: the start-up screen of the gsh desktop. desksession starts it first, before any other part. It prepares
-' the shared library the parts use (Gambas compiles it once, the first time: about half a minute; later starts take
-' a moment), then tells desksession to go on ("ready" on its output) and shows each part coming to life: a row of
-' icons, grey until the part runs (its pid file appears), then bright. It goes away once every part runs.
-'
-' Why: at the first login every part is compiled. When eight parts compiled the shared library at once, the screen
-' stayed blank for two minutes and looked like a crash. Compiled once here, first, the parts start in seconds.
-'
-' Usage:  deskstart [--parts deskwm,deskd,...] [segment]   (desksession runs it; the parts it will start)
-'         deskstart --demo                                  the screen with pretend parts, for a look
-'
-' The screen shows itself only when the parts are not all running after a second. A click hides it (the parts
-' still start). It gives up after 10 minutes and names the parts that did not start.
-'
-' Problems (only those) go to ~/.gshdesktop/deskstart.log.
-'
-' Needs X11, gb.gtk3, gb.image; xrandr (the primary screen).
+'' deskstart: the start-up screen of the gsh desktop.
+''' desksession starts it first, before any other part. It prepares
+''' the shared library the parts use (Gambas compiles it once, the first time: about half a minute; later starts take
+''' a moment), then tells desksession to go on ("ready" on its output) and shows each part coming to life: a row of
+''' icons, grey until the part runs (its pid file appears), then bright. It goes away once every part runs.
+'''
+''' Why: at the first login every part is compiled. When eight parts compiled the shared library at once, the screen
+''' stayed blank for two minutes and looked like a crash. Compiled once here, first, the parts start in seconds.
+'''
+''' Usage:  deskstart [--parts deskwm,deskd,...] [segment]   (desksession runs it; the parts it will start)
+''' deskstart --demo                                  the screen with pretend parts, for a look
+'''
+''' The screen shows itself only when the parts are not all running after a second. A click hides it (the parts
+''' still start). It gives up after 10 minutes and names the parts that did not start.
+'''
+''' Problems (only those) go to ~/.gshdesktop/deskstart.log.
+'''
+''' Needs X11, gb.gtk3, gb.image; xrandr (the primary screen).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

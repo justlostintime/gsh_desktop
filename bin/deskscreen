@@ -1,41 +1,42 @@
 #!/usr/bin/env -S gsh -u --
-' deskscreen: the screensaver of the gsh desktop. It watches how long the keyboard and mouse have been idle, then
-' shows the screensaver on every screen: blank, a dim clock that drifts, or a slideshow of your pictures, or nothing.
-' A key or the mouse ends it. Locking, when asked, is the login screen's (LightDM's lock, `dm-tool lock`): the login
-' screen comes up on a console of its own, so nothing of the session (a compositor, a window that pops up) can be
-' drawn over it. Without LightDM it is xsecurelock's, a small locker built to fail safe (a compositor such as picom can
-' draw over it: "INCOMPATIBLE COMPOSITOR, PLEASE FIX!"). deskscreen only starts the lock; the password is checked by
-' the system (PAM).
-'
-' Usage:  deskscreen [segment]          run it (at login): resident
-'         deskscreen --lock [segment]   lock the screen now
-'         deskscreen --activate         show the screensaver now (a preview)
-'         deskscreen --settings         Screensaver Settings (the gsh Settings window's Screensaver page)
-'         deskscreen -q [segment]       stop it
-'
-' It is the session's screensaver on D-Bus as well, in place of mate-screensaver: org.freedesktop.ScreenSaver and
-' org.mate.ScreenSaver (Lock, Inhibit and UnInhibit, GetActive, SetActive, SimulateUserActivity, the ActiveChanged
-' signal), so a video player can keep it away, MATE's power manager locks through it before a suspend, and
-' mate-screensaver-command works. It also waits while a program holds the session manager's idle inhibitor, and
-' (a setting) while the active window is full screen.
-'
-' Settings, ~/.gshdesktop/config/deskscreen.conf (the gsh Settings window's Screensaver page writes them, then sends
-' SIGUSR2: the file is read again):
-'   Saver/Show          none, blank, clock or slideshow (default blank)
-'   Saver/IdleMinutes   idle this long, it starts; 0 never (default: MATE's session idle delay, 30)
-'   Saver/Folder        the slideshow's pictures, with its subfolders (default your Pictures folder)
-'   Saver/SlideSeconds  each picture this long (default 12)
-'   Saver/SkipFullscreen  not while the active window is full screen (default True)
-'   Saver/DisplayOffMinutes  the screensaver this long, the displays are turned off; 0 never (default 0)
-'   Lock/OnIdle         lock as well when the screensaver starts (default False)
-'   Lock/DelayMinutes   that many minutes after it started (default 0)
-'   Lock/OnSleep        lock before the computer sleeps, whatever starts the sleep (default True)
-'
-' Before a sleep (suspend, hibernate: the menu, a key, systemctl) the screen is locked first: deskscreen holds a
-' "delay" lock of logind's (systemd-inhibit) and lets it go once the lock is up, so nothing shows on waking.
-'
-' Needs X11, gb.gtk3, gb.desktop.x11, gb.dbus, gb.settings, libXss; to lock, LightDM (dm-tool, and XDG_SEAT_PATH set
-' by it at login) or xsecurelock.
+'' deskscreen: the screensaver of the gsh desktop.
+''' It watches how long the keyboard and mouse have been idle, then
+''' shows the screensaver on every screen: blank, a dim clock that drifts, or a slideshow of your pictures, or nothing.
+''' A key or the mouse ends it. Locking, when asked, is the login screen's (LightDM's lock, `dm-tool lock`): the login
+''' screen comes up on a console of its own, so nothing of the session (a compositor, a window that pops up) can be
+''' drawn over it. Without LightDM it is xsecurelock's, a small locker built to fail safe (a compositor such as picom can
+''' draw over it: "INCOMPATIBLE COMPOSITOR, PLEASE FIX!"). deskscreen only starts the lock; the password is checked by
+''' the system (PAM).
+'''
+''' Usage:  deskscreen [segment]          run it (at login): resident
+''' deskscreen --lock [segment]   lock the screen now
+''' deskscreen --activate         show the screensaver now (a preview)
+''' deskscreen --settings         Screensaver Settings (the gsh Settings window's Screensaver page)
+''' deskscreen -q [segment]       stop it
+'''
+''' It is the session's screensaver on D-Bus as well, in place of mate-screensaver: org.freedesktop.ScreenSaver and
+''' org.mate.ScreenSaver (Lock, Inhibit and UnInhibit, GetActive, SetActive, SimulateUserActivity, the ActiveChanged
+''' signal), so a video player can keep it away, MATE's power manager locks through it before a suspend, and
+''' mate-screensaver-command works. It also waits while a program holds the session manager's idle inhibitor, and
+''' (a setting) while the active window is full screen.
+'''
+''' Settings, ~/.gshdesktop/config/deskscreen.conf (the gsh Settings window's Screensaver page writes them, then sends
+''' SIGUSR2: the file is read again):
+''' Saver/Show          none, blank, clock or slideshow (default blank)
+''' Saver/IdleMinutes   idle this long, it starts; 0 never (default: MATE's session idle delay, 30)
+''' Saver/Folder        the slideshow's pictures, with its subfolders (default your Pictures folder)
+''' Saver/SlideSeconds  each picture this long (default 12)
+''' Saver/SkipFullscreen  not while the active window is full screen (default True)
+''' Saver/DisplayOffMinutes  the screensaver this long, the displays are turned off; 0 never (default 0)
+''' Lock/OnIdle         lock as well when the screensaver starts (default False)
+''' Lock/DelayMinutes   that many minutes after it started (default 0)
+''' Lock/OnSleep        lock before the computer sleeps, whatever starts the sleep (default True)
+'''
+''' Before a sleep (suspend, hibernate: the menu, a key, systemctl) the screen is locked first: deskscreen holds a
+''' "delay" lock of logind's (systemd-inhibit) and lets it go once the lock is up, so nothing shows on waking.
+'''
+''' Needs X11, gb.gtk3, gb.desktop.x11, gb.dbus, gb.settings, libXss; to lock, LightDM (dm-tool, and XDG_SEAT_PATH set
+''' by it at login) or xsecurelock.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

@@ -1,22 +1,23 @@
 #!/usr/bin/env -S gsh -u --
-' deskprefs: the gsh Settings window of the gsh desktop. A list of pages on the left, the page picked on the right;
-' each change takes effect at once (no Apply).
-'
-' Each page is a script of its own (a gsh class body, as desksettings' plugins), compiled with gb.scripter and loaded
-' the first time it is shown, so a page with an error leaves the others working. A page has:
-'   Public Sub PageName() As String                  its name in the list
-'   Public Sub Build(hHost As Object)                its controls, made in hHost.Page (a column); hHost is a PrefsHost
-' and may have Public Sub PageLeave() (another page is shown or the window closes). Pages are found in
-' ~/.gshdesktop/prefs, share/deskprefs beside this program, ~/.local/share/gsh-desktop/deskprefs, then
-' <$XDG_DATA_DIRS>/gsh-desktop/deskprefs (the package), as
-' <name>-page (a script's class takes its file's name: a page called panel would clash with the class Panel); the
-' list shows those of Order that exist, in that order.
-'
-' Settings MATE's tools also change (mouse, keyboard, fonts...) stay in MATE's settings store (gsettings), shared by
-' the two desktops; the gsh desktop's own are in ~/.gshdesktop/config.
-'
-' Usage:  deskprefs [--page NAME] [segment]     the window, at that page (a second start brings the open one forward,
-'                                               at that page)
+'' deskprefs: the gsh Settings window of the gsh desktop.
+''' A list of pages on the left, the page picked on the right;
+''' each change takes effect at once (no Apply).
+'''
+''' Each page is a script of its own (a gsh class body, as desksettings' plugins), compiled with gb.scripter and loaded
+''' the first time it is shown, so a page with an error leaves the others working. A page has:
+''' Public Sub PageName() As String                  its name in the list
+''' Public Sub Build(hHost As Object)                its controls, made in hHost.Page (a column); hHost is a PrefsHost
+''' and may have Public Sub PageLeave() (another page is shown or the window closes). Pages are found in
+''' ~/.gshdesktop/prefs, share/deskprefs beside this program, ~/.local/share/gsh-desktop/deskprefs, then
+''' <$XDG_DATA_DIRS>/gsh-desktop/deskprefs (the package), as
+''' <name>-page (a script's class takes its file's name: a page called panel would clash with the class Panel); the
+''' list shows those of Order that exist, in that order.
+'''
+''' Settings MATE's tools also change (mouse, keyboard, fonts...) stay in MATE's settings store (gsettings), shared by
+''' the two desktops; the gsh desktop's own are in ~/.gshdesktop/config.
+'''
+''' Usage:  deskprefs [--page NAME] [segment]     the window, at that page (a second start brings the open one forward,
+''' at that page)
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

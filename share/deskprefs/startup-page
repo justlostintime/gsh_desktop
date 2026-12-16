@@ -1,10 +1,11 @@
-' startup-page - a page of the gsh Settings window (deskprefs): the programs started at login (desksession). It
-' lists the startup entries (~/.config/autostart first, then each $XDG_CONFIG_DIRS/autostart, /etc/xdg/autostart: one
-' of a name) that apply to the gsh desktop as desksession reads them (not hidden or turned off, OnlyShowIn/NotShowIn
-' against GSH, TryExec installed), less the gsh desktop's own parts (gsh-*.desktop). Unticking one adds it to
-' Session/Skip in ~/.gshdesktop/config/desksession.conf: the gsh desktop does not start it, MATE still does. Add
-' copies a program's desktop file into ~/.config/autostart; Remove (clicked twice) deletes only such a copy of yours
-' (one with no entry of the same name elsewhere). Changes count from the next login.
+'' startup: a page of the gsh Settings window (deskprefs): the programs started at login (desksession).
+''' It
+''' lists the startup entries (~/.config/autostart first, then each $XDG_CONFIG_DIRS/autostart, /etc/xdg/autostart: one
+''' of a name) that apply to the gsh desktop as desksession reads them (not hidden or turned off, OnlyShowIn/NotShowIn
+''' against GSH, TryExec installed), less the gsh desktop's own parts (gsh-*.desktop). Unticking one adds it to
+''' Session/Skip in ~/.gshdesktop/config/desksession.conf: the gsh desktop does not start it, MATE still does. Add
+''' copies a program's desktop file into ~/.config/autostart; Remove (clicked twice) deletes only such a copy of yours
+''' (one with no entry of the same name elsewhere). Changes count from the next login.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

@@ -1,57 +1,57 @@
 #!/usr/bin/env -S gsh -u --
-' desksettings - the settings daemon of the gsh desktop, in place of mate-settings-daemon
-'
-' desksettings loads its plugins and keeps them running in its own process. A plugin is a gsh script (no #! line,
-' written as a class: its variables, Public Sub Start(Host As Object) and Public Sub Stop()) that gb.scripter
-' compiles and loads at the start. Each takes over one area, as mate-settings-daemon's plugins do: xsettings (the
-' theme, fonts and cursor every GTK program reads), display (the screen layout, remembered for each set of screens and
-' set again at login and when screens are plugged in or out), keyboard (repeat, click, bell, layout, Num Lock), mouse
-' (mice and touchpads), shortcuts (your own keyboard shortcuts),
-' media-keys (volume, player and program keys), xrdb (the X resources' colours, from the colour mode or a theme),
-' clipboard (keeps what you copied when the program closes), housekeeping (the low disk space warning, the
-' thumbnail cleanup).
-'
-' It replaces mate-settings-daemon in the gsh desktop session, where that does not start (it is for MATE only: OnlyShowIn). Should it run all the same, each plugin waits while MATE's own for its area is on. Elsewhere: airplane mode (MATE's rfkill plugin) is the media-keys
-' plugin's radio keys and deskpanel's switch; the background is deskicons'. Not done, of mate-settings-daemon's
-' plugins (none in use here, 2026-12-11):
-'   a11y-keyboard   sticky, slow, bounce, mouse and toggle keys (XKB AccessX) from org.mate.accessibility-keyboard;
-'                   without it they stay as the X server starts them: off
-'   typing-break    starts mate-typing-monitor (rest breaks) when org.mate.typing-break is on; it can be put in
-'                   Startup Applications by itself
-'   smartcard       locks or logs out when a smart card is pulled out (org.mate.peripherals-smartcard removal-action);
-'                   logging in with a card is PAM's, not this
-'   sound           refreshes PulseAudio's cached event sounds when the sound theme changes
-'   a11y-settings, the magnifier, screen reader and on-screen keyboard keys
-'
-'   desksettings [segment]              run it (at login)
-'   desksettings -q [segment]           stop it
-'   desksettings -r [segment]           start it again: every plugin is compiled and loaded afresh (after an edit)
-'   desksettings -l [segment]           the plugins: where each is found, and how the running one is doing
-'   desksettings --run <plugin> <method> [args...]
-'                                       load one plugin in this process, without starting it, and print what one of
-'                                       its methods returns (xsettings: Dump, Preview; display: Current, Saved;
-'                                       keyboard and mouse: Current, Preview; shortcuts: List; media-keys:
-'                                       List, Players, Press <key>; xrdb: Colours, Preview;
-'                                       clipboard: Status; housekeeping: Disks, Thumbnails)
-'
-' Where a plugin is found, the first that exists: ~/.gshdesktop/plugins/<name> (your own, or your copy of one),
-' ~/.local/share/gsh-desktop/desksettings/<name> (installed for you), <$XDG_DATA_DIRS>/gsh-desktop/desksettings/<name>
-' (the package: /usr/share/gsh-desktop/desksettings), share/desksettings/<name> beside bin/ (the source).
-'
-' Settings, ~/.gshdesktop/config/desksettings.conf:
-'   Plugins/Active    the plugins loaded, in order, with commas
-'                     (default: xsettings,display,keyboard,mouse,shortcuts,media-keys,xrdb,clipboard,
-'                     housekeeping)
-'   xrdb/Theme        the X resources' colours: mode (the desktop's colour mode, the default) or a GTK theme's name
-'   <plugin>/<key>    each plugin's own settings (Host.Setting, Host.Save)
-'
-' What a plugin gets as Host: Host.Name (its name), Host.Log(text) (the log, ~/.gshdesktop/desksettings.log),
-' Host.Setting(key, default) and Host.Save(key, value) (its section of the settings), Host.Notify(summary, body).
-' A plugin names the components it uses in its own Use line, which its compilation reads; the host must load them
-' too (its Use line: gb.dbus, gb.settings...), as a plugin's Use line does not load anything into the host.
-'
-' All plugins share the process. An error a plugin does not catch ends it, and deskd starts desksettings again. A
-' plugin that ends the process while it starts is left out the next time (with a notification), so the others run.
+'' desksettings: the settings daemon of the gsh desktop, in place of mate-settings-daemon.
+'''
+''' desksettings loads its plugins and keeps them running in its own process. A plugin is a gsh script (no #! line,
+''' written as a class: its variables, Public Sub Start(Host As Object) and Public Sub Stop()) that gb.scripter
+''' compiles and loads at the start. Each takes over one area, as mate-settings-daemon's plugins do: xsettings (the
+''' theme, fonts and cursor every GTK program reads), display (the screen layout, remembered for each set of screens and
+''' set again at login and when screens are plugged in or out), keyboard (repeat, click, bell, layout, Num Lock), mouse
+''' (mice and touchpads), shortcuts (your own keyboard shortcuts),
+''' media-keys (volume, player and program keys), xrdb (the X resources' colours, from the colour mode or a theme),
+''' clipboard (keeps what you copied when the program closes), housekeeping (the low disk space warning, the
+''' thumbnail cleanup).
+'''
+''' It replaces mate-settings-daemon in the gsh desktop session, where that does not start (it is for MATE only: OnlyShowIn). Should it run all the same, each plugin waits while MATE's own for its area is on. Elsewhere: airplane mode (MATE's rfkill plugin) is the media-keys
+''' plugin's radio keys and deskpanel's switch; the background is deskicons'. Not done, of mate-settings-daemon's
+''' plugins (none in use here, 2026-12-11):
+''' a11y-keyboard   sticky, slow, bounce, mouse and toggle keys (XKB AccessX) from org.mate.accessibility-keyboard;
+''' without it they stay as the X server starts them: off
+''' typing-break    starts mate-typing-monitor (rest breaks) when org.mate.typing-break is on; it can be put in
+''' Startup Applications by itself
+''' smartcard       locks or logs out when a smart card is pulled out (org.mate.peripherals-smartcard removal-action);
+''' logging in with a card is PAM's, not this
+''' sound           refreshes PulseAudio's cached event sounds when the sound theme changes
+''' a11y-settings, the magnifier, screen reader and on-screen keyboard keys
+'''
+''' desksettings [segment]              run it (at login)
+''' desksettings -q [segment]           stop it
+''' desksettings -r [segment]           start it again: every plugin is compiled and loaded afresh (after an edit)
+''' desksettings -l [segment]           the plugins: where each is found, and how the running one is doing
+''' desksettings --run <plugin> <method> [args...]
+''' load one plugin in this process, without starting it, and print what one of
+''' its methods returns (xsettings: Dump, Preview; display: Current, Saved;
+''' keyboard and mouse: Current, Preview; shortcuts: List; media-keys:
+''' List, Players, Press <key>; xrdb: Colours, Preview;
+''' clipboard: Status; housekeeping: Disks, Thumbnails)
+'''
+''' Where a plugin is found, the first that exists: ~/.gshdesktop/plugins/<name> (your own, or your copy of one),
+''' ~/.local/share/gsh-desktop/desksettings/<name> (installed for you), <$XDG_DATA_DIRS>/gsh-desktop/desksettings/<name>
+''' (the package: /usr/share/gsh-desktop/desksettings), share/desksettings/<name> beside bin/ (the source).
+'''
+''' Settings, ~/.gshdesktop/config/desksettings.conf:
+''' Plugins/Active    the plugins loaded, in order, with commas
+''' (default: xsettings,display,keyboard,mouse,shortcuts,media-keys,xrdb,clipboard,
+''' housekeeping)
+''' xrdb/Theme        the X resources' colours: mode (the desktop's colour mode, the default) or a GTK theme's name
+''' <plugin>/<key>    each plugin's own settings (Host.Setting, Host.Save)
+'''
+''' What a plugin gets as Host: Host.Name (its name), Host.Log(text) (the log, ~/.gshdesktop/desksettings.log),
+''' Host.Setting(key, default) and Host.Save(key, value) (its section of the settings), Host.Notify(summary, body).
+''' A plugin names the components it uses in its own Use line, which its compilation reads; the host must load them
+''' too (its Use line: gb.dbus, gb.settings...), as a plugin's Use line does not load anything into the host.
+'''
+''' All plugins share the process. An error a plugin does not catch ends it, and deskd starts desksettings again. A
+''' plugin that ends the process while it starts is left out the next time (with a notification), so the others run.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

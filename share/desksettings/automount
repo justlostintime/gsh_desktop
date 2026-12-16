@@ -1,28 +1,27 @@
-' automount - a desksettings plugin: drives plugged in (USB sticks, SD cards, external disks) are mounted and opened,
-' as caja does in MATE (the gsh desktop's file manager does not run in the background)
-'
-' udisks2 knows every drive. A file system it marks for mounting by the user's session (HintAuto: removable and
-' hot-plugged drives, never the internal disks) and does not mark to be ignored (HintIgnore: boot partitions...) is
-' mounted when it appears, opened in the default file manager (gio open: Dolphin, caja...) and announced by a
-' notification with an Eject button. Eject unmounts every file system of that drive and powers it off: then it may
-' be pulled out. At the start (login) the drives already plugged in are mounted without a notification or a password
-' asked, and opened only when AtLoginOpen says so.
-'
-' Its settings, in ~/.gshdesktop/config/desksettings.conf, section [automount], read each time (the gsh Settings
-' window's Drives page sets them; MATE's own media-handling settings stay MATE's):
-'   Mount     True    mount drives when they are plugged in
-'   Open      False   and open each one in the default file manager; else the notification's Open button does
-'   AtLogin   True    mount the drives already plugged in at login (no notification)
-'   AtLoginOpen False and open each of those in the default file manager
-' An encrypted drive (LUKS) is not unlocked: the file manager asks for its passphrase.
-'
-' udisks2 is watched through gb.dbus (its InterfacesAdded signal, its object list at the start); mounting, unmounting
-' and powering off run udisksctl as a process, so a slow drive or a password box never holds up desksettings.
-'
-' For tests, nothing mounted:   desksettings --run automount Drives    each file system udisks2 knows, and what
-'                                                                       would be done with it
-'
-' Needs udisks2 (udisksctl), gio, notify-send, stdbuf.
+'' automount: a desksettings plugin: drives plugged in (USB sticks, SD cards, external disks) are mounted and opened, as caja does in MATE (the gsh desktop's file manager does not run in the background).
+'''
+''' udisks2 knows every drive. A file system it marks for mounting by the user's session (HintAuto: removable and
+''' hot-plugged drives, never the internal disks) and does not mark to be ignored (HintIgnore: boot partitions...) is
+''' mounted when it appears, opened in the default file manager (gio open: Dolphin, caja...) and announced by a
+''' notification with an Eject button. Eject unmounts every file system of that drive and powers it off: then it may
+''' be pulled out. At the start (login) the drives already plugged in are mounted without a notification or a password
+''' asked, and opened only when AtLoginOpen says so.
+'''
+''' Its settings, in ~/.gshdesktop/config/desksettings.conf, section [automount], read each time (the gsh Settings
+''' window's Drives page sets them; MATE's own media-handling settings stay MATE's):
+''' Mount     True    mount drives when they are plugged in
+''' Open      False   and open each one in the default file manager; else the notification's Open button does
+''' AtLogin   True    mount the drives already plugged in at login (no notification)
+''' AtLoginOpen False and open each of those in the default file manager
+''' An encrypted drive (LUKS) is not unlocked: the file manager asks for its passphrase.
+'''
+''' udisks2 is watched through gb.dbus (its InterfacesAdded signal, its object list at the start); mounting, unmounting
+''' and powering off run udisksctl as a process, so a slow drive or a password box never holds up desksettings.
+'''
+''' For tests, nothing mounted:   desksettings --run automount Drives    each file system udisks2 knows, and what
+''' would be done with it
+'''
+''' Needs udisks2 (udisksctl), gio, notify-send, stdbuf.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

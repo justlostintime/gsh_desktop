@@ -1,25 +1,25 @@
 #!/usr/bin/env -S gsh -u --
-' gsh_assets: the parts of the gsh desktop, listed from an icon in the panel's tray, each opened in an editor
-'
-' Usage:  gsh_assets [segment]       the icon (one per user and segment); started at login by its startup entry
-'         gsh_assets --show          open the list of the icon that runs (or start one and open it)
-'         gsh_assets -q [segment]    stop it
-'
-' A click on the icon opens the list, another closes it; its menu (right click) opens it, starts the icon with the
-' desktop or not, and quits. The list has the desktop's programs, the gsh Settings window's pages and desksettings'
-' plugins, each with the file in use (installed, or your local copy) and what it is. A double click opens the file in
-' an editor (Gambas colours):
-'   Save local copy   your copy, where it is found first: a program in ~/.local/bin (before /usr/bin in your PATH),
-'                     a page in ~/.gshdesktop/prefs, a plugin in ~/.gshdesktop/plugins. The installed files are never
-'                     changed (they belong to the package); when the desktop was installed by install.sh into
-'                     ~/.local/bin, a program saved is that one
-'   Check             compiles the text as it is in the editor and lists the compiler's messages
-'   Use installed     deletes your local copy (asks first)
-'   Restart it        a program that runs: stopped and started again with the file now in use
-' A change takes effect when the program starts again, a page when gsh Settings shows it again, a plugin when
-' desksettings starts again.
-'
-' Needs X11, gb.gtk3, gb.form, gb.form.editor, gb.gui.trayicon, gb.settings and gsh's gb.scripter.
+'' gsh_assets: the parts of the gsh desktop, listed from an icon in the panel's tray, each opened in an editor.
+'''
+''' Usage:  gsh_assets [segment]       the icon (one per user and segment); started at login by its startup entry
+''' gsh_assets --show          open the list of the icon that runs (or start one and open it)
+''' gsh_assets -q [segment]    stop it
+'''
+''' A click on the icon opens the list, another closes it; its menu (right click) opens it, starts the icon with the
+''' desktop or not, and quits. The list has the desktop's programs, the gsh Settings window's pages and desksettings'
+''' plugins, each with the file in use (installed, or your local copy) and what it is. A double click opens the file in
+''' an editor (Gambas colours):
+''' Save local copy   your copy, where it is found first: a program in ~/.local/bin (before /usr/bin in your PATH),
+''' a page in ~/.gshdesktop/prefs, a plugin in ~/.gshdesktop/plugins. The installed files are never
+''' changed (they belong to the package); when the desktop was installed by install.sh into
+''' ~/.local/bin, a program saved is that one
+''' Check             compiles the text as it is in the editor and lists the compiler's messages
+''' Use installed     deletes your local copy (asks first)
+''' Restart it        a program that runs: stopped and started again with the file now in use
+''' A change takes effect when the program starts again, a page when gsh Settings shows it again, a plugin when
+''' desksettings starts again.
+'''
+''' Needs X11, gb.gtk3, gb.form, gb.form.editor, gb.gui.trayicon, gb.settings and gsh's gb.scripter.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -448,7 +448,7 @@ Private Sub Version(sPath As String) As String
 
 End
 
-'' The first comment line of a file that says what it is (after "name: ")
+'' The file's summary: its help comment line at the top, '' name: what it is (the ''' lines after it explain it)
 Private Sub Describe(sPath As String) As String
 
   Dim sLine As String
@@ -458,15 +458,11 @@ Private Sub Describe(sPath As String) As String
   If Not sPath Then Return ""
   Try hFile = Open sPath For Read
   If Error Then Return ""
-  While Not Eof(hFile) And i < 30
+  While Not Eof(hFile) And i < 5
     Line Input #hFile, sLine
     Inc i
-    sLine = Trim(sLine)
-    If sLine Begins "#!" Then Continue
-    If sLine Begins "' gsh-desktop-stamp:" Then Continue  ' the version stamp: in the Version column
-    If Not (sLine Begins "'") Then Continue
-    sLine = Trim(Mid(sLine, 2))
-    If Not sLine Or If sLine Begins "gsh_desktop" Then Continue
+    If Not (sLine Begins "'' ") Then Continue
+    sLine = Trim(Mid(sLine, 4))
     If InStr(sLine, ": ") > 0 And If InStr(sLine, ": ") < 30 Then sLine = Mid(sLine, InStr(sLine, ": ") + 2)
     Close #hFile
     Return sLine

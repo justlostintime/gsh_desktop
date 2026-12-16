@@ -1,7 +1,7 @@
-' keyboard - a page of the gsh Settings window (deskprefs): key repeat, click, bell, Num Lock, the keyboard layouts,
-' the key that switches between them and the keyboard model. MATE's settings (org.mate.peripherals-keyboard,
-' org.mate.peripherals-keyboard-xkb.kbd), which desksettings' keyboard plugin sets at once. The names of layouts,
-' variants, models and options come from XKB's list, /usr/share/X11/xkb/rules/evdev.lst.
+'' keyboard: a page of the gsh Settings window (deskprefs): key repeat, click, bell, Num Lock, the keyboard layouts, the key that switches between them and the keyboard model.
+''' MATE's settings (org.mate.peripherals-keyboard,
+''' org.mate.peripherals-keyboard-xkb.kbd), which desksettings' keyboard plugin sets at once. The names of layouts,
+''' variants, models and options come from XKB's list, /usr/share/X11/xkb/rules/evdev.lst.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

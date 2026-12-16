@@ -1,20 +1,20 @@
-' shortcuts - a desksettings plugin: your own keyboard shortcuts, in place of mate-settings-daemon's keybindings plugin
-'
-' The shortcuts are MATE's custom ones, made in its Keyboard Shortcuts window: dconf
-' /org/mate/desktop/keybindings/<id>/ with name, action (a command) and binding (such as <Primary><Alt>space). Each
-' key is grabbed on the whole screen (also with Num Lock and Caps Lock on), and pressing it runs the command in your
-' home folder, apart from desksettings (setsid). Adding, changing or removing one in that window takes effect at
-' once (dconf watch); a new keyboard layout grabs the keys again (their keycodes may have moved).
-'
-' The window manager's own shortcuts (Alt+Tab, workspaces, the terminal, screenshots) stay marco's; the volume and
-' other media keys are another plugin's.
-'
-' While mate-settings-daemon's own keybindings plugin is on, it grabs nothing (MATE does; a key has one grabber).
-'
-' For tests, without grabbing anything:
-'   desksettings --run shortcuts List    each shortcut: its key, the keycode and modifiers it is grabbed as, its command
-'
-' Needs dconf.
+'' shortcuts: a desksettings plugin: your own keyboard shortcuts, in place of mate-settings-daemon's keybindings plugin.
+'''
+''' The shortcuts are MATE's custom ones, made in its Keyboard Shortcuts window: dconf
+''' /org/mate/desktop/keybindings/<id>/ with name, action (a command) and binding (such as <Primary><Alt>space). Each
+''' key is grabbed on the whole screen (also with Num Lock and Caps Lock on), and pressing it runs the command in your
+''' home folder, apart from desksettings (setsid). Adding, changing or removing one in that window takes effect at
+''' once (dconf watch); a new keyboard layout grabs the keys again (their keycodes may have moved).
+'''
+''' The window manager's own shortcuts (Alt+Tab, workspaces, the terminal, screenshots) stay marco's; the volume and
+''' other media keys are another plugin's.
+'''
+''' While mate-settings-daemon's own keybindings plugin is on, it grabs nothing (MATE does; a key has one grabber).
+'''
+''' For tests, without grabbing anything:
+''' desksettings --run shortcuts List    each shortcut: its key, the keycode and modifiers it is grabbed as, its command
+'''
+''' Needs dconf.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

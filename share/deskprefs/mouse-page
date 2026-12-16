@@ -1,7 +1,8 @@
-' mouse - a page of the gsh Settings window (deskprefs): mice and touchpads. MATE's settings
-' (org.mate.peripherals-mouse, org.mate.peripherals-touchpad), which desksettings' mouse plugin sets on the devices
-' (and its xsettings plugin gives programs the double-click time and drag distance), at once. The touchpad part is
-' shown only when a touchpad is plugged in.
+'' mouse: a page of the gsh Settings window (deskprefs): mice and touchpads.
+''' MATE's settings
+''' (org.mate.peripherals-mouse, org.mate.peripherals-touchpad), which desksettings' mouse plugin sets on the devices
+''' (and its xsettings plugin gives programs the double-click time and drag distance), at once. The touchpad part is
+''' shown only when a touchpad is plugged in.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

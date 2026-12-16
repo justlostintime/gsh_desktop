@@ -1,29 +1,30 @@
 #!/usr/bin/env -S gsh -u --
-' deskwin: window actions for the gsh desktop. It talks to X11 directly, deskd does not have to run.
-'
-' Usage:
-'   deskwin list                             the windows: id, workspace, state, position and size, title; * = active
-'   deskwin activate <window>                bring it to the front and give it the focus
-'   deskwin close <window>                   ask it to close, as its close button does
-'   deskwin minimize <window> [on|off|toggle]
-'   deskwin maximize <window> [on|off|toggle]
-'   deskwin fullscreen <window> [on|off|toggle]
-'   deskwin sticky <window> [on|off|toggle]  on every workspace
-'   deskwin shade <window> [on|off|toggle]   rolled up to its title bar
-'   deskwin move <window> <x> <y> [<w> <h>]
-'   deskwin resize <window> <w> <h>
-'   deskwin send <window> <workspace>        put it on another workspace, from 0
-'   deskwin workspace [<n>]                  print the current workspace, or switch to n, from 0
-'   deskwin workspaces [<n>]                 print how many workspaces there are, or set it
-'   deskwin showdesktop [on|off|toggle]      hide every window to show the desktop, or bring them back
-'
-' <window> is active (the window with the focus), an id as deskd and wmctrl write it (0x03e00007) or as a number,
-' or a piece of the title, upper and lower case alike. A title that matches more than one window is an error that
-' lists them: give more of the title or the id. on is the default for minimize, maximize and the others.
-' Windows with skip taskbar set (the desktop, panels) are left out, as deskd leaves them out.
-'
-' Exit code 0 when done, 1 for an error (no such window, several match), 2 for a wrong command line.
-' X11 only. Needs gb.desktop and gb.desktop.x11.
+'' deskwin: window actions for the gsh desktop.
+''' It talks to X11 directly, deskd does not have to run.
+'''
+''' Usage:
+''' deskwin list                             the windows: id, workspace, state, position and size, title; * = active
+''' deskwin activate <window>                bring it to the front and give it the focus
+''' deskwin close <window>                   ask it to close, as its close button does
+''' deskwin minimize <window> [on|off|toggle]
+''' deskwin maximize <window> [on|off|toggle]
+''' deskwin fullscreen <window> [on|off|toggle]
+''' deskwin sticky <window> [on|off|toggle]  on every workspace
+''' deskwin shade <window> [on|off|toggle]   rolled up to its title bar
+''' deskwin move <window> <x> <y> [<w> <h>]
+''' deskwin resize <window> <w> <h>
+''' deskwin send <window> <workspace>        put it on another workspace, from 0
+''' deskwin workspace [<n>]                  print the current workspace, or switch to n, from 0
+''' deskwin workspaces [<n>]                 print how many workspaces there are, or set it
+''' deskwin showdesktop [on|off|toggle]      hide every window to show the desktop, or bring them back
+'''
+''' <window> is active (the window with the focus), an id as deskd and wmctrl write it (0x03e00007) or as a number,
+''' or a piece of the title, upper and lower case alike. A title that matches more than one window is an error that
+''' lists them: give more of the title or the id. on is the default for minimize, maximize and the others.
+''' Windows with skip taskbar set (the desktop, panels) are left out, as deskd leaves them out.
+'''
+''' Exit code 0 when done, 1 for an error (no such window, several match), 2 for a wrong command line.
+''' X11 only. Needs gb.desktop and gb.desktop.x11.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

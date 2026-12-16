@@ -1,7 +1,8 @@
-' power-page - a page of the gsh Settings window (deskprefs): what the suspend and hibernate keys do (deskd watches
-' them: Power/SuspendKey, Power/HibernateKey in ~/.gshdesktop/config/desktop.conf, which deskd reads again when it
-' changed). Until set here, what MATE's power manager settings said (org.mate.power-manager button-suspend,
-' button-hibernate), as deskd does.
+'' power: a page of the gsh Settings window (deskprefs): what the suspend and hibernate keys do.
+''' a page of the gsh Settings window (deskprefs): what the suspend and hibernate keys do (deskd watches
+''' them: Power/SuspendKey, Power/HibernateKey in ~/.gshdesktop/config/desktop.conf, which deskd reads again when it
+''' changed). Until set here, what MATE's power manager settings said (org.mate.power-manager button-suspend,
+''' button-hibernate), as deskd does.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

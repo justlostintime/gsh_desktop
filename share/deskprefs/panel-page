@@ -1,6 +1,7 @@
-' panel - a page of the gsh Settings window (deskprefs): the panel's screen, side, size, background and clock. Its
-' settings file, ~/.gshdesktop/config/deskpanel.conf; after each change the panel is told (SIGUSR2): it reads the
-' file again, and starts again when its place, size or colours changed.
+'' panel: a page of the gsh Settings window (deskprefs): the panel's screen, side, size, background and clock.
+''' Its
+''' settings file, ~/.gshdesktop/config/deskpanel.conf; after each change the panel is told (SIGUSR2): it reads the
+''' file again, and starts again when its place, size or colours changed.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

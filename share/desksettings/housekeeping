@@ -1,33 +1,32 @@
-' housekeeping - a desksettings plugin: the low disk space warning and the thumbnail cleanup, in place of
-' mate-settings-daemon's housekeeping plugin, with MATE's own settings
-'
-' Low disk space: every minute each mounted disk is looked at (not the system's own: proc, tmpfs, efivars, snaps...,
-' not read-only ones, not those under a path in ignore-paths). A disk is warned about, by a notification, when its
-' free space is under free-percent-notify (5 %) and under free-size-gb-no-notify (2 GB); again only when it fell a
-' further free-percent-notify-again (1 %) and min-notify-period (10 minutes) passed. Its buttons: Examine (the disk
-' usage analyser on that disk), Empty Trash (when the trash holds files), Ignore (no more until the next login).
-' Settings: org.mate.SettingsDaemon.plugins.housekeeping, followed as they change.
-' Each disk is read by its own df process (cut off after 10 seconds): a network share whose server hangs holds up only
-' its own check, never desksettings. Shares of one server of the same size are taken as one disk (one warning).
-'
-' Thumbnails: 5 minutes after the start, then every hour, the thumbnails in ~/.cache/thumbnails older than
-' maximum-age days (180) go, then the oldest until the cache is under maximum-size MB (512); -1 is no limit.
-' Settings: org.mate.thumbnail-cache.
-'
-' Logs: 1 minute after the start, then every hour, each log in ~/.gshdesktop larger than Log/MaxSize MB (1; 0: no
-' limit) is copied, compressed, into ~/.gshdesktop/logs-archive (deskwm-2026-12-15-130000.log.gz) and emptied (the
-' parts write in append mode: they go on at its start); archives older than Log/KeepDays days (7; 0: kept) are
-' deleted. Settings: ~/.gshdesktop/config/desktop.conf, [Log], the System page of gsh Settings.
-'
-' While mate-settings-daemon's own housekeeping plugin is on, the disks and thumbnails are left to it (MATE does);
-' the logs are this desktop's own and always looked after.
-'
-' For tests, nothing warned or deleted:
-'   desksettings --run housekeeping Disks         each disk: free space, and whether it would be warned about
-'   desksettings --run housekeeping Thumbnails    what the cleanup would delete
-'   desksettings --run housekeeping Logs          what the log upkeep would archive and delete
-'
-' Needs df, timeout, stdbuf (coreutils), notify-send, gdbus; mate-disk-usage-analyzer for Examine, gio for Empty Trash.
+'' housekeeping: a desksettings plugin: the low disk space warning and the thumbnail cleanup, in place of mate-settings-daemon's housekeeping plugin, with MATE's own settings.
+'''
+''' Low disk space: every minute each mounted disk is looked at (not the system's own: proc, tmpfs, efivars, snaps...,
+''' not read-only ones, not those under a path in ignore-paths). A disk is warned about, by a notification, when its
+''' free space is under free-percent-notify (5 %) and under free-size-gb-no-notify (2 GB); again only when it fell a
+''' further free-percent-notify-again (1 %) and min-notify-period (10 minutes) passed. Its buttons: Examine (the disk
+''' usage analyser on that disk), Empty Trash (when the trash holds files), Ignore (no more until the next login).
+''' Settings: org.mate.SettingsDaemon.plugins.housekeeping, followed as they change.
+''' Each disk is read by its own df process (cut off after 10 seconds): a network share whose server hangs holds up only
+''' its own check, never desksettings. Shares of one server of the same size are taken as one disk (one warning).
+'''
+''' Thumbnails: 5 minutes after the start, then every hour, the thumbnails in ~/.cache/thumbnails older than
+''' maximum-age days (180) go, then the oldest until the cache is under maximum-size MB (512); -1 is no limit.
+''' Settings: org.mate.thumbnail-cache.
+'''
+''' Logs: 1 minute after the start, then every hour, each log in ~/.gshdesktop larger than Log/MaxSize MB (1; 0: no
+''' limit) is copied, compressed, into ~/.gshdesktop/logs-archive (deskwm-2026-12-15-130000.log.gz) and emptied (the
+''' parts write in append mode: they go on at its start); archives older than Log/KeepDays days (7; 0: kept) are
+''' deleted. Settings: ~/.gshdesktop/config/desktop.conf, [Log], the System page of gsh Settings.
+'''
+''' While mate-settings-daemon's own housekeeping plugin is on, the disks and thumbnails are left to it (MATE does);
+''' the logs are this desktop's own and always looked after.
+'''
+''' For tests, nothing warned or deleted:
+''' desksettings --run housekeeping Disks         each disk: free space, and whether it would be warned about
+''' desksettings --run housekeeping Thumbnails    what the cleanup would delete
+''' desksettings --run housekeeping Logs          what the log upkeep would archive and delete
+'''
+''' Needs df, timeout, stdbuf (coreutils), notify-send, gdbus; mate-disk-usage-analyzer for Examine, gio for Empty Trash.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

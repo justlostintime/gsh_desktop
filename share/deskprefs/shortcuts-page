@@ -1,13 +1,14 @@
-' shortcuts-page - a page of the gsh Settings window (deskprefs): the keyboard shortcuts. Three kinds, each in the
-' settings its program follows at once:
-'   the window manager's (deskwm): MATE's marco settings, org.mate.Marco.global-keybindings and window-keybindings;
-'     only the actions deskwm does are listed
-'   the media keys (desksettings' media-keys plugin): org.mate.SettingsDaemon.plugins.media-keys
-'   your own shortcuts (desksettings' shortcuts plugin): dconf /org/mate/desktop/keybindings/customN/ with name,
-'     action (the command) and binding
-' A click on a shortcut asks for the new keys. While it waits it holds the whole keyboard (XGrabKeyboard on an X
-' connection of its own), so keys the desktop already uses (Alt+Tab...) reach it too; Escape keeps the old keys,
-' Backspace turns the shortcut off. Keys taken from another shortcut are said so, and that one is turned off.
+'' shortcuts: a page of the gsh Settings window (deskprefs): the keyboard shortcuts.
+''' Three kinds, each in the
+''' settings its program follows at once:
+''' the window manager's (deskwm): MATE's marco settings, org.mate.Marco.global-keybindings and window-keybindings;
+''' only the actions deskwm does are listed
+''' the media keys (desksettings' media-keys plugin): org.mate.SettingsDaemon.plugins.media-keys
+''' your own shortcuts (desksettings' shortcuts plugin): dconf /org/mate/desktop/keybindings/customN/ with name,
+''' action (the command) and binding
+''' A click on a shortcut asks for the new keys. While it waits it holds the whole keyboard (XGrabKeyboard on an X
+''' connection of its own), so keys the desktop already uses (Alt+Tab...) reach it too; Escape keeps the old keys,
+''' Backspace turns the shortcut off. Keys taken from another shortcut are said so, and that one is turned off.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

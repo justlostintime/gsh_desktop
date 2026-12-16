@@ -1,8 +1,9 @@
-' system-page - a page of the gsh Settings window (deskprefs): how much the desktop's programs log, and how big a log
-' grows before it is archived and how long archives are kept (Log/Level, Log/MaxSize, Log/KeepDays in
-' ~/.gshdesktop/config/desktop.conf, read again by each when the file changes), the low disk space warning and the
-' thumbnail cleanup (desksettings' housekeeping plugin: MATE's settings org.mate.SettingsDaemon.plugins.housekeeping
-' and org.mate.thumbnail-cache, followed at once).
+'' system: a page of the gsh Settings window (deskprefs): logging, log archives, the low disk space warning and the thumbnail cleanup.
+''' a page of the gsh Settings window (deskprefs): how much the desktop's programs log, and how big a log
+''' grows before it is archived and how long archives are kept (Log/Level, Log/MaxSize, Log/KeepDays in
+''' ~/.gshdesktop/config/desktop.conf, read again by each when the file changes), the low disk space warning and the
+''' thumbnail cleanup (desksettings' housekeeping plugin: MATE's settings org.mate.SettingsDaemon.plugins.housekeeping
+''' and org.mate.thumbnail-cache, followed at once).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

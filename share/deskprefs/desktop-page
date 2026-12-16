@@ -1,7 +1,8 @@
-' desktop-page - a page of the gsh Settings window (deskprefs): the icons on the desktop (deskicons): their size, what
-' a drop onto the desktop does (~/.gshdesktop/config/deskicons.conf; after a change the desktop is told, SIGUSR2, and
-' reads it again), and which of Computer, Home, Network and Trash show (MATE's org.mate.caja.desktop, which the desktop
-' follows). The background is on the Appearance page.
+'' desktop: a page of the gsh Settings window (deskprefs): the icons on the desktop.
+''' a page of the gsh Settings window (deskprefs): the icons on the desktop (deskicons): their size, what
+''' a drop onto the desktop does (~/.gshdesktop/config/deskicons.conf; after a change the desktop is told, SIGUSR2, and
+''' reads it again), and which of Computer, Home, Network and Trash show (MATE's org.mate.caja.desktop, which the desktop
+''' follows). The background is on the Appearance page.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

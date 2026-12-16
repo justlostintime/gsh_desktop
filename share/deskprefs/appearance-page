@@ -1,8 +1,9 @@
-' appearance - a page of the gsh Settings window (deskprefs): the colour mode of the gsh desktop's own windows, the
-' theme, icons and pointer of every program, the fonts and how they are drawn, the desktop's background. In place of
-' MATE's Appearance window. The colour mode is the desktop segment's deskmode (deskd keeps it); the rest are MATE's
-' settings (org.mate.interface, org.mate.peripherals-mouse, org.mate.Marco.general, org.mate.font-rendering,
-' org.mate.background), which desksettings' xsettings plugin, deskwm and deskicons follow at once.
+'' appearance: a page of the gsh Settings window (deskprefs): colour mode, theme, icons, pointer, fonts and the desktop's background.
+''' a page of the gsh Settings window (deskprefs): the colour mode of the gsh desktop's own windows, the
+''' theme, icons and pointer of every program, the fonts and how they are drawn, the desktop's background. In place of
+''' MATE's Appearance window. The colour mode is the desktop segment's deskmode (deskd keeps it); the rest are MATE's
+''' settings (org.mate.interface, org.mate.peripherals-mouse, org.mate.Marco.general, org.mate.font-rendering,
+''' org.mate.background), which desksettings' xsettings plugin, deskwm and deskicons follow at once.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

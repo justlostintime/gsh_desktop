@@ -1,6 +1,7 @@
-' windows - a page of the gsh Settings window (deskprefs): how windows and workspaces behave, the settings the gsh
-' window manager (deskwm) follows: MATE's window manager settings, org.mate.Marco.general, followed as they change.
-' The number of workspaces is also set on the running desktop at once (deskwin workspaces).
+'' windows: a page of the gsh Settings window (deskprefs): how windows and workspaces behave.
+''' a page of the gsh Settings window (deskprefs): how windows and workspaces behave, the settings the gsh
+''' window manager (deskwm) follows: MATE's window manager settings, org.mate.Marco.general, followed as they change.
+''' The number of workspaces is also set on the running desktop at once (deskwin workspaces).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

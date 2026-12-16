@@ -1,8 +1,8 @@
-' defaults - a page of the gsh Settings window (deskprefs): the programs that open web links, mail, folders, text,
-' pictures, music, videos and PDFs, and the terminal. The file types' defaults are the freedesktop ones every
-' desktop shares (~/.config/mimeapps.list, through gio mime: the programs listed are those that say they open that
-' type); the terminal is MATE's setting org.mate.applications-terminal (the window manager's terminal key, the
-' desktop's Open in Terminal).
+'' defaults: a page of the gsh Settings window (deskprefs): the programs that open web links, mail, folders, text, pictures, music, videos and PDFs, and the terminal.
+''' The file types' defaults are the freedesktop ones every
+''' desktop shares (~/.config/mimeapps.list, through gio mime: the programs listed are those that say they open that
+''' type); the terminal is MATE's setting org.mate.applications-terminal (the window manager's terminal key, the
+''' desktop's Open in Terminal).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

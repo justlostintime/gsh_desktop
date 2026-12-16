@@ -1,41 +1,42 @@
 #!/usr/bin/env -S gsh -u --
-' deskmenu: the applications menu of the gsh desktop, opened by the gsh logo on the panel. A window with a search box,
-' MATE's categories and the session buttons; the category under the pointer opens its programs in a second window
-' beside it. Its own windows, not a Gambas Menu: a menu item cannot tell a right click from a left one, these lists
-' can. A click starts a program, a right click offers Start and Add to Desktop.
-'
-' Usage:  deskmenu --hidden [segment]   start it in the background (at login): it opens at once when asked
-'         deskmenu [segment]            open it at the pointer (or close it when it is open)
-'         deskmenu --at x,y,w,h,side    open it beside a button (the panel's logo: its place and the panel's side)
-'         deskmenu --settings           Menu Settings (the gsh Settings window's Menu page)
-'         deskmenu -q [segment]         stop it
-'
-' The panel asks the running one directly: it writes the logo's place to $XDG_RUNTIME_DIR/deskmenu-<segment>.request
-' and sends SIGUSR1.
-'
-' Keys: type to search (a regular expression, in names, descriptions, keywords and commands), Up and Down choose,
-' Right goes into a category's programs and Left back, Enter starts, Escape clears the search, then closes.
-' Settings, above the session buttons, opens the gsh Settings window (deskprefs).
-' The session buttons along the bottom: lock, switch user, log out, suspend, restart, shut down, each asked first
-' where it ends the session.
-'
-' Menu Settings, opened by a right click on the panel's logo or on the session buttons (deskmenu --settings), are
-' the Menu page of the gsh Settings window (deskprefs --page menu): the menu's height and width, the programs window's
-' width, the icon size, how long the pointer rests on a category before it opens, which session buttons show. The
-' menu reads its settings file again each time it opens. (The lock before a suspend is the screensaver's.)
-'
-' The power button: deskd asks for the Power box (request "power", or deskmenu --power): Shut Down, Restart, Suspend,
-' Log Out, Cancel; nothing happens until one is chosen.
-'
-' Settings, ~/.gshdesktop/config/deskmenu.conf:
-'   Menu/Height             the menu's height at least, pixels (560); Menu/Width (290); Menu/ProgramsWidth (330)
-'   Menu/IconSize           the icons in the lists, pixels (22); Menu/HoverDelay: milliseconds on a category (180)
-'   Session/Hidden          the session buttons not shown, by name, with commas (lock,switch,logout,suspend,...)
-'
-' The colours follow the desktop's colour mode (deskmode in the desktop's segment), as the other programs do.
-'
-' Needs X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.settings, gb.pcre, gtk-launch; logind and MATE's session
-' manager for the session buttons.
+'' deskmenu: the applications menu of the gsh desktop, opened by the gsh logo on the panel.
+''' A window with a search box,
+''' MATE's categories and the session buttons; the category under the pointer opens its programs in a second window
+''' beside it. Its own windows, not a Gambas Menu: a menu item cannot tell a right click from a left one, these lists
+''' can. A click starts a program, a right click offers Start and Add to Desktop.
+'''
+''' Usage:  deskmenu --hidden [segment]   start it in the background (at login): it opens at once when asked
+''' deskmenu [segment]            open it at the pointer (or close it when it is open)
+''' deskmenu --at x,y,w,h,side    open it beside a button (the panel's logo: its place and the panel's side)
+''' deskmenu --settings           Menu Settings (the gsh Settings window's Menu page)
+''' deskmenu -q [segment]         stop it
+'''
+''' The panel asks the running one directly: it writes the logo's place to $XDG_RUNTIME_DIR/deskmenu-<segment>.request
+''' and sends SIGUSR1.
+'''
+''' Keys: type to search (a regular expression, in names, descriptions, keywords and commands), Up and Down choose,
+''' Right goes into a category's programs and Left back, Enter starts, Escape clears the search, then closes.
+''' Settings, above the session buttons, opens the gsh Settings window (deskprefs).
+''' The session buttons along the bottom: lock, switch user, log out, suspend, restart, shut down, each asked first
+''' where it ends the session.
+'''
+''' Menu Settings, opened by a right click on the panel's logo or on the session buttons (deskmenu --settings), are
+''' the Menu page of the gsh Settings window (deskprefs --page menu): the menu's height and width, the programs window's
+''' width, the icon size, how long the pointer rests on a category before it opens, which session buttons show. The
+''' menu reads its settings file again each time it opens. (The lock before a suspend is the screensaver's.)
+'''
+''' The power button: deskd asks for the Power box (request "power", or deskmenu --power): Shut Down, Restart, Suspend,
+''' Log Out, Cancel; nothing happens until one is chosen.
+'''
+''' Settings, ~/.gshdesktop/config/deskmenu.conf:
+''' Menu/Height             the menu's height at least, pixels (560); Menu/Width (290); Menu/ProgramsWidth (330)
+''' Menu/IconSize           the icons in the lists, pixels (22); Menu/HoverDelay: milliseconds on a category (180)
+''' Session/Hidden          the session buttons not shown, by name, with commas (lock,switch,logout,suspend,...)
+'''
+''' The colours follow the desktop's colour mode (deskmode in the desktop's segment), as the other programs do.
+'''
+''' Needs X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.settings, gb.pcre, gtk-launch; logind and MATE's session
+''' manager for the session buttons.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

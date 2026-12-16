@@ -1,37 +1,38 @@
 #!/usr/bin/env -S gsh -u --
-' deskicons: the desktop of the gsh desktop. One window under all the others, across every screen, with the
-' background (MATE's background settings, a picture of its own for any screen) and an icon for each file in your Desktop folder, plus Computer, Home,
-' Network and Trash. It replaces caja's desktop in the gsh desktop session (caja's own desktop is turned off:
-' org.mate.background show-desktop-icons).
-'
-' Usage:  deskicons [segment]     run it
-'         deskicons -q [segment]  stop it
-'
-' Icons sit on a grid, never under a panel: the space docks reserve (their struts) is left free, and an icon that
-' ends up under one (a panel moved, a screen gone) moves to the nearest free place. Clicks: a click selects an icon
-' (Ctrl adds or removes one), a drag on empty space selects those in the rectangle, a double click or Enter opens
-' them, a drag moves them (onto Trash: to the trash; onto a folder: into it). Delete moves the selected ones to the
-' trash, F2 renames, F5 refreshes, Ctrl+A selects all. A right click on an icon: open, rename, move to trash; on empty space: new
-' folder, new document, open the Desktop folder, a terminal there, arrange by name, refresh, the background settings, the
-' screens' layout (the gsh Settings window's Appearance and Displays pages).
-'
-' Places are kept in ~/.gshdesktop/config/deskicons.conf (Icons/Names, Icons/Places). The first time, the places
-' caja had are taken over where they are on a screen and free.
-'
-' The background is MATE's (org.mate.background: a picture, how it is placed, a colour around it); a screen can have
-' a picture of its own, by its connector, in the same file: Picture/<connector> (a file, or "none": only the colour)
-' and Placed/<connector> (wallpaper, centered, scaled, stretched, zoom; empty: stretched), set on the gsh Settings
-' window's Appearance page. A screen with none of its own shows MATE's picture (spanned: its part of it).
-' Picture/Default="gsh" (written the first time deskicons runs for you, when deskicons.conf does not exist yet) shows
-' the gsh logo instead of MATE's picture: 3 by 3 inches in the middle of each screen (measured from the size the monitor
-' reports in millimetres, else 96 dots an inch) on the background colour; Picture/<connector>="gsh" the same on one
-' screen. MATE's own background settings are left as they are (the MATE session keeps its picture).
-'
-' The menus follow the desktop's colour mode (deskmode in the desktop's segment); the labels are light with a
-' shadow, as on any background.
-'
-' Needs X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.settings, gb.inotify, gio and gsettings; deskd for the colour
-' mode (without it: dark).
+'' deskicons: the desktop of the gsh desktop.
+''' One window under all the others, across every screen, with the
+''' background (MATE's background settings, a picture of its own for any screen) and an icon for each file in your Desktop folder, plus Computer, Home,
+''' Network and Trash. It replaces caja's desktop in the gsh desktop session (caja's own desktop is turned off:
+''' org.mate.background show-desktop-icons).
+'''
+''' Usage:  deskicons [segment]     run it
+''' deskicons -q [segment]  stop it
+'''
+''' Icons sit on a grid, never under a panel: the space docks reserve (their struts) is left free, and an icon that
+''' ends up under one (a panel moved, a screen gone) moves to the nearest free place. Clicks: a click selects an icon
+''' (Ctrl adds or removes one), a drag on empty space selects those in the rectangle, a double click or Enter opens
+''' them, a drag moves them (onto Trash: to the trash; onto a folder: into it). Delete moves the selected ones to the
+''' trash, F2 renames, F5 refreshes, Ctrl+A selects all. A right click on an icon: open, rename, move to trash; on empty space: new
+''' folder, new document, open the Desktop folder, a terminal there, arrange by name, refresh, the background settings, the
+''' screens' layout (the gsh Settings window's Appearance and Displays pages).
+'''
+''' Places are kept in ~/.gshdesktop/config/deskicons.conf (Icons/Names, Icons/Places). The first time, the places
+''' caja had are taken over where they are on a screen and free.
+'''
+''' The background is MATE's (org.mate.background: a picture, how it is placed, a colour around it); a screen can have
+''' a picture of its own, by its connector, in the same file: Picture/<connector> (a file, or "none": only the colour)
+''' and Placed/<connector> (wallpaper, centered, scaled, stretched, zoom; empty: stretched), set on the gsh Settings
+''' window's Appearance page. A screen with none of its own shows MATE's picture (spanned: its part of it).
+''' Picture/Default="gsh" (written the first time deskicons runs for you, when deskicons.conf does not exist yet) shows
+''' the gsh logo instead of MATE's picture: 3 by 3 inches in the middle of each screen (measured from the size the monitor
+''' reports in millimetres, else 96 dots an inch) on the background colour; Picture/<connector>="gsh" the same on one
+''' screen. MATE's own background settings are left as they are (the MATE session keeps its picture).
+'''
+''' The menus follow the desktop's colour mode (deskmode in the desktop's segment); the labels are light with a
+''' shadow, as on any background.
+'''
+''' Needs X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.settings, gb.inotify, gio and gsettings; deskd for the colour
+''' mode (without it: dark).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

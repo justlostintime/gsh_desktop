@@ -1,20 +1,20 @@
-' xsettings - a desksettings plugin: the XSETTINGS manager, in place of mate-settings-daemon's xsettings plugin
-'
-' Every GTK program (and others: Qt, Firefox, LibreOffice...) reads its theme, icons, fonts, font smoothing, DPI,
-' cursor and a few habits from the XSETTINGS manager: the owner of the X selection _XSETTINGS_S0, which keeps them in
-' its window's property _XSETTINGS_SETTINGS. This plugin is that manager. It publishes MATE's own settings (the same
-' gsettings keys mate-settings-daemon reads), follows their changes (gsettings monitor), and puts the font and cursor
-' settings in the X resources too (Xft.*, Xcursor.*) for programs that read those.
-'
-' While another manager holds the selection (mate-settings-daemon's xsettings plugin, until it is turned off) it
-' waits, and takes over as soon as the selection is free.
-'
-' For tests, without taking anything over:
-'   desksettings --run xsettings Dump      what the manager running now publishes
-'   desksettings --run xsettings Preview   what this plugin would publish
-'
-' The format: freedesktop.org's XSETTINGS specification (byte order, serial, count, then each setting: type, name,
-' last-change serial, value; everything padded to 4 bytes).
+'' xsettings: a desksettings plugin: the XSETTINGS manager, in place of mate-settings-daemon's xsettings plugin.
+'''
+''' Every GTK program (and others: Qt, Firefox, LibreOffice...) reads its theme, icons, fonts, font smoothing, DPI,
+''' cursor and a few habits from the XSETTINGS manager: the owner of the X selection _XSETTINGS_S0, which keeps them in
+''' its window's property _XSETTINGS_SETTINGS. This plugin is that manager. It publishes MATE's own settings (the same
+''' gsettings keys mate-settings-daemon reads), follows their changes (gsettings monitor), and puts the font and cursor
+''' settings in the X resources too (Xft.*, Xcursor.*) for programs that read those.
+'''
+''' While another manager holds the selection (mate-settings-daemon's xsettings plugin, until it is turned off) it
+''' waits, and takes over as soon as the selection is free.
+'''
+''' For tests, without taking anything over:
+''' desksettings --run xsettings Dump      what the manager running now publishes
+''' desksettings --run xsettings Preview   what this plugin would publish
+'''
+''' The format: freedesktop.org's XSETTINGS specification (byte order, serial, count, then each setting: type, name,
+''' last-change serial, value; everything padded to 4 bytes).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

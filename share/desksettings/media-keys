@@ -1,35 +1,34 @@
-' media-keys - a desksettings plugin: the keyboard's media and special keys, in place of mate-settings-daemon's
-' media-keys plugin
-'
-' The keys are MATE's own settings (org.mate.SettingsDaemon.plugins.media-keys), so they can be changed there. Each
-' is grabbed on the whole screen, on every keycode that carries it, also with Num Lock and Caps Lock on:
-'   volume-up, volume-down, volume-mute   the default output (pactl): by volume-step %, at most 100 %, mute; a
-'                                         notification shows the level (enable-osd) and a sound plays; the -quiet
-'                                         ones (with Alt) play no sound
-'   mic-mute                              the default input muted or not
-'   play, pause, stop, next, previous     the music or video player (MPRIS: Firefox, Chrome, VLC, Spotify...):
-'                                         the one playing, else the one used last, else the first
-'   calculator, email, www, home, search, media, control-center, help
-'                                         your default program for it
-'   screensaver                           lock the screen (deskscreen --lock)
-'   power                                 deskmenu's Power box (shut down, restart, suspend, log out)
-'   logout                                MATE's log out dialog
-'   eject                                 eject the disc
-'   touchpad                              the touchpad on or off (MATE's setting, which the mouse plugin follows)
-' And the radio keys, which MATE's settings do not have (always grabbed, by their key names):
-'   XF86RFKill (airplane mode)            every radio off (rfkill) when any is on, else every radio on again
-'   XF86WLAN, XF86Bluetooth, XF86WWAN     Wi-Fi, Bluetooth or mobile broadband alone, the same way
-'                                         a notification says what happened, also when a hardware switch keeps a radio off
-' Not done: the magnifier, screen reader and on-screen keyboard keys.
-'
-' While mate-settings-daemon's own media-keys plugin is on, it grabs nothing (MATE does; a key has one grabber).
-'
-' For tests:
-'   desksettings --run media-keys List           each key: its name, the keycodes and modifiers it is grabbed as
-'   desksettings --run media-keys Players        the MPRIS players and their state
-'   desksettings --run media-keys Press <name>   do what the key does (volume-up, play, airplane...), as if pressed
-'
-' Needs pactl (PipeWire or PulseAudio), busctl, notify-send; rfkill for the radio keys.
+'' media-keys: a desksettings plugin: the keyboard's media and special keys, in place of mate-settings-daemon's media-keys plugin.
+'''
+''' The keys are MATE's own settings (org.mate.SettingsDaemon.plugins.media-keys), so they can be changed there. Each
+''' is grabbed on the whole screen, on every keycode that carries it, also with Num Lock and Caps Lock on:
+''' volume-up, volume-down, volume-mute   the default output (pactl): by volume-step %, at most 100 %, mute; a
+''' notification shows the level (enable-osd) and a sound plays; the -quiet
+''' ones (with Alt) play no sound
+''' mic-mute                              the default input muted or not
+''' play, pause, stop, next, previous     the music or video player (MPRIS: Firefox, Chrome, VLC, Spotify...):
+''' the one playing, else the one used last, else the first
+''' calculator, email, www, home, search, media, control-center, help
+''' your default program for it
+''' screensaver                           lock the screen (deskscreen --lock)
+''' power                                 deskmenu's Power box (shut down, restart, suspend, log out)
+''' logout                                MATE's log out dialog
+''' eject                                 eject the disc
+''' touchpad                              the touchpad on or off (MATE's setting, which the mouse plugin follows)
+''' And the radio keys, which MATE's settings do not have (always grabbed, by their key names):
+''' XF86RFKill (airplane mode)            every radio off (rfkill) when any is on, else every radio on again
+''' XF86WLAN, XF86Bluetooth, XF86WWAN     Wi-Fi, Bluetooth or mobile broadband alone, the same way
+''' a notification says what happened, also when a hardware switch keeps a radio off
+''' Not done: the magnifier, screen reader and on-screen keyboard keys.
+'''
+''' While mate-settings-daemon's own media-keys plugin is on, it grabs nothing (MATE does; a key has one grabber).
+'''
+''' For tests:
+''' desksettings --run media-keys List           each key: its name, the keycodes and modifiers it is grabbed as
+''' desksettings --run media-keys Players        the MPRIS players and their state
+''' desksettings --run media-keys Press <name>   do what the key does (volume-up, play, airplane...), as if pressed
+'''
+''' Needs pactl (PipeWire or PulseAudio), busctl, notify-send; rfkill for the radio keys.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

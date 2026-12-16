@@ -1,24 +1,24 @@
-' display - a desksettings plugin: the screen layout, in place of mate-settings-daemon's xrandr plugin
-'
-' It remembers the layout of the screens (which are on, their resolution, refresh rate, place, rotation, mirroring,
-' the primary one) for each set of connected screens, and puts it back at login and when a screen is plugged in or
-' out. Remembering is automatic: whatever changes the layout (gsh Settings' Displays page, arandr, xrandr) while the same screens
-' stay connected, the new layout is saved for them. Plugging a screen in or out is not saved: it only looks up the
-' layout saved for the screens connected now, and sets it when it differs from what the screens show.
-'
-' A screen is known by its connector and its EDID (the description every monitor sends), so another monitor on the
-' same cable is another set of screens. Nothing saved for a set: the screens are left as they are, except at the
-' very first look, when the layout of the moment is saved as the starting point.
-'
-' The layouts are shell scripts, ~/.gshdesktop/config/display/<connectors>-<hash>.sh, a comment naming the screens
-' and one xrandr command: they can be run by hand, and arandr can open them. It needs only the xrandr command.
-'
-' While mate-settings-daemon's own xrandr plugin is on, it saves but sets nothing (MATE sets the layout).
-'
-' For tests, without setting anything:
-'   desksettings --run display Current    the screens connected now, their layout, and the file it is saved in
-'   desksettings --run display Saved      every saved layout, and which one is for the screens connected now
-'   desksettings --run display Remember   save the layout of the moment for the screens connected now
+'' display: a desksettings plugin: the screen layout, in place of mate-settings-daemon's xrandr plugin.
+'''
+''' It remembers the layout of the screens (which are on, their resolution, refresh rate, place, rotation, mirroring,
+''' the primary one) for each set of connected screens, and puts it back at login and when a screen is plugged in or
+''' out. Remembering is automatic: whatever changes the layout (gsh Settings' Displays page, arandr, xrandr) while the same screens
+''' stay connected, the new layout is saved for them. Plugging a screen in or out is not saved: it only looks up the
+''' layout saved for the screens connected now, and sets it when it differs from what the screens show.
+'''
+''' A screen is known by its connector and its EDID (the description every monitor sends), so another monitor on the
+''' same cable is another set of screens. Nothing saved for a set: the screens are left as they are, except at the
+''' very first look, when the layout of the moment is saved as the starting point.
+'''
+''' The layouts are shell scripts, ~/.gshdesktop/config/display/<connectors>-<hash>.sh, a comment naming the screens
+''' and one xrandr command: they can be run by hand, and arandr can open them. It needs only the xrandr command.
+'''
+''' While mate-settings-daemon's own xrandr plugin is on, it saves but sets nothing (MATE sets the layout).
+'''
+''' For tests, without setting anything:
+''' desksettings --run display Current    the screens connected now, their layout, and the file it is saved in
+''' desksettings --run display Saved      every saved layout, and which one is for the screens connected now
+''' desksettings --run display Remember   save the layout of the moment for the screens connected now
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

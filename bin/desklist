@@ -1,20 +1,21 @@
 #!/usr/bin/env -S gsh -u --
-' desklist: the window list of the gsh desktop. It shows the windows deskd publishes, by workspace, the active one
-' highlighted; a click brings a window to the front, a right click offers minimize, maximize, move to another
-' workspace and close.
-'
-' Usage:  desklist [segment]                  open the window list
-'         desklist -m dark|light|system [segment]   set the desktop's colour mode and end
-'
-' Dark by default, whatever the MATE theme is. The mode is the variable deskmode in the desktop's segment, saved in
-' its image when deskd ends, so it lasts:
-'   dark     always dark
-'   light    always light
-'   system   the desktop theme as it is (desktheme says if that is dark or light)
-' The colours come from GTK: desklist runs with GTK_THEME=Adwaita:dark (or Adwaita), so its menus and scroll bars
-' are dark too. When the mode changes, desklist starts again with the new colours.
-'
-' Needs deskd running (it waits for it when it is not), X11, gb.gtk3, gb.desktop and gb.desktop.x11.
+'' desklist: the window list of the gsh desktop.
+''' It shows the windows deskd publishes, by workspace, the active one
+''' highlighted; a click brings a window to the front, a right click offers minimize, maximize, move to another
+''' workspace and close.
+'''
+''' Usage:  desklist [segment]                  open the window list
+''' desklist -m dark|light|system [segment]   set the desktop's colour mode and end
+'''
+''' Dark by default, whatever the MATE theme is. The mode is the variable deskmode in the desktop's segment, saved in
+''' its image when deskd ends, so it lasts:
+''' dark     always dark
+''' light    always light
+''' system   the desktop theme as it is (desktheme says if that is dark or light)
+''' The colours come from GTK: desklist runs with GTK_THEME=Adwaita:dark (or Adwaita), so its menus and scroll bars
+''' are dark too. When the mode changes, desklist starts again with the new colours.
+'''
+''' Needs deskd running (it waits for it when it is not), X11, gb.gtk3, gb.desktop and gb.desktop.x11.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

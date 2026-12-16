@@ -1,20 +1,20 @@
-' clipboard - a desksettings plugin: the clipboard manager, in place of mate-settings-daemon's clipboard plugin
-'
-' In X11 copying puts nothing anywhere: the program you copied from keeps the data and hands it over when you paste.
-' Close the program and what you copied is gone. A clipboard manager keeps it (the freedesktop clipboard manager
-' specification, as MATE's plugin does):
-'   - it owns the selection CLIPBOARD_MANAGER, so programs know one runs;
-'   - a GTK or Qt program that closes while it holds the clipboard first asks it to save the clipboard
-'     (SAVE_TARGETS): it fetches every format offered (text, HTML, images..., large ones in pieces, INCR), takes the
-'     clipboard itself and hands those formats out to whoever pastes, until something else is copied.
-' More than MATE's: it watches who holds the clipboard (XFixes) and keeps a copy of the text each time something is
-' copied, so the text survives a program that closes without asking (an old X program, one that crashed). Not
-' when the program marks the text as a password manager's secret (x-kde-passwordManagerHint).
-'
-' While another clipboard manager runs (mate-settings-daemon's clipboard plugin), it waits, and takes over when that
-' one lets go: org.mate.SettingsDaemon.plugins.clipboard active false.
-'
-' For tests: desksettings --run clipboard Status    who holds the clipboard and its manager, the formats offered
+'' clipboard: a desksettings plugin: the clipboard manager, in place of mate-settings-daemon's clipboard plugin.
+'''
+''' In X11 copying puts nothing anywhere: the program you copied from keeps the data and hands it over when you paste.
+''' Close the program and what you copied is gone. A clipboard manager keeps it (the freedesktop clipboard manager
+''' specification, as MATE's plugin does):
+''' - it owns the selection CLIPBOARD_MANAGER, so programs know one runs;
+''' - a GTK or Qt program that closes while it holds the clipboard first asks it to save the clipboard
+''' (SAVE_TARGETS): it fetches every format offered (text, HTML, images..., large ones in pieces, INCR), takes the
+''' clipboard itself and hands those formats out to whoever pastes, until something else is copied.
+''' More than MATE's: it watches who holds the clipboard (XFixes) and keeps a copy of the text each time something is
+''' copied, so the text survives a program that closes without asking (an old X program, one that crashed). Not
+''' when the program marks the text as a password manager's secret (x-kde-passwordManagerHint).
+'''
+''' While another clipboard manager runs (mate-settings-daemon's clipboard plugin), it waits, and takes over when that
+''' one lets go: org.mate.SettingsDaemon.plugins.clipboard active false.
+'''
+''' For tests: desksettings --run clipboard Status    who holds the clipboard and its manager, the formats offered
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

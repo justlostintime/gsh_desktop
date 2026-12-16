@@ -1,6 +1,7 @@
-' drives - a page of the gsh Settings window (deskprefs): what happens when a drive is plugged in. The settings are
-' desksettings' automount plugin's, in ~/.gshdesktop/config/desksettings.conf, section [automount]; the plugin reads
-' the file again when it changed, so a change counts from the next drive.
+'' drives: a page of the gsh Settings window (deskprefs): what happens when a drive is plugged in.
+''' The settings are
+''' desksettings' automount plugin's, in ~/.gshdesktop/config/desksettings.conf, section [automount]; the plugin reads
+''' the file again when it changed, so a change counts from the next drive.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

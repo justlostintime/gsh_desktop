@@ -1,45 +1,46 @@
 #!/usr/bin/env -S gsh -u --
-' desksession - the session manager of the gsh desktop, in place of mate-session. The login screen starts it (the
-' session file's Exec); the session lasts as long as it runs: when it ends, the login screen comes back.
-'
-' At the start it runs deskstart, the start-up screen: it compiles the shared library the parts use once (at a first
-' login, before the parts, instead of in each part at once) and shows the parts coming to life; the phases begin at its
-' "ready" (or when it ends; at most 5 minutes). Then it runs the session's programs in phases, as mate-session does:
-' Initialization (the settings, the keyring), WindowManager (it waits until the window manager has registered, at most 10 s), Panel, Desktop, then
-' Application (the rest). The programs are the autostart entries (~/.config/autostart first, then each
-' $XDG_CONFIG_DIRS/autostart, /etc/xdg/autostart: one of a name, the first found) that apply to this desktop
-' (OnlyShowIn, NotShowIn against $XDG_CURRENT_DESKTOP; not Hidden, not turned off; TryExec there; AutostartCondition
-' GSettings, if-exists, unless-exists), and the session's required components, desktop entries in the applications
-' folders (Session/Required: the window manager). An entry's delay starts it that much later;
-' one marked AutoRestart is started again when it ends (unless it ended well within 5 s of its start), at most 3
-' times a minute. The desktop's name is GSH (the login file's DesktopNames): entries for other desktops only, such as
-' MATE's own programs, do not start; the gsh desktop's own entries say OnlyShowIn=GSH. Each runs in the home folder with DESKTOP_AUTOSTART_ID, so it can
-' register.
-'
-' On the session D-Bus it is org.gnome.SessionManager, as mate-session is: programs register (RegisterClient: the
-' window manager, the file manager, the password agent...), hold the logout or the idle back (Inhibit, IsInhibited:
-' the screensaver asks), set variables for the programs after them (Setenv: the keyring), and ask for the end
-' (Logout, RequestShutdown, RequestReboot; Logout 0, Shutdown and Reboot show deskmenu's Power box first).
-'
-' The end: programs holding the logout back are named in a notification, which can log out anyway; the registered
-' programs are asked (QueryEndSession) and told (EndSession), then stopped (Stop); every program it started gets
-' SIGTERM, with its children; then desksession ends, and with a shutdown or restart asks logind for it. A SIGTERM to
-' desksession ends the session the same way, without asking.
-'
-' Not done: the old X session protocol (XSMP: SESSION_MANAGER; programs run without it), saving the session, the
-' Presence interface, inhibitors for suspend.
-'
-' Usage:  desksession            run the session (the login screen's "gsh desktop")
-'         desksession --help
-'
-' Settings, ~/.gshdesktop/config/desksession.conf:
-'   Session/Required        the required components, desktop entry names with commas
-'                           (gsh-window-manager.desktop)
-'   Session/Skip            startup entries never started, names with commas (nm-applet.desktop: the panel's
-'                           network button does its work; its entry is for every desktop but KDE and GNOME;
-'                           picom.desktop: the picom package's plain one, for every desktop; gsh-compositor.desktop
-'                           starts picom with the gsh desktop's options)
-' Log: ~/.gshdesktop/desksession.log (each program started, ended, restarted, registered; the end).
+'' desksession: the session manager of the gsh desktop, in place of mate-session.
+''' The login screen starts it (the
+''' session file's Exec); the session lasts as long as it runs: when it ends, the login screen comes back.
+'''
+''' At the start it runs deskstart, the start-up screen: it compiles the shared library the parts use once (at a first
+''' login, before the parts, instead of in each part at once) and shows the parts coming to life; the phases begin at its
+''' "ready" (or when it ends; at most 5 minutes). Then it runs the session's programs in phases, as mate-session does:
+''' Initialization (the settings, the keyring), WindowManager (it waits until the window manager has registered, at most 10 s), Panel, Desktop, then
+''' Application (the rest). The programs are the autostart entries (~/.config/autostart first, then each
+''' $XDG_CONFIG_DIRS/autostart, /etc/xdg/autostart: one of a name, the first found) that apply to this desktop
+''' (OnlyShowIn, NotShowIn against $XDG_CURRENT_DESKTOP; not Hidden, not turned off; TryExec there; AutostartCondition
+''' GSettings, if-exists, unless-exists), and the session's required components, desktop entries in the applications
+''' folders (Session/Required: the window manager). An entry's delay starts it that much later;
+''' one marked AutoRestart is started again when it ends (unless it ended well within 5 s of its start), at most 3
+''' times a minute. The desktop's name is GSH (the login file's DesktopNames): entries for other desktops only, such as
+''' MATE's own programs, do not start; the gsh desktop's own entries say OnlyShowIn=GSH. Each runs in the home folder with DESKTOP_AUTOSTART_ID, so it can
+''' register.
+'''
+''' On the session D-Bus it is org.gnome.SessionManager, as mate-session is: programs register (RegisterClient: the
+''' window manager, the file manager, the password agent...), hold the logout or the idle back (Inhibit, IsInhibited:
+''' the screensaver asks), set variables for the programs after them (Setenv: the keyring), and ask for the end
+''' (Logout, RequestShutdown, RequestReboot; Logout 0, Shutdown and Reboot show deskmenu's Power box first).
+'''
+''' The end: programs holding the logout back are named in a notification, which can log out anyway; the registered
+''' programs are asked (QueryEndSession) and told (EndSession), then stopped (Stop); every program it started gets
+''' SIGTERM, with its children; then desksession ends, and with a shutdown or restart asks logind for it. A SIGTERM to
+''' desksession ends the session the same way, without asking.
+'''
+''' Not done: the old X session protocol (XSMP: SESSION_MANAGER; programs run without it), saving the session, the
+''' Presence interface, inhibitors for suspend.
+'''
+''' Usage:  desksession            run the session (the login screen's "gsh desktop")
+''' desksession --help
+'''
+''' Settings, ~/.gshdesktop/config/desksession.conf:
+''' Session/Required        the required components, desktop entry names with commas
+''' (gsh-window-manager.desktop)
+''' Session/Skip            startup entries never started, names with commas (nm-applet.desktop: the panel's
+''' network button does its work; its entry is for every desktop but KDE and GNOME;
+''' picom.desktop: the picom package's plain one, for every desktop; gsh-compositor.desktop
+''' starts picom with the gsh desktop's options)
+''' Log: ~/.gshdesktop/desksession.log (each program started, ended, restarted, registered; the end).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

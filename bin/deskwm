@@ -1,33 +1,33 @@
 #!/usr/bin/env -S gsh -u --
-' deskwm - the window manager of the gsh desktop, in place of marco
-'
-' It frames each window (a title bar with minimize, maximize and close, and borders to size it by), moves and sizes
-' them (the title bar or the borders; Alt+drag anywhere moves, Alt+right drag sizes), focuses on click, keeps
-' dialogs above their windows, docks (the panel) on top and the desktop window at the bottom, minimizes, maximizes
-' (to the screen the window is on, less the strips docks reserve), fullscreen, workspaces, and any number of screens
-' (followed as they are plugged in or out). A window dragged to the top edge of a screen is maximized there, to the
-' left or right edge it takes that half (an outline shows where while it is dragged). Programs and the rest of the desktop talk to it by the standard window
-' manager hints (EWMH, ICCCM): the window list, the active window, states, workspaces, moving and sizing for windows
-' that draw their own title bar. The title bar's look is the window theme's (marco's theme setting, as the gsh Settings
-' window's Appearance page sets it): its colours (the GTK theme's wm_* colours), the button pictures its metacity-1
-' frame styles draw (else its xfwm4 pictures), the title centred or not, the line along the top; followed as it
-' changes. What a theme lacks is the desktop colour mode's (deskcolors, followed as it changes), buttons drawn as lines.
-'
-' Keys: marco's own settings (org.mate.Marco global-keybindings, window-keybindings, keybinding-commands, the mouse
-' modifier), followed as they change (dconf watch). Alt+Tab shows the windows with their icons, the last used first
-' (Tab on, Shift+Tab or the arrows back, letting go of Alt switches, Escape cancels); Alt+Space or a right click on
-' the title bar opens the window menu (only what applies, each with its key); Alt+F7 and Alt+F8 move and size by the
-' arrows (Ctrl: one pixel; Enter or a click ends, Escape puts it back, as it does for a drag with the mouse); and the
-' rest of marco's list: close, minimize, maximize, fullscreen, above, every workspace, workspaces by number or way
-' (_NET_DESKTOP_LAYOUT), to a side, corner, the middle or another screen, tiling, raise and lower, Show Desktop,
-' the terminal, screenshots, run-command-N. Alt+F1 opens deskmenu, Alt+F2 desklaunch. Not done: shading
-' (toggle-shaded), renaming a workspace. Every key used is logged.
-'
-' Usage:  deskwm [--replace] [segment]   run it; --replace takes over from the window manager running now
-'         deskwm -q [segment]            stop it: every window is given back as it is
-'
-' The X connection is waited on with poll(), so window events are handled at once; Gambas' own events (the signal,
-' timers, programs) between them. Log: ~/.gshdesktop/deskwm.log.
+'' deskwm: the window manager of the gsh desktop, in place of marco.
+'''
+''' It frames each window (a title bar with minimize, maximize and close, and borders to size it by), moves and sizes
+''' them (the title bar or the borders; Alt+drag anywhere moves, Alt+right drag sizes), focuses on click, keeps
+''' dialogs above their windows, docks (the panel) on top and the desktop window at the bottom, minimizes, maximizes
+''' (to the screen the window is on, less the strips docks reserve), fullscreen, workspaces, and any number of screens
+''' (followed as they are plugged in or out). A window dragged to the top edge of a screen is maximized there, to the
+''' left or right edge it takes that half (an outline shows where while it is dragged). Programs and the rest of the desktop talk to it by the standard window
+''' manager hints (EWMH, ICCCM): the window list, the active window, states, workspaces, moving and sizing for windows
+''' that draw their own title bar. The title bar's look is the window theme's (marco's theme setting, as the gsh Settings
+''' window's Appearance page sets it): its colours (the GTK theme's wm_* colours), the button pictures its metacity-1
+''' frame styles draw (else its xfwm4 pictures), the title centred or not, the line along the top; followed as it
+''' changes. What a theme lacks is the desktop colour mode's (deskcolors, followed as it changes), buttons drawn as lines.
+'''
+''' Keys: marco's own settings (org.mate.Marco global-keybindings, window-keybindings, keybinding-commands, the mouse
+''' modifier), followed as they change (dconf watch). Alt+Tab shows the windows with their icons, the last used first
+''' (Tab on, Shift+Tab or the arrows back, letting go of Alt switches, Escape cancels); Alt+Space or a right click on
+''' the title bar opens the window menu (only what applies, each with its key); Alt+F7 and Alt+F8 move and size by the
+''' arrows (Ctrl: one pixel; Enter or a click ends, Escape puts it back, as it does for a drag with the mouse); and the
+''' rest of marco's list: close, minimize, maximize, fullscreen, above, every workspace, workspaces by number or way
+''' (_NET_DESKTOP_LAYOUT), to a side, corner, the middle or another screen, tiling, raise and lower, Show Desktop,
+''' the terminal, screenshots, run-command-N. Alt+F1 opens deskmenu, Alt+F2 desklaunch. Not done: shading
+''' (toggle-shaded), renaming a workspace. Every key used is logged.
+'''
+''' Usage:  deskwm [--replace] [segment]   run it; --replace takes over from the window manager running now
+''' deskwm -q [segment]            stop it: every window is given back as it is
+'''
+''' The X connection is waited on with poll(), so window events are handled at once; Gambas' own events (the signal,
+''' timers, programs) between them. Log: ~/.gshdesktop/deskwm.log.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

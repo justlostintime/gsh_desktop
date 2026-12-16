@@ -1,13 +1,14 @@
 #!/usr/bin/env -S gsh -u --
-' deskcolors: the colours of a GTK theme, as GTK itself draws them, one "NAME #rrggbb" line each. The theme is the
-' one GTK would use now: GTK_THEME when set (Adwaita:dark, vimix:dark...), else your desktop's theme.
-'
-' Usage:  deskcolors                       the colours
-'         GTK_THEME=Adwaita:dark deskcolors
-'
-' The names are those of mate-settings-daemon's X resources templates (/etc/xrdb/*.ad): BACKGROUND, FOREGROUND,
-' SELECT_BACKGROUND, SELECT_FOREGROUND, WINDOW_BACKGROUND, WINDOW_FOREGROUND, INACTIVE_BACKGROUND,
-' INACTIVE_FOREGROUND, ACTIVE_BACKGROUND, ACTIVE_FOREGROUND, HIGHLIGHT, LOWLIGHT. desksettings' xrdb plugin uses them.
+'' deskcolors: the colours of a GTK theme, as GTK itself draws them, one "NAME #rrggbb" line each.
+''' The theme is the
+''' one GTK would use now: GTK_THEME when set (Adwaita:dark, vimix:dark...), else your desktop's theme.
+'''
+''' Usage:  deskcolors                       the colours
+''' GTK_THEME=Adwaita:dark deskcolors
+'''
+''' The names are those of mate-settings-daemon's X resources templates (/etc/xrdb/*.ad): BACKGROUND, FOREGROUND,
+''' SELECT_BACKGROUND, SELECT_FOREGROUND, WINDOW_BACKGROUND, WINDOW_FOREGROUND, INACTIVE_BACKGROUND,
+''' INACTIVE_FOREGROUND, ACTIVE_BACKGROUND, ACTIVE_FOREGROUND, HIGHLIGHT, LOWLIGHT. desksettings' xrdb plugin uses them.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

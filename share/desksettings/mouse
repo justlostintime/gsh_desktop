@@ -1,23 +1,23 @@
-' mouse - a desksettings plugin: mice and touchpads, in place of mate-settings-daemon's mouse plugin
-'
-' It sets what MATE's Mouse preferences hold, from the same settings (so that window keeps working), on each
-' pointer device's libinput properties (xinput):
-'   org.mate.peripherals-mouse      mice: left-handed, speed (motion-acceleration 1 to 10, -1 the default),
-'                                   acceleration profile (default, adaptive, flat), middle button emulation
-'   org.mate.peripherals-touchpad   touchpads: on or off, tap to click and which button two and three fingers
-'                                   give, natural scrolling, two-finger or edge scrolling, disable while typing,
-'                                   left-handed (or as the mouse), speed, acceleration profile
-' It follows their changes (gsettings monitor), and sets them again when a mouse or touchpad is plugged in. Only a
-' property that differs from the device's is set. The cursor, double-click time and drag threshold are the
-' xsettings plugin's.
-'
-' While mate-settings-daemon's own mouse plugin is on, it sets nothing (MATE does).
-'
-' For tests, without setting anything:
-'   desksettings --run mouse Current    each pointer device and its properties now
-'   desksettings --run mouse Preview    what this plugin would set (the same lines, to compare)
-'
-' Needs xinput.
+'' mouse: a desksettings plugin: mice and touchpads, in place of mate-settings-daemon's mouse plugin.
+'''
+''' It sets what MATE's Mouse preferences hold, from the same settings (so that window keeps working), on each
+''' pointer device's libinput properties (xinput):
+''' org.mate.peripherals-mouse      mice: left-handed, speed (motion-acceleration 1 to 10, -1 the default),
+''' acceleration profile (default, adaptive, flat), middle button emulation
+''' org.mate.peripherals-touchpad   touchpads: on or off, tap to click and which button two and three fingers
+''' give, natural scrolling, two-finger or edge scrolling, disable while typing,
+''' left-handed (or as the mouse), speed, acceleration profile
+''' It follows their changes (gsettings monitor), and sets them again when a mouse or touchpad is plugged in. Only a
+''' property that differs from the device's is set. The cursor, double-click time and drag threshold are the
+''' xsettings plugin's.
+'''
+''' While mate-settings-daemon's own mouse plugin is on, it sets nothing (MATE does).
+'''
+''' For tests, without setting anything:
+''' desksettings --run mouse Current    each pointer device and its properties now
+''' desksettings --run mouse Preview    what this plugin would set (the same lines, to compare)
+'''
+''' Needs xinput.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
