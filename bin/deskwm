@@ -934,6 +934,7 @@ Private Sub Manage(iWin As Long, bStarting As Boolean)
     WriteState(hClient)
     SetLongs(iWin, Atom("_NET_WM_DESKTOP"), Atom("CARDINAL"), [4294967295])
     If hClient.Strut Then WorkAreas()
+    GrabClick(hClient)                                  ' the desktop: focused by a click
     Restack()
     ClientLists()
     Return
@@ -1770,10 +1771,11 @@ Private Sub SetActive(hClient As Object)
 
 End
 
-'' A window not active: any click on it comes to us first (it is focused, raised, then the click goes on)
+'' A window not active: any click on it comes to us first (it is focused, raised, then the click goes on).
+'' The desktop too: a click on it gives it the keyboard (Delete, F2, Ctrl+A on its icons), as marco does
 Private Sub GrabClick(hClient As Client)
 
-  If Not hClient.Framed Then Return
+  If Not hClient.Framed And If hClient.Kind <> "desktop" Then Return
   If hClient = $hActive Then
     XUngrabButton($pDisplay, 0, AnyModifier, hClient.Win)
   Else
