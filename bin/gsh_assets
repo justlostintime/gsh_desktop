@@ -1133,6 +1133,7 @@ Private Sub Load()
   Else
     $hEditor.Text = ""
   Endif
+  $hEditor.Reset()                                      ' the editor raises Change later, from a timer: drop it
   $bLoading = False
   $bChanged = False
   ShowState()
