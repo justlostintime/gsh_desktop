@@ -201,7 +201,10 @@ Private $hScreenMenu As Menu                            ' the panel menu's Scree
 Private Const LayoutHold As Integer = 10                ' seconds a new layout must hold before the panel is placed again
 Private $sLogLevel As String                            ' Log/Level as last read (LogLevel)
 Private $sLogStamp As String                            ' desktop.conf's date then
-Private $sDrawn As String                               ' what the buttons show now: redraw only when it changes
+Private $sDrawn As String                               ' what the window buttons show now: redraw only when it changes
+Private $sPinnedDrawn As String                         ' the pinned list drawn: its buttons are rebuilt only when it changes
+Private $sSpacesDrawn As String                         ' the workspaces drawn
+Private $sWinIdsDrawn As String                         ' the windows and starting programs drawn: same ones -> update in place
 Private $bFilling As Boolean                            ' setting a toggle button's Value raises Click: not a user's click
 Private $bMenuOpen As Boolean                           ' a window button's menu is open: no redraw deletes that button
 Private $hAction As Timer                               ' a window action runs after the menu's click has returned
@@ -1179,40 +1182,75 @@ Private Sub Fill()
     If cWin["desktop"] <> iSpace And If cWin["desktop"] <> -1 Then Continue
     aIds.Add(cWindows.Key)
   Next
-  sKey = aPinned.Join(";") & "|" & sActive & "|" & CStr(iSpace) & "/" & CStr(iSpaces) & "|" & sStarting & "|"
+  ' each part has its own key: a title or the active window changing must not rebuild the pinned buttons
+  ' (rebuilding them all made them flash, and a click whose button was replaced between press and release was lost)
+  sKey = aPinned.Join(";")
+  If sKey <> $sPinnedDrawn Then
+    $sPinnedDrawn = sKey
+    $bFilling = True
+    $hPinned.Children.Clear()
+    For Each sId In aPinned
+      MakePinned(sId)
+    Next
+    $bFilling = False
+  Endif
+
+  sKey = CStr(iSpace) & "/" & CStr(iSpaces)
+  If sKey <> $sSpacesDrawn Then
+    $sSpacesDrawn = sKey
+    $bFilling = True
+    $hSpaces.Children.Clear()
+    For i = 0 To iSpaces - 1
+      hButton = New ToolButton($hSpaces) As "SpaceButton"
+      hButton.Tag = i
+      hButton.Text = CStr(i + 1)
+      hButton.Toggle = True
+      hButton.Value = i = iSpace
+      hButton.Tooltip = "Workspace " & CStr(i + 1)
+      hButton.Resize($iHeight - 4, $iHeight - 4)
+      If $iBack >= 0 Then hButton.Foreground = ButtonText(hButton.Value)
+    Next
+    $bFilling = False
+  Endif
+
+  sKey = sActive & "|" & sStarting & "|"
   For Each sId In aIds
-    sKey &= sId & "=" & cWindows[sId]["title"] & IIf(cWindows[sId]["minimized"], "~", "") & ";"
+    sKey &= sId & "=" & cWindows[sId]["title"]
+    If cWindows[sId]["minimized"] Then sKey &= "~"
+    sKey &= ";"
   Next
   If sKey = $sDrawn Then Return
   $sDrawn = sKey
   $bFilling = True
 
-  $hPinned.Children.Clear()
-  For Each sId In aPinned
-    MakePinned(sId)
-  Next
+  iCount = Max(1, aIds.Count + aStarting.Count)
+  If aIds.Join(";") & "|" & sStarting = $sWinIdsDrawn And If $hWindows.Children.Count = aIds.Count + aStarting.Count Then
+    ' the same windows: only titles, the active one or minimized changed: update the buttons in place
+    For i = 0 To aIds.Count - 1
+      hButton = $hWindows.Children[i]
+      cWin = cWindows[aIds[i]]
+      FillWinButton(hButton, cWin, aIds[i] = sActive)
+    Next
+    $bFilling = False
+    Return
+  Endif
+  $sWinIdsDrawn = aIds.Join(";") & "|" & sStarting
 
   $hWindows.Children.Clear()
   $aSpinning.Clear()
-  iCount = Max(1, aIds.Count + aStarting.Count)
   For Each sId In aIds
     cWin = cWindows[sId]
     hButton = New ToolButton($hWindows) As "WinButton"
     hButton.Tag = sId
-    hButton.Tooltip = cWin["title"]
     hButton.Picture = WindowIcon(sId)
     hButton.Toggle = True
-    hButton.Value = sId = sActive
     If $bVertical Then
       hButton.Resize($iHeight - 4, $iHeight - 4)        ' icons only, the title in the tooltip
-      If Not hButton.Picture Then hButton.Text = Left(cWin["title"], 2)
     Else
       hButton.Width = Min(240, Max(120, ($hWindows.Width - 4 * iCount) / iCount))
-      hButton.Text = Shorten(cWin["title"], hButton.Font, hButton.Width - $iIcon - 20)
       hButton.Height = $iHeight - 4
     Endif
-    If $iBack >= 0 Then hButton.Foreground = ButtonText(hButton.Value)
-    If cWin["minimized"] Then hButton.Foreground = Color.Merge(TextColor(), BackColor(), 0.5)
+    FillWinButton(hButton, cWin, sId = sActive)
   Next
   For Each aField In aStarting                          ' a spinner, its icon, "Starting <name>…"
     hButton = New ToolButton($hWindows) As "StartingButton"
@@ -1238,22 +1276,31 @@ Private Sub Fill()
     If Not $hSpin.Enabled Then $hSpin.Start()
   Endif
 
-  $hSpaces.Children.Clear()
-  For i = 0 To iSpaces - 1
-    hButton = New ToolButton($hSpaces) As "SpaceButton"
-    hButton.Tag = i
-    hButton.Text = CStr(i + 1)
-    hButton.Toggle = True
-    hButton.Value = i = iSpace
-    hButton.Tooltip = "Workspace " & CStr(i + 1)
-    hButton.Resize($iHeight - 4, $iHeight - 4)
-    If $iBack >= 0 Then hButton.Foreground = ButtonText(hButton.Value)
-  Next
   $bFilling = False
 
 Catch
   $bFilling = False
   Error "deskpanel: drawing the buttons failed: "; Error.Text
+
+End
+
+'' A window button's title, tooltip, pressed state and colour (called while $bFilling: setting Value raises Click)
+Private Sub FillWinButton(hButton As ToolButton, cWin As Collection, bActive As Boolean)
+
+  hButton.Tooltip = cWin["title"]
+  If $bVertical Then
+    If Not hButton.Picture Then hButton.Text = Left(cWin["title"], 2)
+  Else
+    hButton.Text = Shorten(cWin["title"], hButton.Font, hButton.Width - $iIcon - 20)
+  Endif
+  If hButton.Value <> bActive Then hButton.Value = bActive
+  If cWin["minimized"] Then
+    hButton.Foreground = Color.Merge(TextColor(), BackColor(), 0.5)
+  Else If $iBack >= 0 Then
+    hButton.Foreground = ButtonText(bActive)
+  Else
+    hButton.Foreground = Color.Default                  ' a reused button: undo the minimized colour
+  Endif
 
 End
 
