@@ -5,7 +5,7 @@
 ''' and shows each notification as a small pop-up in a corner of the primary screen, in the desktop's colours.
 '''
 ''' Usage:  desknotify [segment]     run it
-''' desknotify -q [segment]  stop it
+'''         desknotify -q [segment]  stop it
 '''
 ''' A pop-up shows the program's icon, the summary in bold and the body (bold, italic and underline kept, other markup
 ''' left out), and a button for each action the program offers. A click on the pop-up runs its default action, if
@@ -15,16 +15,16 @@
 ''' the older ones move along; at most 6 are shown, the oldest goes first.
 '''
 ''' Only one program can own the name: when another daemon has it (MATE's mate-notification-daemon, which D-Bus starts
-''' on demand when nothing owns the name), desknotify says which one and ends. Its startup entry (gsh-desknotify.desktop,
-''' the gsh desktop only) starts it 1 s into the login, before any notification, so it has the name and D-Bus never
-''' starts the other one; deskd's keeper starts it again if it ends without being stopped.
+''' on demand when nothing owns the name), desknotify says which one and ends. Its startup entry
+''' (gsh-desknotify.desktop, the gsh desktop only) starts it 1 s into the login, before any notification, so it has the
+''' name and D-Bus never starts the other one; deskd's keeper starts it again if it ends without being stopped.
 '''
 ''' Colours follow the desktop's colour mode (deskmode in the desktop's segment, as desklist sets it): dark (the
 ''' default), light, or system (the GTK theme's colours).
 '''
 ''' Settings, ~/.gshdesktop/config/desknotify.conf:
-''' Notify/Timeout   how long a pop-up stays, in milliseconds, when the program leaves it to the server (6000)
-''' Notify/Corner    top-right (default), top-left, bottom-right or bottom-left of the primary screen
+'''   Notify/Timeout   how long a pop-up stays, in milliseconds, when the program leaves it to the server (6000)
+'''   Notify/Corner    top-right (default), top-left, bottom-right or bottom-left of the primary screen
 '''
 ''' Needs X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.dbus, gb.settings; deskd for the colour mode (without it:
 ''' dark).

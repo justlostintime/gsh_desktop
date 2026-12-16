@@ -22,11 +22,12 @@
 ''' the logs are this desktop's own and always looked after.
 '''
 ''' For tests, nothing warned or deleted:
-''' desksettings --run housekeeping Disks         each disk: free space, and whether it would be warned about
-''' desksettings --run housekeeping Thumbnails    what the cleanup would delete
-''' desksettings --run housekeeping Logs          what the log upkeep would archive and delete
+'''   desksettings --run housekeeping Disks         each disk: free space, and whether it would be warned about
+'''   desksettings --run housekeeping Thumbnails    what the cleanup would delete
+'''   desksettings --run housekeeping Logs          what the log upkeep would archive and delete
 '''
-''' Needs df, timeout, stdbuf (coreutils), notify-send, gdbus; mate-disk-usage-analyzer for Examine, gio for Empty Trash.
+''' Needs df, timeout, stdbuf (coreutils), notify-send, gdbus; mate-disk-usage-analyzer for Examine, gio for Empty
+''' Trash.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

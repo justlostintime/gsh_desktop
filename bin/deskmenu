@@ -6,10 +6,10 @@
 ''' can. A click starts a program, a right click offers Start and Add to Desktop.
 '''
 ''' Usage:  deskmenu --hidden [segment]   start it in the background (at login): it opens at once when asked
-''' deskmenu [segment]            open it at the pointer (or close it when it is open)
-''' deskmenu --at x,y,w,h,side    open it beside a button (the panel's logo: its place and the panel's side)
-''' deskmenu --settings           Menu Settings (the gsh Settings window's Menu page)
-''' deskmenu -q [segment]         stop it
+'''         deskmenu [segment]            open it at the pointer (or close it when it is open)
+'''         deskmenu --at x,y,w,h,side    open it beside a button (the panel's logo: its place and the panel's side)
+'''         deskmenu --settings           Menu Settings (the gsh Settings window's Menu page)
+'''         deskmenu -q [segment]         stop it
 '''
 ''' The panel asks the running one directly: it writes the logo's place to $XDG_RUNTIME_DIR/deskmenu-<segment>.request
 ''' and sends SIGUSR1.
@@ -29,9 +29,9 @@
 ''' Log Out, Cancel; nothing happens until one is chosen.
 '''
 ''' Settings, ~/.gshdesktop/config/deskmenu.conf:
-''' Menu/Height             the menu's height at least, pixels (560); Menu/Width (290); Menu/ProgramsWidth (330)
-''' Menu/IconSize           the icons in the lists, pixels (22); Menu/HoverDelay: milliseconds on a category (180)
-''' Session/Hidden          the session buttons not shown, by name, with commas (lock,switch,logout,suspend,...)
+'''   Menu/Height             the menu's height at least, pixels (560); Menu/Width (290); Menu/ProgramsWidth (330)
+'''   Menu/IconSize           the icons in the lists, pixels (22); Menu/HoverDelay: milliseconds on a category (180)
+'''   Session/Hidden          the session buttons not shown, by name, with commas (lock,switch,logout,suspend,...)
 '''
 ''' The colours follow the desktop's colour mode (deskmode in the desktop's segment), as the other programs do.
 '''

@@ -4,7 +4,7 @@
 ''' one GTK would use now: GTK_THEME when set (Adwaita:dark, vimix:dark...), else your desktop's theme.
 '''
 ''' Usage:  deskcolors                       the colours
-''' GTK_THEME=Adwaita:dark deskcolors
+'''         GTK_THEME=Adwaita:dark deskcolors
 '''
 ''' The names are those of mate-settings-daemon's X resources templates (/etc/xrdb/*.ad): BACKGROUND, FOREGROUND,
 ''' SELECT_BACKGROUND, SELECT_FOREGROUND, WINDOW_BACKGROUND, WINDOW_FOREGROUND, INACTIVE_BACKGROUND,

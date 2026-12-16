@@ -6,8 +6,8 @@
 ''' shows a box with polkit's message, who may answer (you, or another administrator), and a password field.
 '''
 ''' Usage:  deskpolkit [segment]                run it, as the agent of this login session
-''' deskpolkit -q [segment]             stop it
-''' deskpolkit --process PID [segment]  the agent of that one process only (a test: the session keeps its own)
+'''         deskpolkit -q [segment]             stop it
+'''         deskpolkit --process PID [segment]  the agent of that one process only (a test: the session keeps its own)
 '''
 ''' deskpolkit never checks a password: polkit's own helper (polkit-agent-helper-1, setuid root) is given the request's
 ''' cookie and the password through a pipe, asks PAM, and tells polkit itself. The password is never written to the

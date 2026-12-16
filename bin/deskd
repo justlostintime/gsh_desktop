@@ -4,9 +4,9 @@
 ''' desktop's own shmmem segment, and runs your handler scripts when something happens.
 '''
 ''' Usage:  deskd [-v] [segment]    run it; -v prints the events
-''' deskd -q [segment]      stop the deskd running for that segment
-''' deskd -p [segment]      print the variables it publishes
-''' deskd -l [segment]      print the path of its log file
+'''         deskd -q [segment]      stop the deskd running for that segment
+'''         deskd -p [segment]      print the variables it publishes
+'''         deskd -l [segment]      print the path of its log file
 '''
 ''' The desktop's files are in ~/.gshdesktop: the segment's image, the handlers, the log, and config/ for the settings.
 ''' The colour mode, deskmode, is kept in config/desktop.conf: deskd puts it into the segment when it starts and saves
@@ -17,46 +17,50 @@
 ''' its output goes there, Gambas's own error messages too. A log over 1 MB is moved to .log.1 when deskd starts.
 '''
 ''' The segment is User.Name & "desk" unless one is named. It is a shmmem segment of its own, apart from gsh's sharedmem
-''' segment, with its own image, ~/.gshdesktop/<segment>.image: loaded when deskd makes the segment, saved when deskd ends,
-''' after its own variables are freed, so what other desktop programs keep in the segment lasts. A program reads it with
-''' Use "westwood.shmmem:2.4"
-''' If Exist("/dev/shm/" & User.Name & "desk_Data") Then Shm.Begin(User.Name & "desk", 0, 0, "", True)
-''' Print Shm["deskactivetitle"]
-''' Shm.End(False)
-''' Check that the segment exists first: attaching to a missing segment crashes the Gambas JIT instead of raising an error.
+''' segment, with its own image, ~/.gshdesktop/<segment>.image: loaded when deskd makes the segment, saved when deskd
+''' ends, after its own variables are freed, so what other desktop programs keep in the segment lasts. A program reads
+''' it with
+'''   Use "westwood.shmmem:2.4"
+'''   If Exist("/dev/shm/" & User.Name & "desk_Data") Then Shm.Begin(User.Name & "desk", 0, 0, "", True)
+'''   Print Shm["deskactivetitle"]
+'''   Shm.End(False)
+''' Check that the segment exists first: attaching to a missing segment crashes the Gambas JIT instead of raising an
+''' error.
 '''
 ''' Variables, kept up to date while deskd runs and freed when it ends:
-''' deskwindows        Collection: window id -> Collection of title, desktop, x, y, w, h, minimized, maximized,
-''' fullscreen. Windows with skip taskbar set, docks (panels) and the desktop are left out
-''' deskactive         id of the active window, "" when none; deskactivetitle its title
-''' deskworkspace      the current workspace, from 0; deskworkspaces how many there are
-''' desktheme          dark or light: the color-scheme the desktop portal reports (org.gnome.desktop.interface
-''' color-scheme) when it is set, else dark when MATE's GTK theme has dark in its name.
-''' deskthemename is that GTK theme. Everything of the gsh desktop follows desktheme
-''' deskevent          the last event, "window_opened 0x03e00007" and so on
-''' deskpid            the process id of deskd
-''' deskstarting       the programs being started, a line each: launch id, name, icon (a tab between). A launcher (the
-''' menu, the panel, the launcher, the desktop) writes a file into
-''' $XDG_RUNTIME_DIR/deskstarting-<segment> (lines: name, icon, menu entry file, command) and moves it
-''' to its id; the program is starting until a window of it appears (its _NET_STARTUP_ID, its
-''' WM_CLASS, else the first new window), StartingTime seconds at most. The root window's
-''' _GSH_STARTING (CARDINAL) counts them: the window manager shows a busy pointer meanwhile
+'''   deskwindows        Collection: window id -> Collection of title, desktop, x, y, w, h, minimized, maximized,
+'''                      fullscreen. Windows with skip taskbar set, docks (panels) and the desktop are left out
+'''   deskactive         id of the active window, "" when none; deskactivetitle its title
+'''   deskworkspace      the current workspace, from 0; deskworkspaces how many there are
+'''   desktheme          dark or light: the color-scheme the desktop portal reports (org.gnome.desktop.interface
+'''                      color-scheme) when it is set, else dark when MATE's GTK theme has dark in its name.
+'''                      deskthemename is that GTK theme. Everything of the gsh desktop follows desktheme
+'''   deskevent          the last event, "window_opened 0x03e00007" and so on
+'''   deskpid            the process id of deskd
+'''   deskstarting       the programs being started, a line each: launch id, name, icon (a tab between). A launcher (the
+'''                      menu, the panel, the launcher, the desktop) writes a file into
+'''                      $XDG_RUNTIME_DIR/deskstarting-<segment> (lines: name, icon, menu entry file, command) and moves
+'''                      it
+'''                      to its id; the program is starting until a window of it appears (its _NET_STARTUP_ID, its
+'''                      WM_CLASS, else the first new window), StartingTime seconds at most. The root window's
+'''                      _GSH_STARTING (CARDINAL) counts them: the window manager shows a busy pointer meanwhile
 ''' Window ids are written the way wmctrl writes them, 0x and 8 hex digits.
 '''
 ''' Events: window_opened, window_closed, window_activated, window_title, window_state (minimized, maximized or
 ''' fullscreen changed), workspace_changed, workspaces_changed, theme_changed. For each, deskd runs
-''' ~/.gshdesktop/handlers/<event> and then ~/.gshdesktop/handlers/any when they exist and are executable, without waiting for them. A
-''' window event passes the window id and title as arguments, a workspace event the number, theme_changed dark or
-''' light and the GTK theme; any gets the event name first. The environment has DESK_EVENT, DESK_WINDOW,
-''' DESK_TITLE, DESK_WORKSPACE and DESK_THEME. A handler can be any program; one written as a Gambas script
+''' ~/.gshdesktop/handlers/<event> and then ~/.gshdesktop/handlers/any when they exist and are executable, without
+''' waiting for them. A window event passes the window id and title as arguments, a workspace event the number,
+''' theme_changed dark or light and the GTK theme; any gets the event name first. The environment has DESK_EVENT,
+''' DESK_WINDOW, DESK_TITLE, DESK_WORKSPACE and DESK_THEME. A handler can be any program; one written as a Gambas script
 ''' (#!/usr/bin/env -S gsh -u --) reads the variables above as shown.
 '''
 ''' The keeper: deskd starts the desktop's programs again when one ends without being stopped: deskicons, deskpanel,
-''' deskmenu, desklaunch, deskscreen, desksettings, deskpolkit and desknotify (Keep/Programs in config/desktop.conf). Each keeps a pid file in $XDG_RUNTIME_DIR; -q, or
-''' a signal, removes it. A program seen running whose pid file is still there with its process gone has crashed or
-''' was killed: started again (env -C $HOME, setsid), with deskd's environment, the session's. Three times in a
-''' minute and deskd gives up on it, with a notification, until it runs again. Every restart is in the log; what the
-''' program printed as it died is there too (its output goes to the log). The panel does the same for deskd.
+''' deskmenu, desklaunch, deskscreen, desksettings, deskpolkit and desknotify (Keep/Programs in config/desktop.conf).
+''' Each keeps a pid file in $XDG_RUNTIME_DIR; -q, or a signal, removes it. A program seen running whose pid file is
+''' still there with its process gone has crashed or was killed: started again (env -C $HOME, setsid), with deskd's
+''' environment, the session's. Three times in a minute and deskd gives up on it, with a notification, until it runs
+''' again. Every restart is in the log; what the program printed as it died is there too (its output goes to the log).
+''' The panel does the same for deskd.
 '''
 ''' The power keys, in place of mate-power-manager (which starts in the MATE session only): deskd holds
 ''' logind's lock on the power, suspend and hibernate keys (systemd-inhibit, so logind does not act on them itself) and

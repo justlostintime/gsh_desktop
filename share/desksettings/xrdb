@@ -3,21 +3,21 @@
 ''' Old X programs (xterm, xcalc, xfontsel, Motif and Athena programs, Tk, Emacs built with the X toolkit) take their
 ''' colours from the X resources, not from GTK. This plugin puts a theme's colours there, as MATE's plugin did, through
 ''' the same templates, and your own resource files after them (so yours win), all merged with xrdb (which runs cpp):
-''' /etc/xrdb/General.ad, then the other /etc/xrdb/*.ad     the templates: BACKGROUND, FOREGROUND... in each
-''' ~/.config/mate/xrdb/*.ad                                your own templates
-''' ~/.Xresources, ~/.Xdefaults                             your own resources
+'''   /etc/xrdb/General.ad, then the other /etc/xrdb/*.ad     the templates: BACKGROUND, FOREGROUND... in each
+'''   ~/.config/mate/xrdb/*.ad                                your own templates
+'''   ~/.Xresources, ~/.Xdefaults                             your own resources
 ''' The colours are the GTK theme's own (bin/deskcolors asks GTK), from the setting xrdb/Theme in desksettings.conf:
-''' mode (the default)   the desktop's colour mode, as every gsh program follows it: dark (Adwaita dark), light
-''' (Adwaita), system (your GTK theme)
-''' a theme name         that theme's colours whatever the mode: Arc-Dark, vimix:dark ("theme:dark" its dark variant)
+'''   mode (the default)   the desktop's colour mode, as every gsh program follows it: dark (Adwaita dark), light
+'''                        (Adwaita), system (your GTK theme)
+'''   a theme name         that theme's colours whatever the mode: Arc-Dark, vimix:dark ("theme:dark" its dark variant)
 ''' It merges again when the colour mode, the GTK theme or one of those files changes (it looks every 2 seconds).
 ''' A change of xrdb/Theme itself takes effect at desksettings -r.
 '''
 ''' While mate-settings-daemon's own xrdb plugin is on, it merges nothing (MATE does).
 '''
 ''' For tests, without merging anything:
-''' desksettings --run xrdb Colours    the theme used and its colours
-''' desksettings --run xrdb Preview    the resources it would merge, as xrdb reads them (xrdb -n)
+'''   desksettings --run xrdb Colours    the theme used and its colours
+'''   desksettings --run xrdb Preview    the resources it would merge, as xrdb reads them (xrdb -n)
 '''
 ''' Needs xrdb and cpp; bin/deskcolors.
 '

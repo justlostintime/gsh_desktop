@@ -5,13 +5,13 @@
 ''' workspace and close.
 '''
 ''' Usage:  desklist [segment]                  open the window list
-''' desklist -m dark|light|system [segment]   set the desktop's colour mode and end
+'''         desklist -m dark|light|system [segment]   set the desktop's colour mode and end
 '''
 ''' Dark by default, whatever the MATE theme is. The mode is the variable deskmode in the desktop's segment, saved in
 ''' its image when deskd ends, so it lasts:
-''' dark     always dark
-''' light    always light
-''' system   the desktop theme as it is (desktheme says if that is dark or light)
+'''   dark     always dark
+'''   light    always light
+'''   system   the desktop theme as it is (desktheme says if that is dark or light)
 ''' The colours come from GTK: desklist runs with GTK_THEME=Adwaita:dark (or Adwaita), so its menus and scroll bars
 ''' are dark too. When the mode changes, desklist starts again with the new colours.
 '''

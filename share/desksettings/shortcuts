@@ -12,7 +12,8 @@
 ''' While mate-settings-daemon's own keybindings plugin is on, it grabs nothing (MATE does; a key has one grabber).
 '''
 ''' For tests, without grabbing anything:
-''' desksettings --run shortcuts List    each shortcut: its key, the keycode and modifiers it is grabbed as, its command
+'''   desksettings --run shortcuts List    each shortcut: its key, the keycode and modifiers it is grabbed as, its
+'''                                        command
 '''
 ''' Needs dconf.
 '

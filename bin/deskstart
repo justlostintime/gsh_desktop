@@ -9,7 +9,7 @@
 ''' stayed blank for two minutes and looked like a crash. Compiled once here, first, the parts start in seconds.
 '''
 ''' Usage:  deskstart [--parts deskwm,deskd,...] [segment]   (desksession runs it; the parts it will start)
-''' deskstart --demo                                  the screen with pretend parts, for a look
+'''         deskstart --demo                                  the screen with pretend parts, for a look
 '''
 ''' The screen shows itself only when the parts are not all running after a second. A click hides it (the parts
 ''' still start). It gives up after 10 minutes and names the parts that did not start.

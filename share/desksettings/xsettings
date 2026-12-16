@@ -10,8 +10,8 @@
 ''' waits, and takes over as soon as the selection is free.
 '''
 ''' For tests, without taking anything over:
-''' desksettings --run xsettings Dump      what the manager running now publishes
-''' desksettings --run xsettings Preview   what this plugin would publish
+'''   desksettings --run xsettings Dump      what the manager running now publishes
+'''   desksettings --run xsettings Preview   what this plugin would publish
 '''
 ''' The format: freedesktop.org's XSETTINGS specification (byte order, serial, count, then each setting: type, name,
 ''' last-change serial, value; everything padded to 4 bytes).

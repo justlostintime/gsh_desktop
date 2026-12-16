@@ -4,30 +4,30 @@
 ''' programs, a button for each window on the current workspace, the workspaces, the system tray and a clock.
 '''
 ''' Usage:  deskpanel [segment]     run the panel
-''' deskpanel -q [segment]  stop it
+'''         deskpanel -q [segment]  stop it
 '''
 ''' Clicks: the gsh logo opens the applications menu (deskmenu, a program of its own); the launcher button opens
-''' desklaunch; the desktop button hides every window to show the desktop, and a second click brings them back; a
-''' pinned program starts it (a right click: start, add to desktop); a window button brings that window to
-''' the front, or minimizes it when it is in front already; a workspace button switches to it. A right click on a
-''' window button: minimize or restore, maximize, close. A right click on an empty part of the panel: its position (top,
-''' bottom, left or right of its screen, only the sides at the edge of the whole desktop), its size, its background
-''' colour (the text is then light or dark to match), the screensaver's settings, the screens' layout (the gsh Settings window's Displays page).
-''' Clicks and the wheel on a tray icon go to its program, which shows its own menu.
+''' desklaunch; the desktop button hides every window to show the desktop, and a second click brings them back; a pinned
+''' program starts it (a right click: start, add to desktop); a window button brings that window to the front, or
+''' minimizes it when it is in front already; a workspace button switches to it. A right click on a window button:
+''' minimize or restore, maximize, close. A right click on an empty part of the panel: its position (top, bottom, left
+''' or right of its screen, only the sides at the edge of the whole desktop), its size, its background colour (the text
+''' is then light or dark to match), the screensaver's settings, the screens' layout (the gsh Settings window's Displays
+''' page). Clicks and the wheel on a tray icon go to its program, which shows its own menu.
 '''
 ''' The network button (when nmcli is there) shows the connection of the default route: wired, Wi-Fi and its signal,
 ''' limited, offline. A click opens every device by kind with Connect or Disconnect, Wi-Fi with its switch and networks
-''' (a new secured one asks its password), mobile broadband, Bluetooth, VPNs, the devices of other programs (shown only),
-''' Airplane mode (every radio off by rfkill, when the computer has radios), the Networking switch and Reset Network (off,
-''' then on again by itself), Network Settings. A right click: Wi-Fi on or off, airplane mode, networking on or off,
-''' reset, settings. It follows every change (nmcli monitor), with a notification when a
-''' connection comes up or goes down (not the members of a bridge, nor the bridges of Docker or libvirt). A saved network
-''' that wants a password again (it changed) asks for it: the panel does what nm-applet did, which can be turned off.
-''' While the internet is not there (limited, a login page, none), NetworkManager is asked to look again every 30 s and
-''' when the pop-up opens: by itself it looks only every few minutes, so the internet came back long before it showed.
-''' The panel then also looks itself: it fetches NetworkManager's check address the ordinary way (curl). NetworkManager
-''' ties its check to one device, which fails where the answer comes back by another (two ports on one network), so it
-''' says "limited" while the internet works; the panel's answer wins: online, a login page, or none.
+''' (a new secured one asks its password), mobile broadband, Bluetooth, VPNs, the devices of other programs (shown
+''' only), Airplane mode (every radio off by rfkill, when the computer has radios), the Networking switch and Reset
+''' Network (off, then on again by itself), Network Settings. A right click: Wi-Fi on or off, airplane mode, networking
+''' on or off, reset, settings. It follows every change (nmcli monitor), with a notification when a connection comes up
+''' or goes down (not the members of a bridge, nor the bridges of Docker or libvirt). A saved network that wants a
+''' password again (it changed) asks for it: the panel does what nm-applet did, which can be turned off. While the
+''' internet is not there (limited, a login page, none), NetworkManager is asked to look again every 30 s and when the
+''' pop-up opens: by itself it looks only every few minutes, so the internet came back long before it showed. The panel
+''' then also looks itself: it fetches NetworkManager's check address the ordinary way (curl). NetworkManager ties its
+''' check to one device, which fails where the answer comes back by another (two ports on one network), so it says
+''' "limited" while the internet works; the panel's answer wins: online, a login page, or none.
 '''
 ''' The sound button (before the tray, when pactl is there: PipeWire or PulseAudio) shows the volume of the default
 ''' output: a click opens the slider, mute and the outputs to choose from; the wheel makes it louder or softer by 5 %,
@@ -40,18 +40,18 @@
 ''' other tray, MATE's notification area included, and the icons of programs that only know it (IBus, the display
 ''' icon of mate-settings-daemon) are embedded in the panel.
 '''
-''' The panel is a dock window: the window manager keeps it above the others, on every workspace, and windows
-''' maximize clear of it (it reserves its height along its side of its screen, the bottom unless moved). It follows what deskd publishes in the
-''' desktop's segment (deskwindows, deskactive, deskworkspace, deskworkspaces) and what the launcher publishes
-''' (desklaunchpinned), and the colour mode (deskmode) as desklist does. Pinning is done in desklaunch.
+''' The panel is a dock window: the window manager keeps it above the others, on every workspace, and windows maximize
+''' clear of it (it reserves its height along its side of its screen, the bottom unless moved). It follows what deskd
+''' publishes in the desktop's segment (deskwindows, deskactive, deskworkspace, deskworkspaces) and what the launcher
+''' publishes (desklaunchpinned), and the colour mode (deskmode) as desklist does. Pinning is done in desklaunch.
 '''
 ''' Settings, ~/.gshdesktop/config/deskpanel.conf:
-''' Panel/Screen      the screen it is on, by its connector (HDMI-A-1, DisplayPort-0...): the panel makes it the
-''' system's primary screen (xrandr --primary) each time it starts. Default: the primary one
-''' Panel/Position    top, bottom, left or right (default bottom); at the left or right it shows icons only
-''' Panel/Height      its size across in pixels: the height at the top or bottom, the width at a side (default 32)
-''' Panel/Background  -1 the desktop's colour mode (default), -2 always the system theme, or a colour (integer)
-''' Clock/Format    the clock's format, Gambas Format() (default "ddd d mmm  hh:nn")
+'''   Panel/Screen      the screen it is on, by its connector (HDMI-A-1, DisplayPort-0...): the panel makes it the
+'''                     system's primary screen (xrandr --primary) each time it starts. Default: the primary one
+'''   Panel/Position    top, bottom, left or right (default bottom); at the left or right it shows icons only
+'''   Panel/Height      its size across in pixels: the height at the top or bottom, the width at a side (default 32)
+'''   Panel/Background  -1 the desktop's colour mode (default), -2 always the system theme, or a colour (integer)
+'''   Clock/Format    the clock's format, Gambas Format() (default "ddd d mmm  hh:nn")
 ''' SIGUSR2 reads the file again (the gsh Settings window sends it after a change).
 '''
 ''' Needs deskd, X11, gb.gtk3, gb.desktop, gb.desktop.x11, gb.dbus, gb.settings and gtk-launch.

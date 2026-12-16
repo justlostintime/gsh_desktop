@@ -1,8 +1,9 @@
 '' troubleshooting: a page of the gsh Settings window (deskprefs): to find out what is wrong with the desktop.
 ''' The desktop's parts (running or not, for how long, their memory, run from the package or from a copy of your own in
 ''' ~/.local/bin, and a Restart button: `<part> -q`, then the part started again as at login), the logs in ~/.gshdesktop
-''' and the archived ones in ~/.gshdesktop/logs-archive (the newest lines, a filter, Copy, Clear; an archive is deleted), the versions (gsh desktop, gsh, Gambas, the system, the screens) and a
-''' report: all of it in one text file on the desktop, to attach to a bug report.
+''' and the archived ones in ~/.gshdesktop/logs-archive (the newest lines, a filter, Copy, Clear; an archive is
+''' deleted), the versions (gsh desktop, gsh, Gambas, the system, the screens) and a report: all of it in one text file
+''' on the desktop, to attach to a bug report.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms

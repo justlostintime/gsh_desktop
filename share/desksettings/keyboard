@@ -1,9 +1,9 @@
 '' keyboard: a desksettings plugin: the keyboard, in place of mate-settings-daemon's keyboard plugin.
 '''
 ''' It sets what MATE's Keyboard preferences hold, from the same settings (so that window keeps working):
-''' org.mate.peripherals-keyboard      key repeat (on, delay, rate), key click and its volume, the bell (on or off,
-''' pitch, duration), Num Lock remembered across logins
-''' org.mate.peripherals-keyboard-xkb.kbd   the layouts (with variants), the model and the options (XKB)
+'''   org.mate.peripherals-keyboard      key repeat (on, delay, rate), key click and its volume, the bell (on or off,
+'''                                      pitch, duration), Num Lock remembered across logins
+'''   org.mate.peripherals-keyboard-xkb.kbd   the layouts (with variants), the model and the options (XKB)
 ''' It follows their changes (gsettings monitor), sets it all again when a keyboard is plugged in (a new keyboard
 ''' starts with the system's defaults), and saves Num Lock's state when it changes, to set it again at the next start.
 ''' An empty layout list or model means the system's own, from /etc/default/keyboard; empty options too.
@@ -11,8 +11,8 @@
 ''' While mate-settings-daemon's own keyboard plugin is on, it sets nothing (MATE does).
 '''
 ''' For tests, without setting anything:
-''' desksettings --run keyboard Current    what the X server has now
-''' desksettings --run keyboard Preview    what this plugin would set (the same lines, to compare)
+'''   desksettings --run keyboard Current    what the X server has now
+'''   desksettings --run keyboard Preview    what this plugin would set (the same lines, to compare)
 '''
 ''' Needs xset and setxkbmap (x11-xserver-utils, x11-xkb-utils).
 '

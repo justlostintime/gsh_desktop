@@ -2,20 +2,20 @@
 '' gsh_assets: the parts of the gsh desktop, listed from an icon in the panel's tray, each opened in an editor.
 '''
 ''' Usage:  gsh_assets [segment]       the icon (one per user and segment); started at login by its startup entry
-''' gsh_assets --show          open the list of the icon that runs (or start one and open it)
-''' gsh_assets -q [segment]    stop it
+'''         gsh_assets --show          open the list of the icon that runs (or start one and open it)
+'''         gsh_assets -q [segment]    stop it
 '''
 ''' A click on the icon opens the list, another closes it; its menu (right click) opens it, starts the icon with the
 ''' desktop or not, and quits. The list has the desktop's programs, the gsh Settings window's pages and desksettings'
 ''' plugins, each with the file in use (installed, or your local copy) and what it is. A double click opens the file in
 ''' an editor (Gambas colours):
-''' Save local copy   your copy, where it is found first: a program in ~/.local/bin (before /usr/bin in your PATH),
-''' a page in ~/.gshdesktop/prefs, a plugin in ~/.gshdesktop/plugins. The installed files are never
-''' changed (they belong to the package); when the desktop was installed by install.sh into
-''' ~/.local/bin, a program saved is that one
-''' Check             compiles the text as it is in the editor and lists the compiler's messages
-''' Use installed     deletes your local copy (asks first)
-''' Restart it        a program that runs: stopped and started again with the file now in use
+'''   Save local copy   your copy, where it is found first: a program in ~/.local/bin (before /usr/bin in your PATH),
+'''                     a page in ~/.gshdesktop/prefs, a plugin in ~/.gshdesktop/plugins. The installed files are never
+'''                     changed (they belong to the package); when the desktop was installed by install.sh into
+'''                     ~/.local/bin, a program saved is that one
+'''   Check             compiles the text as it is in the editor and lists the compiler's messages
+'''   Use installed     deletes your local copy (asks first)
+'''   Restart it        a program that runs: stopped and started again with the file now in use
 ''' A change takes effect when the program starts again, a page when gsh Settings shows it again, a plugin when
 ''' desksettings starts again.
 '''
@@ -380,11 +380,15 @@ Public Sub RowHelp_Click()
     hButton.Text = "Close"
     hButton.Width = hButton.Font.TextWidth("Close") + 32
     hButton.Foreground = Color.ButtonForeground         ' set: gb.gtk3 draws a button's own text dark under the pointer
-    $hHelpWin.Resize(900, 560)
+    ' the help is laid out for a fixed-width font, 116 characters a line: as wide as that, at most the screen
+    $hHelpWin.Resize(Min(Screen.AvailableWidth - 40, $hHelpText.Font.TextWidth(String$(116, "m")) + 60), Min(Screen.AvailableHeight - 60, 700))
   Endif
   $hHelpWin.Title = "Help - " & sName
   $hHelpTitle.Text = sName & ": " & aHelp[0]
   $hHelpText.Text = aHelp[1]
+  While $hHelpText.Text Begins "\n"                     ' the empty ''' line under the summary
+    $hHelpText.Text = Mid($hHelpText.Text, 2)
+  Wend
   $hHelpText.Pos = 0
   $hHelpWin.Show()
   $hHelpWin.Raise()

@@ -9,17 +9,17 @@
 '''
 ''' Its settings, in ~/.gshdesktop/config/desksettings.conf, section [automount], read each time (the gsh Settings
 ''' window's Drives page sets them; MATE's own media-handling settings stay MATE's):
-''' Mount     True    mount drives when they are plugged in
-''' Open      False   and open each one in the default file manager; else the notification's Open button does
-''' AtLogin   True    mount the drives already plugged in at login (no notification)
-''' AtLoginOpen False and open each of those in the default file manager
+'''   Mount     True    mount drives when they are plugged in
+'''   Open      False   and open each one in the default file manager; else the notification's Open button does
+'''   AtLogin   True    mount the drives already plugged in at login (no notification)
+'''   AtLoginOpen False and open each of those in the default file manager
 ''' An encrypted drive (LUKS) is not unlocked: the file manager asks for its passphrase.
 '''
 ''' udisks2 is watched through gb.dbus (its InterfacesAdded signal, its object list at the start); mounting, unmounting
 ''' and powering off run udisksctl as a process, so a slow drive or a password box never holds up desksettings.
 '''
 ''' For tests, nothing mounted:   desksettings --run automount Drives    each file system udisks2 knows, and what
-''' would be done with it
+'''                                                                       would be done with it
 '''
 ''' Needs udisks2 (udisksctl), gio, notify-send, stdbuf.
 '
