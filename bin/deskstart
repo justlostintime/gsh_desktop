@@ -39,6 +39,11 @@ Extern gdk_window_set_override_redirect(hWindow As Pointer, bOn As Boolean) In "
 Extern XMoveResizeWindow(hDisplay As Pointer, iWindow As Long, iX As Integer, iY As Integer, iW As Integer, iH As Integer) As Integer In "libX11:6"
 Extern XRaiseWindow(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
 Extern XFlush(hDisplay As Pointer) As Integer In "libX11:6"
+' its name on the root (_GSH_STARTSCREEN), so the window manager keeps it above the windows it stacks
+Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
+Extern XInternAtom(hDisplay As Pointer, sName As String, bOnlyIfExists As Boolean) As Long In "libX11:6"
+Extern XChangeProperty(hDisplay As Pointer, iWindow As Long, iProperty As Long, iType As Long, iFormat As Integer, iMode As Integer, pData As Pointer, iCount As Integer) As Integer In "libX11:6"
+Extern XDeleteProperty(hDisplay As Pointer, iWindow As Long, iProperty As Long) As Integer In "libX11:6"
 
 ' the parts in the order they show, with their names and icons (the first icon the theme has)
 Private Const Known As String = "deskwm|Window manager|preferences-system-windows,window-new,applications-system;desksettings|Settings|preferences-system,preferences-desktop,applications-system;desknotify|Notifications|preferences-system-notifications,dialog-information;deskpolkit|Password box|dialog-password,system-lock-screen,security-high;deskd|Desktop watcher|utilities-system-monitor,system-run;deskicons|Desktop|user-desktop,desktop,folder;deskscreen|Screensaver|preferences-desktop-screensaver,system-lock-screen;deskpanel|Panel|preferences-desktop,panel,applications-other;deskmenu|Menu|start-here,applications-other;desklaunch|Launcher|system-search,edit-find;gsh_assets|gsh assets|gsh-desktop,applications-development"
@@ -284,6 +289,7 @@ Private Sub Finish()
   $hLook.Stop()
   $hTick.Stop()
   EndSplash()
+  NameScreen(False)
   If $hWin Then $hWin.Close()
   Quit 0
 
@@ -316,6 +322,7 @@ Private Sub ShowScreen()
   pDisplay = gdk_x11_display_get_xdisplay(gdk_display_get_default())
   XMoveResizeWindow(pDisplay, $hWin.Handle, aRect[0], aRect[1], aRect[2], aRect[3])   ' GTK's move does not reach it
   XRaiseWindow(pDisplay, $hWin.Handle)
+  NameScreen(True)
   XFlush(pDisplay)
   EndSplash()
   $iIcon = Max(40, Min(96, CInt(aRect[2] / (Max(6, $aParts.Count) * 1.9))))
@@ -330,11 +337,30 @@ Public Sub Tick_Timer()
 
   If Not $hWin Then Return
   $hArea.Refresh()
-  If CInt(Timer * 20) Mod 20 = 0 Then                   ' now and then on top again: a window mapped since
-    pDisplay = gdk_x11_display_get_xdisplay(gdk_display_get_default())
-    If $sRoot <> CStr(Screen.Width) & "x" & CStr(Screen.Height) Then Follow(pDisplay)
-    XRaiseWindow(pDisplay, $hWin.Handle)
+  pDisplay = gdk_x11_display_get_xdisplay(gdk_display_get_default())
+  If CInt(Timer * 20) Mod 20 = 0 And If $sRoot <> CStr(Screen.Width) & "x" & CStr(Screen.Height) Then Follow(pDisplay)
+  XRaiseWindow(pDisplay, $hWin.Handle)                  ' on top again at each tick: a window mapped since (the window
+                                                        ' manager keeps it on top of what it stacks, by its name)
+
+End
+
+'' The root's _GSH_STARTSCREEN: our window while it shows (the window manager keeps it above all it stacks), or gone
+Private Sub NameScreen(bOn As Boolean)
+
+  Dim pDisplay As Pointer
+  Dim pData As Pointer
+
+  If Not $hWin Then Return
+  pDisplay = gdk_x11_display_get_xdisplay(gdk_display_get_default())
+  If bOn Then
+    pData = Alloc(8)
+    Long@(pData) = $hWin.Handle
+    XChangeProperty(pDisplay, XDefaultRootWindow(pDisplay), XInternAtom(pDisplay, "_GSH_STARTSCREEN", False), 33, 32, 0, pData, 1)   ' WINDOW, replace
+    Free(pData)
+  Else
+    XDeleteProperty(pDisplay, XDefaultRootWindow(pDisplay), XInternAtom(pDisplay, "_GSH_STARTSCREEN", False))
   Endif
+  XFlush(pDisplay)
 
 End
 
@@ -355,6 +381,7 @@ Public Sub Area_MouseDown()
   $bHidden = True
   $hTick.Stop()
   EndSplash()
+  NameScreen(False)
   If $hWin Then $hWin.Close()
   $hWin = Null
   If $fReady Then Finish()

@@ -208,6 +208,7 @@ Private $sModeStamp As String
 Private $cCursors As New Collection
 Private $iBusyCursor As Long                            ' the arrow with a spinner: a program is being started
 Private $bStarting As Boolean                           ' deskd's _GSH_STARTING on the root is above 0
+Private $iStartScreen As Long                           ' deskstart's start-up screen (_GSH_STARTSCREEN): kept above all
 ' the window theme (org.mate.Marco.general theme)
 Private $sThemeName As String
 Private $bThemeRead As Boolean
@@ -531,6 +532,7 @@ Private Sub Setup()
   If $iBusyCursor = 0 Then $iBusyCursor = XCreateFontCursor($pDisplay, 150)   ' no libXcursor or no such cursor: the watch
   XDefineCursor($pDisplay, $iRoot, $cCursors["arrow"])
   StartingChanged()
+  StartScreenChanged()
   ' keys: marco's settings, followed
   XkbSetDetectableAutoRepeat($pDisplay, 1, Alloc(8))    ' a held Alt sends no releases until let go
   $hRegrab = New Timer As "Regrab"
@@ -663,6 +665,7 @@ Private Sub Dispatch(pEv As Pointer)
     Case 18                                             ' UnmapNotify: event, window
       UnmapNotify(Long@(pEv + 32), Long@(pEv + 40), Int@(pEv + 16) <> 0)
     Case 17                                             ' DestroyNotify: window
+      If Long@(pEv + 40) = $iStartScreen Then $iStartScreen = 0
       If $cClients.Exist(CStr(Long@(pEv + 40))) Then Unmanage($cClients[CStr(Long@(pEv + 40))], True)
     Case 28                                             ' PropertyNotify: window, atom, time
       $iTime = Long@(pEv + 48)
@@ -801,6 +804,7 @@ Private Sub PropertyNotify(iWin As Long, iAtom As Long)
 
   If iWin = $iRoot Then
     If iAtom = Atom("_GSH_STARTING") Then StartingChanged()
+    If iAtom = Atom("_GSH_STARTSCREEN") Then StartScreenChanged()
     Return
   Endif
   If Not $cClients.Exist(CStr(iWin)) Then Return
@@ -1674,19 +1678,24 @@ Private Sub Restack()
   Dim sWins As String
   Dim pWins As Pointer
   Dim aIds As New Long[]
-  Dim i As Integer
+  Dim i, iCount As Integer
 
   For iLayer = 0 To 5
     For Each hClient In $aStack
       If Layer(hClient) = iLayer Then aOrder.Add(hClient)
     Next
   Next
+  If $iStartScreen Then                                 ' the start-up screen first: it stays, all the rest go below it
+    sWins = Card64($iStartScreen)
+    Inc iCount
+  Endif
   For i = aOrder.Max DownTo 0                           ' XRestackWindows: top first
     sWins &= Card64(aOrder[i].Frame)
+    Inc iCount
   Next
   If aOrder.Count Then
     pWins = Alloc(sWins)
-    XRestackWindows($pDisplay, pWins, aOrder.Count)
+    XRestackWindows($pDisplay, pWins, iCount)
     Free(pWins)
   Endif
   For Each hClient In aOrder
@@ -2255,6 +2264,24 @@ Private Sub BaseCursor() As Long
 
   If $bStarting And If $iBusyCursor Then Return $iBusyCursor
   Return $cCursors["arrow"]
+
+End
+
+'' deskstart names its start-up screen in the root's _GSH_STARTSCREEN while it shows (an override-redirect window):
+'' every restack keeps it above the windows we stack, so the desktop forms behind it, unseen. A window that is gone
+'' (deskstart ended without taking the name away) is not kept
+Private Sub StartScreenChanged()
+
+  Dim aIds As Long[] = GetLongs($iRoot, Atom("_GSH_STARTSCREEN"))
+  Dim pAttr As Pointer
+
+  $iStartScreen = 0
+  If aIds.Count And If aIds[0] Then
+    pAttr = Alloc(136)
+    If XGetWindowAttributes($pDisplay, aIds[0], pAttr) <> 0 Then $iStartScreen = aIds[0]
+    Free(pAttr)
+  Endif
+  If $iStartScreen Then Restack()
 
 End
 
