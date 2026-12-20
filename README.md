@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.6). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.7). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
@@ -272,7 +272,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   and the desktop window at the bottom; minimize, maximize, fullscreen, workspaces, any number of screens (followed as
   they are plugged in or out), and the standard hints (EWMH, ICCCM) the panel and programs use. A window dragged to
   the top edge of a screen is maximized there, to the left or right edge it takes that half; an outline shows where
-  it goes while it is dragged, and dragging it away gives it its own size back. Keys are marco's own settings
+  it goes while it is dragged, and dragging it away gives it its own size back. A panel on that edge counts as the
+  edge: the outline shows as soon as the pointer reaches it. A dragged window may go under a panel but never out of
+  reach: its title bar stays below a top panel and above a bottom one, and at least 64 pixels of it stay out from
+  under a left or right panel. Keys are marco's own settings
   (`org.mate.Marco`), followed as they change: Alt+Tab with icons, Alt+Space or a right click on the title bar for
   the window menu (only what applies), Alt+F7/Alt+F8 move and size by the arrows, Alt+F4, and the rest of marco's
   list; Alt+F1 opens deskmenu, Alt+F2 desklaunch. Not done: shading, renaming a workspace. Started by the session
