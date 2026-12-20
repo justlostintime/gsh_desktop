@@ -1079,8 +1079,8 @@ Private Sub Extents(hClient As Client)
 
 End
 
-'' A new window's place, when it did not ask for one: over its parent (a dialog), else the middle of the screen with
-'' the pointer, inside the strips docks keep
+'' A new window's place: the one it asked for (USPosition, PPosition), else over its parent (a dialog), else the
+'' middle of the screen with the pointer; inside the strips docks keep
 Private Sub PlaceNew(hClient As Client)
 
   Dim aWork As Integer[]
@@ -1094,13 +1094,13 @@ Private Sub PlaceNew(hClient As Client)
   Free(pHints)
   iFW = hClient.W + hClient.L + hClient.R
   iFH = hClient.H + hClient.T + hClient.B
-  If hClient.Transient And If $cClients.Exist(CStr(hClient.Transient)) Then
+  If bAsked And If (hClient.X <> 0 Or hClient.Y <> 0) Then   ' its own place first, a dialog's too (as marco)
+    aWork = $aWork[MonitorAt(hClient.X + hClient.W \ 2, hClient.Y + hClient.H \ 2)]
+  Else If hClient.Transient And If $cClients.Exist(CStr(hClient.Transient)) Then
     hParent = $cClients[CStr(hClient.Transient)]
     hClient.X = hParent.X + (hParent.W + hParent.L + hParent.R - iFW) \ 2
     hClient.Y = hParent.Y + (hParent.H + hParent.T + hParent.B - iFH) \ 2
     aWork = $aWork[MonitorAt(hParent.X + hParent.W \ 2, hParent.Y + hParent.H \ 2)]
-  Else If bAsked And If (hClient.X <> 0 Or hClient.Y <> 0) Then
-    aWork = $aWork[MonitorAt(hClient.X + hClient.W \ 2, hClient.Y + hClient.H \ 2)]
   Else
     aWork = $aWork[PointerMonitor()]
     hClient.X = aWork[0] + (aWork[2] - iFW) \ 2
