@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.5). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.6). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
@@ -278,7 +278,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   list; Alt+F1 opens deskmenu, Alt+F2 desklaunch. Not done: shading, renaming a workspace. Started by the session
   manager (desksession, or mate-session) as the session's window manager, it registers with it (so the session does
   not wait for it) and lets logging out go on. A window that becomes a dock after it was shown (the panel sets its
-  type and strip just after) is taken again as one. `deskwm --replace` takes over from the window manager running (marco or another deskwm: the old one gives
+  type and strip just after) is taken again as one. A new window goes where it asked to be (a dialog too), else over
+  the window it belongs to (a dialog), else in the middle of the screen with the pointer. A minimized window, or one on
+  another workspace, is unmapped as ICCCM says, and on a restore it is shown before it is told it is no longer
+  minimized, as marco does (Qt programs follow their state from that). `deskwm --replace` takes over from the window manager running (marco or another deskwm: the old one gives
   every window back and ends), `deskwm -q` stops it. The title bar's look is the window theme's (marco's theme setting, the Appearance page's
   Window frames), followed as it changes: its colours (the GTK theme's `wm_bg`, `wm_title`...), the button pictures
   its metacity frame styles draw (active and inactive, normal and maximized, under the pointer and pressed; else its
