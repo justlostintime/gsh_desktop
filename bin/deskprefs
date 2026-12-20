@@ -580,6 +580,7 @@ End
 Public Sub Win_Close()
 
   Finish()
+  Quit 0                                                ' the caught signals' watches would keep it running unseen
 
 End
 
