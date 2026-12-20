@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.8). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.9). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
@@ -298,7 +298,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   plain Xlib and Xft, compiled at install time for the Gambas installed there (the package's postinst into
   `/usr/share/gsh-desktop/desksplash.gambas`, install.sh into `~/.local/share/gsh-desktop`; both need
   gambas3-dev-tools) and run by gbr3. It makes the X name `_NET_SUPPORTED` and keeps its connection, so the GTK
-  programs after it can start on the fresh X server. deskstart ends it once its own screen is up; it also ends by
+  programs after it can start on the fresh X server. Before it shows anything it sets the screen layout the display
+  plugin saved for the screens connected (while the screen is still black), so the start-up screen does not change
+  size in front of the user. deskstart ends it once its own screen is up; it also ends by
   itself when the panel is up, after 5 minutes, or on a click.
 - `bin/desksession` - the gsh desktop's session manager, in place of mate-session (the login screen's "gsh desktop").
   It starts deskstart first and the rest once deskstart says the shared library is ready (or ends, or after 5
