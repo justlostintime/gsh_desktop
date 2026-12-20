@@ -781,6 +781,10 @@ Private Sub UnmapNotify(iEvent As Long, iWin As Long, bSent As Boolean)
   If Not $cClients.Exist(CStr(iWin)) Then Return
   If iEvent <> iWin And If Not (bSent And iEvent = $iRoot) Then Return   ' the unmap of our own reparenting
   hClient = $cClients[CStr(iWin)]
+  If hClient.IgnoreUnmaps > 0 And If Not bSent Then     ' our own unmap of a hidden window
+    hClient.IgnoreUnmaps -= 1
+    Return
+  Endif
   pAttr = Alloc(136)                                    ' still shown: the program hid it and showed it again (Konsole does,
   bMapped = XGetWindowAttributes($pDisplay, iWin, pAttr) <> 0 And Int@(pAttr + 92) <> 0   ' at its start): kept, else
   Free(pAttr)                                           ' it would stay on the screen with no frame, managed by nobody
@@ -853,7 +857,7 @@ Private Sub Manage(iWin As Long, bStarting As Boolean)
 
   Dim hClient As New Client
   Dim pAttr As Pointer = Alloc(136)
-  Dim bViewable As Boolean
+  Dim bViewable, bMapped As Boolean
   Dim aDesk, aState As Long[]
   Dim iState As Long
 
@@ -872,6 +876,7 @@ Private Sub Manage(iWin As Long, bStarting As Boolean)
   hClient.W = Max(1, Int@(pAttr + 8))
   hClient.H = Max(1, Int@(pAttr + 12))
   bViewable = Int@(pAttr + 92) = 2
+  bMapped = Int@(pAttr + 92) <> 0                       ' IsUnviewable too: mapped, its parent not
   Free(pAttr)
   ReadKind(hClient)
   ReadTitle(hClient)
@@ -965,7 +970,7 @@ Private Sub Manage(iWin As Long, bStarting As Boolean)
   Endif
   GrabMoveButtons(hClient)
   GrabClick(hClient)
-  XMapWindow($pDisplay, iWin)
+  hClient.ClientMapped = bMapped                        ' mapped stays mapped through the reparenting; Visibility maps it
   SetLongs(iWin, Atom("_NET_FRAME_EXTENTS"), Atom("CARDINAL"), [CLong(hClient.L), hClient.R, hClient.T, hClient.B])
   SetLongs(iWin, Atom("_NET_WM_ALLOWED_ACTIONS"), Atom("ATOM"), Atoms(["_NET_WM_ACTION_MOVE", "_NET_WM_ACTION_RESIZE", "_NET_WM_ACTION_MINIMIZE", "_NET_WM_ACTION_MAXIMIZE_HORZ", "_NET_WM_ACTION_MAXIMIZE_VERT", "_NET_WM_ACTION_FULLSCREEN", "_NET_WM_ACTION_CHANGE_DESKTOP", "_NET_WM_ACTION_CLOSE", "_NET_WM_ACTION_ABOVE", "_NET_WM_ACTION_BELOW"]))
   WriteDesktop(hClient)
@@ -1417,14 +1422,16 @@ End
 
 Private Sub Restore(hClient As Client)
 
-  If hClient.Iconic Then
-    hClient.Iconic = False
-    SetLongs(hClient.Win, Atom("WM_STATE"), Atom("WM_STATE"), [1, 0])
-    WriteState(hClient)
-  Endif
+  Dim bWasIconic As Boolean = hClient.Iconic
+
+  hClient.Iconic = False
   If hClient.Desktop <> Sticky And If hClient.Desktop <> $iCurrent Then SetDesktop(hClient.Desktop)
   If $bShowingDesktop Then ShowDesktop(False)
   Visibility(hClient)
+  If bWasIconic Then                                    ' mapped first, its state after, as marco: Qt shows a window mapped
+    SetLongs(hClient.Win, Atom("WM_STATE"), Atom("WM_STATE"), [1, 0])   ' while still minimized; told "normal" first,
+    WriteState(hClient)                                 ' a Gambas Qt Form_Show set Minimized again from inside the restore
+  Endif
   Raise(hClient)
   Restack()
   Focus(hClient)
@@ -1715,11 +1722,18 @@ Private Sub Visibility(hClient As Client)
 
   If Not hClient.Framed Then Return
   If Shown(hClient) Then
+    If Not hClient.ClientMapped Then XMapWindow($pDisplay, hClient.Win)
+    hClient.ClientMapped = True
     If Not hClient.FrameMapped Then XMapWindow($pDisplay, hClient.Frame)
     hClient.FrameMapped = True
   Else
     If hClient.FrameMapped Then XUnmapWindow($pDisplay, hClient.Frame)
     hClient.FrameMapped = False
+    If hClient.ClientMapped Then                         ' hidden: the program's window unmapped too, as marco does (Qt
+      hClient.IgnoreUnmaps += 1                         ' follows minimized from it; mapped no more, it minimized itself
+      XUnmapWindow($pDisplay, hClient.Win)              ' again on a restore)
+    Endif
+    hClient.ClientMapped = False
   Endif
 
 End
@@ -4752,6 +4766,8 @@ Class Client
   Public Desktop As Integer
   Public Iconic As Boolean
   Public FrameMapped As Boolean
+  Public ClientMapped As Boolean                        ' the program's window mapped (unmapped while hidden, as ICCCM says)
+  Public IgnoreUnmaps As Integer                        ' our own unmaps of it still to come: not a withdrawal
   Public MaxH As Boolean
   Public MaxV As Boolean
   Public Fullscreen As Boolean
