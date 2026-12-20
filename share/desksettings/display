@@ -373,7 +373,8 @@ Private Sub Folder() As String
 
 End
 
-'' The file of the layout for the screens connected: their connectors, and a hash of the whole fingerprint
+'' The file of the layout for the screens connected: their connectors, and a hash of the whole fingerprint.
+'' Keep in step with desksplash (share/desksplash, SavedLayout): it finds this file the same way at login
 Private Sub LayoutFile(cScreens As Collection) As String
 
   Return Folder() &/ Replace(Names(cScreens), ", ", "+") & "-" & Hash(Fingerprint(cScreens)) & ".sh"
