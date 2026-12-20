@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.9). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.10). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
@@ -127,7 +127,12 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   - Sound: the output and input device, volume, mute, a test sound, event sounds and their theme.
   - Default Programs: web, mail, folders, text, pictures, music, videos, PDF, terminal.
   - Startup Programs: a tick box for each startup entry the gsh desktop would start (unticked: in
-    desksession's `Session/Skip`), Add a program, Remove for your own copies.
+    desksession's `Session/Skip`); a click on a name opens its menu: Allow/Disable, Edit (name, command, comment,
+    start delay, phase, restart, wait for it, start condition, installed program, only in / not in desktops, with
+    help on each field; saved as your copy in `~/.config/autostart`), Undo My Changes, Remove (your own entry is
+    deleted, a system one is marked hidden). Entries for other desktops or with their program missing are shown
+    greyed at the end, still editable. Add a Program... opens the same window: Select... picks an installed program
+    (filter, icons) or any file (Browse Files..., from /usr/bin).
   - Panel: its screen, side, size, background, the clock's format (with seconds if wanted).
   - Menu: its height, width, the programs' width, icon size, the hover delay; which session buttons show.
   - Desktop Icons: the icon size, what dropping files does.
