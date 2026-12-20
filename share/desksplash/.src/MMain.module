@@ -11,6 +11,9 @@
 ' _NET_SUPPORTED, whose name no window manager has made yet). desksplash makes that name, and keeps its connection
 ' until it ends (an X server forgets its names when its last client goes), so the GTK programs after it start.
 '
+' First it sets the screen layout the display plugin saved for the screens connected (while the screen is still
+' black): set later by the plugin, it made the start-up screen change size in front of the user.
+'
 ' It ends by itself when the panel is up (deskstart may have ended without ending it), after 5 minutes, or on a click.
 ' Its pid is in $XDG_RUNTIME_DIR/desksplash.pid.
 '
@@ -89,6 +92,7 @@ Public Sub Main()
   $sPidFile = sRun &/ "desksplash.pid"
   Try File.Save($sPidFile, CStr(Application.Handle))
 
+  SavedLayout()                                         ' the screens' size before anything is shown
   $iScreen = XDefaultScreen($pDisplay)
   $iRoot = XDefaultRootWindow($pDisplay)
   $pVisual = XDefaultVisual($pDisplay, $iScreen)
@@ -224,6 +228,92 @@ Private Sub MakeLogo(iSize As Integer)
     aRows.Add(sRow)
   Next
   $sLogo = aRows.Join("")
+
+End
+
+'' The screen layout the display plugin saved for the screens connected now, set at once: the plugin sets it too, but
+'' only once desksettings is up, and the start-up screen was then seen changing size. The same file and the same
+'' check as the plugin's (share/desksettings/display: connectors and EDID hashes, FNV-1a). Nothing saved, or the
+'' plugin not in desksettings' list: the screens stay as they are
+Private Sub SavedLayout()
+
+  Dim sOut, sLine, sName, sEdid, sFile, sText, sActive As String
+  Dim aParts As New String[]
+  Dim aNames As New String[]
+  Dim aWords, aLines As String[]
+  Dim bConnected, bEdid As Boolean
+
+  sFile = User.Home &/ ".gshdesktop/config/desksettings.conf"
+  If Exist(sFile) Then
+    For Each sLine In Split(File.Load(sFile), "\n")
+      If sLine Begins "[" Then sActive = Trim(sLine)
+      If sActive = "[Plugins]" And If sLine Begins "Active=" Then
+        If Not Split(Replace(Mid(sLine, 8), "\"", ""), ",", "", True).Exist("display") Then Return
+      Endif
+    Next
+  Endif
+
+  Try Exec ["xrandr", "--verbose"] To sOut                ' asks the screens (at login the EDIDs may not be read yet)
+  If Error Or If Not sOut Then Return
+  aLines = Split(sOut, "\n")
+  aLines.Add("")                                        ' the end: the last output is counted
+  For Each sLine In aLines
+    If bEdid Then
+      If sLine Begins "\t\t" And If Trim(sLine) Like "[0-9a-f]*" Then
+        sEdid &= Trim(sLine)
+        Continue
+      Endif
+      bEdid = False
+    Endif
+    If Not sLine Or If (Left(sLine) <> " " And Left(sLine) <> "\t") Then  ' an output starts, or the end
+      If sName And If bConnected Then
+        If sEdid Then
+          aParts.Add(sName & "=" & Hash(sEdid))
+        Else
+          aParts.Add(sName & "=none")
+        Endif
+        aNames.Add(sName)
+      Endif
+      sName = ""
+      If Not sLine Or If sLine Begins "Screen " Then Continue
+      aWords = Split(sLine, " ", "", True)
+      sName = aWords[0]
+      bConnected = aWords.Count > 1 And aWords[1] = "connected"
+      sEdid = ""
+      Continue
+    Endif
+    If Trim(sLine) = "EDID:" Then
+      bEdid = True
+      sEdid = ""
+    Endif
+  Next
+  If aNames.Count = 0 Then Return
+
+  sFile = User.Home &/ ".gshdesktop/config/display" &/ aNames.Sort().Join("+") & "-" & Hash(aParts.Sort().Join(",")) & ".sh"
+  If Not Exist(sFile) Then Return
+  Try sText = File.Load(sFile)
+  For Each sLine In Split(sText, "\n")
+    If sLine Begins "xrandr " Then
+      aWords = ["xrandr"]
+      aWords.Insert(Split(Trim(Mid(sLine, 8)), " ", "", True))
+      Try Exec aWords Wait                              ' xrandr changes only what differs
+      Return
+    Endif
+  Next
+
+End
+
+'' A short hash of a text (FNV-1a, 32 bits), as 8 hex digits: the display plugin's
+Private Sub Hash(sText As String) As String
+
+  Dim iHash As Long = 2166136261
+  Dim i As Integer
+
+  For i = 1 To Len(sText)
+    iHash = iHash Xor Asc(sText, i)
+    iHash = (iHash * 16777619) And &HFFFFFFFF&
+  Next
+  Return LCase(Hex$(iHash, 8))
 
 End
 
