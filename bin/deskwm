@@ -2426,6 +2426,24 @@ Private Sub Drag(hClient As Client, iDir As Integer, iStartX As Integer, iStartY
 
 End
 
+'' A dragged window stays within reach of the pointer where a panel is (only there: other screens' edges stay open):
+'' its title bar below a top panel (as marco) and above a bottom one, and at least 64 pixels of it out from under a
+'' left or right panel. The screen it is on: the one under the middle of its title bar
+Private Sub KeepReachable(hClient As Client, ByRef iX As Integer, ByRef iY As Integer)
+
+  Dim iFW As Integer = hClient.W + hClient.L + hClient.R
+  Dim iTitle As Integer = Max(hClient.T, 24)            ' no title bar: 24 pixels of the window
+  Dim i As Integer = MonitorAt(iX + iFW \ 2, iY + iTitle \ 2)
+  Dim aWork As Integer[] = $aWork[i]
+  Dim aMon As Integer[] = $aMonitors[i]
+
+  If aWork[1] > aMon[1] And If iY < aWork[1] Then iY = aWork[1]
+  If aWork[1] + aWork[3] < aMon[1] + aMon[3] And If iY > aWork[1] + aWork[3] - iTitle Then iY = aWork[1] + aWork[3] - iTitle
+  If aWork[0] > aMon[0] And If iX + iFW < aWork[0] + 64 Then iX = aWork[0] + 64 - iFW
+  If aWork[0] + aWork[2] < aMon[0] + aMon[2] And If iX > aWork[0] + aWork[2] - 64 Then iX = aWork[0] + aWork[2] - 64
+
+End
+
 '' One step of a drag: the window as it was at the start, moved (8) or sized that way (0..7) by iDX, iDY
 Private Sub DragTo(hClient As Client, iDir As Integer, iX0 As Integer, iY0 As Integer, iW0 As Integer, iH0 As Integer, iDX As Integer, iDY As Integer)
 
@@ -2433,14 +2451,12 @@ Private Sub DragTo(hClient As Client, iDir As Integer, iX0 As Integer, iY0 As In
   Dim iY As Integer = iY0
   Dim iW As Integer = iW0
   Dim iH As Integer = iH0
-  Dim i As Integer
 
   If iDir = 8 Then
     iX = iX0 + iDX
     iY = iY0 + iDY
     Snap(hClient, ByRef iX, ByRef iY)
-    i = MonitorAt(iX + (hClient.W + hClient.L + hClient.R) \ 2, iY + Max(hClient.T, 24) \ 2)
-    If $aWork[i][1] > $aMonitors[i][1] And If iY < $aWork[i][1] Then iY = $aWork[i][1]   ' its title bar not under a top panel (as marco)
+    KeepReachable(hClient, ByRef iX, ByRef iY)
     hClient.X = iX
     hClient.Y = iY
     XMoveWindow($pDisplay, hClient.Frame, iX, iY)
