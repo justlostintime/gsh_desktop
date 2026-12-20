@@ -1,11 +1,18 @@
 '' startup: a page of the gsh Settings window (deskprefs): the programs started at login (desksession).
 ''' It
 ''' lists the startup entries (~/.config/autostart first, then each $XDG_CONFIG_DIRS/autostart, /etc/xdg/autostart: one
-''' of a name) that apply to the gsh desktop as desksession reads them (not hidden or turned off, OnlyShowIn/NotShowIn
-''' against GSH, TryExec installed), less the gsh desktop's own parts (gsh-*.desktop). Unticking one adds it to
-''' Session/Skip in ~/.gshdesktop/config/desksession.conf: the gsh desktop does not start it, MATE still does. Add
-''' copies a program's desktop file into ~/.config/autostart; Remove (clicked twice) deletes only such a copy of yours
-''' (one with no entry of the same name elsewhere). Changes count from the next login.
+''' of a name) that are not hidden or turned off, less the gsh desktop's own parts (gsh-*.desktop): those desksession
+''' starts (OnlyShowIn/NotShowIn against GSH, TryExec installed) first. Unticking one adds it to
+''' Session/Skip in ~/.gshdesktop/config/desksession.conf: the gsh desktop does not start it, MATE still does.
+''' Entries for other desktops only, or whose TryExec program is missing, are shown greyed at the end (tick box off),
+''' still editable. A click on a name opens its menu: Allow/Disable (as the tick box), Edit (name, command, comment, start delay,
+''' phase, restart, notify, condition, TryExec, OnlyShowIn/NotShowIn; saved as the user's copy in ~/.config/autostart,
+''' only the changed keys, the startup keys under both their X-MATE- and X-GNOME- names), Undo My Changes (deletes
+''' the user's copy of an entry found elsewhere too), Remove (asks first: deletes an entry that is the user's alone,
+''' else writes the user's copy with Hidden=true: no desktop starts it). Add a Program... opens the same window, empty;
+''' its Select... picks an installed program (a filtered list with icons: its entry is copied, then the window's values
+''' applied) or any file (Browse Files..., from /usr/bin). A new entry gets a file name no autostart folder has yet.
+''' Changes count from the next login.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -13,15 +20,44 @@
 ' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
 ' SPDX-License-Identifier: GPL-2.0-or-later
 
-Use "gb.gtk3", "gb.settings"
+Use "gb.gtk3", "gb.settings", "gb.desktop"
 
+Private Const Gone As String = "\x01"                  ' a key's value when it is taken out ("" would not be kept)
 Private Const SkipDefault As String = "nm-applet.desktop,picom.desktop"   ' as desksession's default
 
 Private $hHost As Object
 Private $bFilling As Boolean
 Private $hList As Panel                                 ' a row for each entry
-Private $hAdd As ComboBox
-Private $aAddFiles As New String[]                      ' the programs offered to Add: their desktop files' paths
+Private $bAdding As Boolean                             ' the edit window adds a new entry
+Private $sBase As String                                ' adding: the program's desktop file it is made from ("" none)
+Private $hPicker As Window                              ' Select...: the installed programs
+Private $hPickFilter As TextBox
+Private $hPickList As ListView
+Private $aProgs As String[]                             ' "name<tab>path<tab>words to filter by", by name
+Private $cProgIcons As New Collection                   ' their icons by path, Null when there is none
+Private $aIconsToLoad As New String[]                   ' the paths shown without an icon yet
+Private $hIconTimer As Timer
+Private $hRefresh As Timer                              ' draws the list again after an action
+Private $sFile As String                                ' the entry the menu or a window is about: its file name
+Private $sPath As String                                ' the file in use
+Private $sMine As String                                ' "mine" (the user's alone), "changed" (the user's copy), ""
+Private $hMenu As Menu
+Private $hAsk As Window                                 ' the box that asks first
+Private $sAction As String                              ' what it asks about
+Private $hEdit As Window                                ' the edit window
+Private $cWas As Collection                             ' its values as shown at first
+Private $hEName As TextBox
+Private $hEExec As TextBox
+Private $hEComment As TextBox
+Private $hEDelay As SpinBox
+Private $hEPhase As ComboBox
+Private $hERestart As CheckBox
+Private $hENotify As CheckBox
+Private $hECondition As TextBox
+Private $hETry As TextBox
+Private $hEOnly As TextBox
+Private $hENot As TextBox
+Private $hEProblem As Label
 
 Public Sub PageName() As String
 
@@ -35,21 +71,15 @@ Public Sub Build(hHost As Object)
   Dim hButton As Button
 
   $hHost = hHost
-  hHost.Heading("Startup Programs", "Programs started when you log in to the gsh desktop, besides the desktop itself. Unticked ones are not started here (MATE still starts its own). A change counts from the next login.")
+  hHost.Heading("Startup Programs", "Programs started when you log in to the gsh desktop, besides the desktop itself. Unticked ones are not started here (MATE still starts its own). Click a name to edit or remove it; greyed ones are not started in this desktop. A change counts from the next login.")
+  hRow = hHost.Row(hHost.Page, "", 0, 34)
+  hButton = New Button(hRow) As "Add"
+  hButton.Text = "Add a Program..."
+  hButton.Width = 160
+  hButton.Foreground = Color.ButtonForeground           ' gb.gtk3 draws a button's own text dark under the pointer
   $hList = New Panel(hHost.Page)
   $hList.Arrangement = Arrange.Vertical
   ShowEntries()
-
-  hHost.Section("Add a program")
-  hRow = hHost.Row(hHost.Page, "", 0)
-  $hAdd = New ComboBox(hRow) As "AddList"
-  $hAdd.ReadOnly = True
-  $hAdd.Expand = True
-  FillPrograms()
-  hButton = New Button(hRow) As "Add"
-  hButton.Text = "Add"
-  hButton.Width = 90
-  hButton.Foreground = Color.ButtonForeground           ' gb.gtk3 draws a button's own text dark under the pointer
 
 End
 
@@ -96,50 +126,52 @@ Catch
 
 End
 
-'' Whether desksession would look at it (its own Skip aside)
-Private Sub Applies(cKeys As Collection) As Boolean
+'' Why desksession would not start it (its own Skip aside): "" it would, "-" not listed at all (not a program,
+'' removed, turned off), else the reason it is shown greyed (another desktop's, its program not installed)
+Private Sub Applies(cKeys As Collection) As String
 
   Dim sName, sTry As String
   Dim bFound As Boolean
 
-  If cKeys["Type"] And If LCase(cKeys["Type"]) <> "application" Then Return False
-  If LCase(cKeys["Hidden"]) = "true" Then Return False
-  If LCase(cKeys["X-MATE-Autostart-enabled"]) = "false" Then Return False
+  If cKeys["Type"] And If LCase(cKeys["Type"]) <> "application" Then Return "-"
+  If LCase(cKeys["Hidden"]) = "true" Then Return "-"
+  If LCase(cKeys["X-MATE-Autostart-enabled"]) = "false" Then Return "-"
   If cKeys["OnlyShowIn"] Then
     For Each sName In Split(cKeys["OnlyShowIn"], ";", "", True)
       If sName = "GSH" Then bFound = True
     Next
-    If Not bFound Then Return False
+    If Not bFound Then Return "only in " & Replace(cKeys["OnlyShowIn"], ";", " ")
   Endif
   If cKeys["NotShowIn"] Then
     For Each sName In Split(cKeys["NotShowIn"], ";", "", True)
-      If sName = "GSH" Then Return False
+      If sName = "GSH" Then Return "not in this desktop"
     Next
   Endif
   sTry = cKeys["TryExec"]
   If sTry Then
     If sTry Begins "/" Then
-      If Not Exist(sTry) Then Return False
+      If Not Exist(sTry) Then Return sTry & " not installed"
     Else If Not System.Find(sTry) Then
-      Return False
+      Return sTry & " not installed"
     Endif
   Endif
-  Return True
+  Return ""
 
 End
 
 Private Sub ShowEntries()
 
   Dim aSeen As New String[]
-  Dim aRows As New String[]                             ' "name<tab>file<tab>path<tab>mine"
+  Dim aRows As New String[]                             ' "name<tab>file<tab>path<tab>mine<tab>comment"
   Dim sDir, sFile, sRow As String
   Dim cKeys As Collection
   Dim aSkip As String[] = Skip()
   Dim hRow As Panel
   Dim hCheck As CheckBox
-  Dim hButton As Button
+  Dim hName, hAbout As Label
   Dim aParts As String[]
-  Dim sMine As String
+  Dim sMine, sWhy, sSort As String
+  Dim iGrey As Integer = Color.Merge(Color.Foreground, Color.Background, 0.45)
 
   $hList.Children.Clear()
   For Each sDir In Dirs()
@@ -149,37 +181,69 @@ Private Sub ShowEntries()
       aSeen.Add(sFile)
       If sFile Begins "gsh-" Then Continue                ' the desktop's own parts
       cKeys = Entry(sDir &/ sFile)
-      If Not Applies(cKeys) Then Continue
+      sWhy = Applies(cKeys)
+      If sWhy = "-" Then Continue
       sMine = ""
-      If sDir = User.Home &/ ".config/autostart" And If Not OtherCopy(sFile) Then sMine = "mine"
-      aRows.Add(cKeys["Name"] & "\t" & sFile & "\t" & sDir &/ sFile & "\t" & sMine & "\t" & cKeys["Comment"])
+      If sDir = User.Home &/ ".config/autostart" Then
+        sMine = "mine"
+        If OtherCopy(sFile) Then sMine = "changed"        ' the user's copy of an entry found elsewhere too
+      Endif
+      sSort = "0"
+      If sWhy Then sSort = "1"                          ' the greyed ones after the others
+      aRows.Add(sSort & cKeys["Name"] & "\t" & sFile & "\t" & sDir &/ sFile & "\t" & sMine & "\t" & cKeys["Comment"] & "\t" & sWhy)
     Next
   Next
   aRows.Sort(gb.IgnoreCase)
   $bFilling = True
   For Each sRow In aRows
-    aParts = Split(sRow, "\t")
+    aParts = Split(Mid(sRow, 2), "\t")
     hRow = New Panel($hList)
     hRow.Arrangement = Arrange.Horizontal
     hRow.Height = 30
-    hCheck = New CheckBox(hRow) As "Entry"
-    hCheck.Text = aParts[0]
-    If Not hCheck.Text Then hCheck.Text = aParts[1]
-    hCheck.Tooltip = aParts[4]
+    hCheck = New CheckBox(hRow) As "Entry"            ' the quick start/stop
+    hCheck.Width = 28
+    hCheck.Tooltip = "Start it at login"
     hCheck.Tag = aParts[1]
-    hCheck.Expand = True
     hCheck.Value = Not aSkip.Exist(aParts[1])
-    If aParts[3] Then
-      hButton = New Button(hRow) As "Remove"
-      hButton.Text = "Remove"
-      hButton.Width = 90
-      hButton.Tag = aParts[2]
-      hButton.Foreground = Color.ButtonForeground
+    If aParts[5] Then                                   ' not started in this desktop: greyed, still editable
+      hCheck.Value = False
+      hCheck.Enabled = False
+      hCheck.Tooltip = "Not started in this desktop: " & aParts[5]
     Endif
+    hName = New Label(hRow) As "Name"                 ' a click: what can be done with it
+    hName.Text = aParts[0]
+    If Not hName.Text Then hName.Text = aParts[1]
+    hName.Tooltip = aParts[4]
+    hName.Tag = [aParts[1], aParts[2], aParts[3], aParts[5]]
+    If aParts[5] Then hName.Foreground = iGrey
+    hName.Expand = True
+    hName.Mouse = Mouse.Pointing
+    hAbout = New Label(hRow) As "Name"
+    hAbout.Text = About(Entry(aParts[2]))
+    If aParts[5] Then hAbout.Text = aParts[5]
+    hAbout.Tag = hName.Tag
+    hAbout.AutoResize = True
+    hAbout.Foreground = iGrey
+    hAbout.Mouse = Mouse.Pointing
   Next
   $bFilling = False
   $hList.Height = aRows.Count * 30
   $hHost.Fit()
+
+End
+
+'' Its start settings that are not the usual, in a few words (delay, phase, restart)
+Private Sub About(cKeys As Collection) As String
+
+  Dim aWords As New String[]
+  Dim sValue As String
+
+  sValue = Key(cKeys, "X-MATE-Autostart-Delay", "X-GNOME-Autostart-Delay")
+  If sValue And If Val(sValue) > 0 Then aWords.Add("after " & sValue & " s")
+  sValue = PhaseName(Key(cKeys, "X-MATE-Autostart-Phase", "X-GNOME-Autostart-Phase"))
+  If sValue <> "Application" Then aWords.Add(LCase(sValue) & " phase")
+  If LCase(Key(cKeys, "X-MATE-AutoRestart", "X-GNOME-AutoRestart")) = "true" Then aWords.Add("restarted")
+  Return aWords.Join(", ")
 
 End
 
@@ -195,24 +259,33 @@ Private Sub OtherCopy(sFile As String) As Boolean
 
 End
 
+'' The first of the keys that has a value, as desksession reads them
+Private Sub Key(cKeys As Collection, ...) As String
+
+  Dim i As Integer
+
+  For i = 0 To Param.Max
+    If cKeys[Param[i]] Then Return cKeys[Param[i]]
+  Next
+  Return ""
+
+End
+
 Private Sub Skip() As String[]
 
   Return Split($hHost.Conf("desksession")["Session/Skip", SkipDefault], ",", "", True)
 
 End
 
-Public Sub Entry_Click()
+Private Sub SetSkip(sFile As String, bSkip As Boolean)
 
-  Dim hCheck As CheckBox = Last
-  Dim aSkip As String[]
+  Dim aSkip As String[] = Skip()
   Dim hConf As Settings
 
-  If $bFilling Then Return
-  aSkip = Skip()
-  If hCheck.Value Then
-    If aSkip.Exist(hCheck.Tag) Then aSkip.Remove(aSkip.Find(hCheck.Tag))
+  If bSkip Then
+    If Not aSkip.Exist(sFile) Then aSkip.Add(sFile)
   Else
-    If Not aSkip.Exist(hCheck.Tag) Then aSkip.Add(hCheck.Tag)
+    If aSkip.Exist(sFile) Then aSkip.Remove(aSkip.Find(sFile))
   Endif
   hConf = $hHost.Conf("desksession")
   hConf["Session/Skip"] = aSkip.Join(",")
@@ -220,31 +293,548 @@ Public Sub Entry_Click()
 
 End
 
-Public Sub Remove_Click()
+Public Sub Entry_Click()
 
-  Dim hButton As Button = Last
+  Dim hCheck As CheckBox = Last
 
-  If hButton.Text = "Remove" Then                       ' asked first: a second click removes it
-    hButton.Text = "Sure?"
-    hButton.Width = 90
-    Return
-  Endif
-  Try Kill hButton.Tag
-  If Error Then $hHost.Problem("startup: cannot remove " & hButton.Tag & ": " & Error.Text)
-  $hHost.Reshow()                                       ' (not here: this button goes with the list)
+  If $bFilling Then Return
+  SetSkip(hCheck.Tag, Not hCheck.Value)
 
 End
 
+'' The list drawn again after the event that asked (its row may be the one that raised it)
+Private Sub Refresh()
+
+  If Not $hRefresh Then $hRefresh = New Timer As "Refresh"
+  $hRefresh.Delay = 10
+  $hRefresh.Restart()
+
+End
+
+Public Sub Refresh_Timer()
+
+  $hRefresh.Stop()
+  ShowEntries()
+
+End
+
+' ---------------------------------------------------------------- the menu of an entry
+
+Public Sub Name_MouseUp()
+
+  Dim hName As Label = Last
+  Dim hItem As Menu
+  Dim bSkipped As Boolean
+  Dim hRow As Panel
+
+  For Each hRow In $hList.Children                      ' the row under the pointer, whatever label raised the event
+    If Mouse.ScreenY >= hRow.ScreenY And If Mouse.ScreenY < hRow.ScreenY + hRow.H Then
+      hName = hRow.Children[1]
+      Break
+    Endif
+  Next
+  $sFile = hName.Tag[0]
+  $sPath = hName.Tag[1]
+  $sMine = hName.Tag[2]
+  bSkipped = Skip().Exist($sFile)
+  If $hMenu Then Try $hMenu.Delete()
+  $hMenu = New Menu(hName.Window, True)
+  If hName.Tag[3] Then
+    ' not started in this desktop: nothing to allow or disable
+  Else If bSkipped Then
+    hItem = New Menu($hMenu) As "Act"
+    hItem.Text = "Allow"
+    hItem.Tag = "allow"
+  Else
+    hItem = New Menu($hMenu) As "Act"
+    hItem.Text = "Disable"
+    hItem.Tag = "disable"
+  Endif
+  hItem = New Menu($hMenu) As "Act"
+  hItem.Text = "Edit..."
+  hItem.Tag = "edit"
+  If $sMine = "changed" Then
+    hItem = New Menu($hMenu) As "Act"
+    hItem.Text = "Undo My Changes"
+    hItem.Tag = "original"
+  Endif
+  hItem = New Menu($hMenu) As "Act"
+  hItem.Text = "Remove..."
+  hItem.Tag = "remove"
+  $hMenu.Popup()
+
+End
+
+Public Sub Act_Click()
+
+  Dim hItem As Menu = Last
+
+  Select Case hItem.Tag
+    Case "allow"
+      SetSkip($sFile, False)
+      Refresh()
+    Case "disable"
+      SetSkip($sFile, True)
+      Refresh()
+    Case "edit"
+      EditEntry()
+    Case "original"
+      Ask("Undo your changes to " & File.Name($sPath) & "?\nThe program's own startup settings are used again.", "Undo", "original")
+    Case "remove"
+      If $sMine = "mine" Then
+        Ask("Remove " & File.Name($sPath) & "?\nYour startup entry is deleted.", "Remove", "delete")
+      Else
+        Ask("Remove " & File.Name($sPath) & "?\nIt is not started at any login, in any desktop. To get it back, delete\n~/.config/autostart/" & $sFile & ".", "Remove", "hide")
+      Endif
+  End Select
+
+End
+
+' ---------------------------------------------------------------- asking first
+
+Private Sub Ask(sText As String, sButton As String, sAction As String)
+
+  Dim hLabel As Label
+  Dim hRow, hSpring As Panel
+  Dim hButton As Button
+
+  If $hAsk Then Try $hAsk.Delete()
+  $sAction = sAction
+  $hAsk = New Window As "Ask"
+  $hAsk.Title = sButton
+  $hAsk.Arrangement = Arrange.Vertical
+  $hAsk.Margin = True
+  $hAsk.Spacing = True
+  $hAsk.Resizable = False
+  $hAsk.Stacking = Window.Above
+  hLabel = New Label($hAsk)
+  hLabel.Text = sText
+  hLabel.Expand = True
+  hRow = New Panel($hAsk)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 34
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  hButton = New Button(hRow) As "AskCancel"
+  hButton.Text = "Cancel"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground           ' gb.gtk3 draws a button's own text dark under the pointer
+  hButton.Cancel = True
+  hButton = New Button(hRow) As "AskDo"
+  hButton.Text = sButton
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground
+  $hAsk.Resize(460, hLabel.Font.TextHeight(sText) + 80)
+  $hAsk.Show()
+  $hAsk.Center()
+
+End
+
+Public Sub AskCancel_Click()
+
+  $hAsk.Close()
+
+End
+
+Public Sub AskDo_Click()
+
+  Dim cSet As New Collection(gb.Binary)
+
+  $hAsk.Close()
+  Select Case $sAction
+    Case "delete", "original"
+      Try Kill $sPath
+      If Error Then $hHost.Problem("startup: cannot remove " & $sPath & ": " & Error.Text)
+    Case "hide"
+      cSet["Hidden"] = "true"
+      WriteText(File.Load($sPath), $sFile, cSet)
+  End Select
+  Refresh()
+
+End
+
+' ---------------------------------------------------------------- editing one
+
+'' The phases desksession knows, as shown
+Private Sub PhaseName(sPhase As String) As String
+
+  Select Case sPhase
+    Case "EarlyInitialization", "PreDisplayServer", "Initialization"
+      Return "Initialization"
+    Case "WindowManager"
+      Return "Window Manager"
+    Case "Panel"
+      Return "Panel"
+    Case "Desktop"
+      Return "Desktop"
+  End Select
+  Return "Application"
+
+End
+
+'' A row of the edit window: a label, then the control put in it
+Private Sub EditRow(hParent As Panel, sLabel As String, sTip As String) As Panel
+
+  Dim hRow As Panel = $hHost.Row(hParent, sLabel, 170, 30)
+
+  If sLabel Then hRow.Children[0].Tooltip = sTip        ' the help shows over the label too
+  Return hRow
+
+End
+
+Private Sub EditText(hParent As Panel, sLabel As String, sValue As String, sTip As String) As TextBox
+
+  Dim hText As TextBox
+
+  hText = New TextBox(EditRow(hParent, sLabel, sTip))
+  hText.Expand = True
+  hText.Text = sValue
+  hText.Tooltip = sTip
+  Return hText
+
+End
+
+Private Sub EditEntry(Optional bAdd As Boolean)
+
+  Dim cKeys As Collection
+  Dim hInner, hRow, hSpring As Panel
+  Dim hButton As Button
+  Dim hLabel As Label
+  Dim sTip As String
+  Dim aPhases As String[] = ["Initialization", "Window Manager", "Panel", "Desktop", "Application"]
+
+  $bAdding = bAdd
+  $sBase = ""
+  If bAdd Then
+    cKeys = New Collection
+  Else
+    cKeys = Entry($sPath)
+  Endif
+  If $hEdit Then Try $hEdit.Delete()
+  $cWas = New Collection(gb.Binary)
+  $hEdit = New Window As "Edit"
+  If bAdd Then
+    $hEdit.Title = "Add a startup program"
+  Else
+    $hEdit.Title = "Startup: " & cKeys["Name"]
+  Endif
+  $hEdit.Arrangement = Arrange.Fill
+  $hEdit.Stacking = Window.Above
+  hInner = New Panel($hEdit)
+  hInner.Arrangement = Arrange.Vertical
+  hInner.Margin = True
+  hInner.Spacing = True
+
+  $hEName = EditText(hInner, "Name", cKeys["Name"], "The name shown in this list.\nExample: Sticky Notes")
+  sTip = "The command line it is started with: the program, then its arguments. Quote an argument with spaces in \"double quotes\".\nExample: xpad --hide\nIt must not be empty."
+  If bAdd Then sTip &= "\nSelect... picks an installed program (its name, comment and settings come with it) or any file."
+  $hEExec = EditText(hInner, "Command", cKeys["Exec"], sTip)
+  If bAdd Then                                          ' Select... between the label and the command
+    hButton = New Button($hEExec.Parent) As "Select"
+    hButton.Text = "Select..."
+    hButton.Width = 90
+    hButton.Foreground = Color.ButtonForeground
+    hButton.Tooltip = "Pick an installed program, or browse for any program or script"
+    hLabel = $hEExec.Parent.Children[0]                 ' label, command, button -> label, button, command
+    hButton.Lower()
+    hLabel.Lower()
+  Endif
+  $hEComment = EditText(hInner, "Comment", cKeys["Comment"], "What it is: shown when the pointer rests on its name in this list.\nExample: Keeps your notes on the desktop")
+
+  hRow = EditRow(hInner, "Start delay", sTip)
+  $hEDelay = New SpinBox(hRow)
+  $hEDelay.MinValue = 0
+  $hEDelay.MaxValue = 3600
+  $hEDelay.Width = 110
+  Try $hEDelay.Value = CInt(Round(Val(Key(cKeys, "X-MATE-Autostart-Delay", "X-GNOME-Autostart-Delay"))))
+  hLabel = New Label(hRow)
+  hLabel.Text = "seconds after its phase begins"
+  hLabel.Expand = True
+
+  sTip = "How long to wait, once its phase has begun, before starting it. Spreads the load at login, or lets something it needs start first.\nExample: 10 starts it 10 seconds into the Application phase.\n0: at once."
+  hRow.Children[0].Tooltip = sTip
+  $hEDelay.Tooltip = sTip
+  hLabel.Tooltip = sTip
+
+  sTip = "The session starts programs in phases, in this order: Initialization (services others need, e.g. the accessibility bus), Window Manager, Panel, Desktop, then Application. Each phase waits for the programs that tell the session they have started.\nMost programs belong in Application."
+  hRow = EditRow(hInner, "Phase", sTip)
+  $hEPhase = New ComboBox(hRow)
+  $hEPhase.ReadOnly = True
+  $hEPhase.List = aPhases
+  $hEPhase.Width = 200
+  $hEPhase.Index = aPhases.Find(PhaseName(Key(cKeys, "X-MATE-Autostart-Phase", "X-GNOME-Autostart-Phase")))
+  $hEPhase.Tooltip = sTip
+
+  hRow = EditRow(hInner, "", "")
+  $hERestart = New CheckBox(hRow)
+  $hERestart.Text = "Start it again if it ends"
+  $hERestart.Expand = True
+  $hERestart.Tooltip = "If it ends or crashes during the session, the session starts it again.\nFor programs that must always run, e.g. a tray applet. Not for programs you close yourself."
+  $hERestart.Value = LCase(Key(cKeys, "X-MATE-AutoRestart", "X-GNOME-AutoRestart")) = "true"
+
+  hRow = EditRow(hInner, "", "")
+  $hENotify = New CheckBox(hRow)
+  $hENotify.Text = "Wait for it to tell the session it has started"
+  $hENotify.Expand = True
+  $hENotify.Tooltip = "Only for programs that register with the session manager when they are ready (most do not). The next phase waits for it, at most 10 seconds.\nLeave it off unless the program's own entry had it."
+  $hENotify.Value = LCase(Key(cKeys, "X-MATE-Autostart-Notify", "X-GNOME-Autostart-Notify")) = "true"
+
+  $hECondition = EditText(hInner, "Start only if", Key(cKeys, "AutostartCondition", "X-MATE-AutostartCondition", "X-GNOME-AutostartCondition"), "A test made at each login; it starts only when the test passes. One of:\n  GSettings schema key - when that setting is true\n      e.g. GSettings org.gnome.desktop.a11y.applications screen-reader-enabled\n  if-exists file - when ~/.config/file exists\n      e.g. if-exists myapp-autostart  (create ~/.config/myapp-autostart to turn it on)\n  unless-exists file - when ~/.config/file does not exist\n      e.g. unless-exists myapp-no-autostart\nEmpty: always.")
+  $hETry = EditText(hInner, "Installed program", cKeys["TryExec"], "It starts only if this program is installed: a name looked up in the PATH, or a full path.\nExample: picom  or  /usr/bin/picom\nEmpty: no check.\nWhen the program is missing, the entry is shown greyed in this list.")
+  $hEOnly = EditText(hInner, "Only in desktops", cKeys["OnlyShowIn"], "It starts only in these desktops: names with ; between them. This desktop is GSH; others: MATE, GNOME, KDE, XFCE, Unity.\nExample: GSH;MATE;\nEmpty: in any desktop.\nWithout GSH here, the entry is shown greyed in this list.")
+  $hENot = EditText(hInner, "Not in desktops", cKeys["NotShowIn"], "It starts in every desktop but these: names with ; between them. This desktop is GSH.\nExample: KDE;GNOME;\nEmpty: no desktop left out.\nWith GSH here, the entry is shown greyed in this list.")
+
+  If bAdd Then                                          ' adding: every field is written
+    For Each sTip In ["Name", "Exec", "Comment", "Delay", "Phase", "Restart", "Notify", "Condition", "TryExec", "OnlyShowIn", "NotShowIn"]
+      $cWas[sTip] = "\x02"
+    Next
+  Else
+  $cWas["Name"] = $hEName.Text
+  $cWas["Exec"] = $hEExec.Text
+  $cWas["Comment"] = $hEComment.Text
+  $cWas["Delay"] = CStr($hEDelay.Value)
+  $cWas["Phase"] = $hEPhase.Text
+  $cWas["Restart"] = CStr($hERestart.Value)
+  $cWas["Notify"] = CStr($hENotify.Value)
+  $cWas["Condition"] = $hECondition.Text
+  $cWas["TryExec"] = $hETry.Text
+  $cWas["OnlyShowIn"] = $hEOnly.Text
+  $cWas["NotShowIn"] = $hENot.Text
+  Endif
+
+  $hEProblem = New Label(hInner)
+  $hEProblem.Height = 24
+  $hEProblem.Foreground = &HE07070
+  hRow = New Panel(hInner)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 34
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  hButton = New Button(hRow) As "EditCancel"
+  hButton.Text = "Cancel"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground
+  hButton.Cancel = True
+  hButton = New Button(hRow) As "EditSave"
+  hButton.Text = "Save"
+  If bAdd Then hButton.Text = "Add"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground
+  $hEdit.Resize(620, 12 * 36 + 60)
+  $hEdit.Show()
+  $hEdit.Center()
+
+End
+
+Public Sub EditCancel_Click()
+
+  $hEdit.Close()
+
+End
+
+'' Only what was changed is written; a key set to "" is taken out. The startup keys under both their names.
+Public Sub EditSave_Click()
+
+  Dim cSet As New Collection(gb.Binary)
+  Dim sValue, sPhase As String
+
+  If Not Trim($hEExec.Text) Then
+    $hEProblem.Text = "It needs a command."
+    Return
+  Endif
+  If $bAdding And If Not Trim($hEName.Text) Then
+    $hEProblem.Text = "It needs a name."
+    Return
+  Endif
+  If $hEName.Text <> $cWas["Name"] Then cSet["Name"] = Kept($hEName.Text)
+  If $hEExec.Text <> $cWas["Exec"] Then cSet["Exec"] = Kept($hEExec.Text)
+  If $hEComment.Text <> $cWas["Comment"] Then cSet["Comment"] = Kept($hEComment.Text)
+  If CStr($hEDelay.Value) <> $cWas["Delay"] Then
+    sValue = Gone
+    If $hEDelay.Value > 0 Then sValue = CStr($hEDelay.Value)
+    cSet["X-MATE-Autostart-Delay"] = sValue
+    cSet["X-GNOME-Autostart-Delay"] = sValue
+  Endif
+  If $hEPhase.Text <> $cWas["Phase"] Then
+    sPhase = Replace($hEPhase.Text, " ", "")
+    If sPhase = "Application" Then sPhase = Gone
+    cSet["X-MATE-Autostart-Phase"] = sPhase
+    cSet["X-GNOME-Autostart-Phase"] = sPhase
+  Endif
+  If CStr($hERestart.Value) <> $cWas["Restart"] Then
+    sValue = Gone
+    If $hERestart.Value Then sValue = "true"
+    cSet["X-MATE-AutoRestart"] = sValue
+    cSet["X-GNOME-AutoRestart"] = sValue
+  Endif
+  If CStr($hENotify.Value) <> $cWas["Notify"] Then
+    sValue = Gone
+    If $hENotify.Value Then sValue = "true"
+    cSet["X-MATE-Autostart-Notify"] = sValue
+    cSet["X-GNOME-Autostart-Notify"] = sValue
+  Endif
+  If $hECondition.Text <> $cWas["Condition"] Then
+    sValue = Kept($hECondition.Text)
+    cSet["AutostartCondition"] = sValue
+    cSet["X-MATE-AutostartCondition"] = sValue
+    cSet["X-GNOME-AutostartCondition"] = sValue
+  Endif
+  If $hETry.Text <> $cWas["TryExec"] Then cSet["TryExec"] = Kept($hETry.Text)
+  If $hEOnly.Text <> $cWas["OnlyShowIn"] Then cSet["OnlyShowIn"] = Kept($hEOnly.Text)
+  If $hENot.Text <> $cWas["NotShowIn"] Then cSet["NotShowIn"] = Kept($hENot.Text)
+  If $bAdding Then
+    $sFile = NewFileName()
+    If $sBase Then
+      sValue = WriteText(File.Load($sBase), $sFile, cSet)
+    Else
+      sValue = WriteText("[Desktop Entry]\nType=Application\n", $sFile, cSet)
+    Endif
+  Else If cSet.Count > 0 Then
+    sValue = WriteText(File.Load($sPath), $sFile, cSet)
+  Else
+    sValue = "ok"
+  Endif
+  If Not sValue Then
+    $hEProblem.Text = "Cannot write ~/.config/autostart/" & $sFile & ": see the log."
+    Return
+  Endif
+  $hEdit.Close()
+  Refresh()
+
+End
+
+'' A text as written: trimmed, Gone when empty
+Private Sub Kept(sText As String) As String
+
+  If Trim(sText) Then Return Trim(sText)
+  Return Gone
+
+End
+
+'' Writes an entry's text, its [Desktop Entry] keys changed as cSet says, as ~/.config/autostart/<sName> (a changed
+'' Name or Comment loses its translations, else they would still be shown). The path when written, else "".
+Private Sub WriteText(sText As String, sName As String, cSet As Collection) As String
+
+  Dim sTo As String = User.Home &/ ".config/autostart" &/ sName
+  Dim aOut As New String[]
+  Dim cDone As New Collection(gb.Binary)
+  Dim sLine, sKey, sBase As String
+  Dim bIn, bWasIn As Boolean
+  Dim i As Integer
+
+  For Each sLine In Split(sText, "\n")
+    If Trim(sLine) Begins "[" Then
+      If bIn Then                                       ' the group ends: the keys it did not have
+        AddRest(aOut, cSet, cDone)
+        aOut.Add("")
+      Endif
+      bIn = Trim(sLine) = "[Desktop Entry]"
+      If bIn Then bWasIn = True
+      aOut.Add(sLine)
+      Continue
+    Endif
+    i = InStr(sLine, "=")
+    If bIn And If i > 1 And If Not (Trim(sLine) Begins "#") Then
+      sKey = Trim(Left(sLine, i - 1))
+      sBase = sKey
+      If InStr(sKey, "[") Then sBase = Left(sKey, InStr(sKey, "[") - 1)
+      If cSet.Exist(sKey) Then
+        If Not cDone.Exist(sKey) And If cSet[sKey] <> Gone Then aOut.Add(sKey & "=" & cSet[sKey])
+        cDone[sKey] = True
+        Continue
+      Endif
+      If sBase <> sKey And If cSet.Exist(sBase) Then
+        If sBase = "Name" Or If sBase = "Comment" Then Continue   ' its translations
+      Endif
+    Endif
+    aOut.Add(sLine)
+  Next
+  If bIn Then
+    AddRest(aOut, cSet, cDone)
+    aOut.Add("")
+  Endif
+  If Not bWasIn Then Return ""
+  If Not IsDir(File.Dir(sTo)) Then Mkdir File.Dir(sTo)
+  File.Save(sTo, aOut.Join("\n"))
+  Return sTo
+
+Catch
+  $hHost.Problem("startup: cannot write " & sTo & ": " & Error.Text)
+  Return ""
+
+End
+
+Private Sub AddRest(aOut As String[], cSet As Collection, cDone As Collection)
+
+  Dim sValue As String
+
+  While aOut.Count > 0                                  ' after the group's last line, not its empty ones
+    If Trim(aOut[aOut.Count - 1]) Then Break
+    aOut.Remove(aOut.Count - 1)
+  Wend
+  For Each sValue In cSet
+    If cDone.Exist(cSet.Key) Then Continue
+    cDone[cSet.Key] = True
+    If sValue <> Gone Then aOut.Add(cSet.Key & "=" & sValue)
+  Next
+
+End
+
+
 ' ---------------------------------------------------------------- adding one
 
-'' The programs installed (shown in menus), by name
-Private Sub FillPrograms()
+Public Sub Add_Click()
+
+  $sFile = ""
+  $sPath = ""
+  $sMine = ""
+  EditEntry(True)
+
+End
+
+'' A file name for the new entry, of no entry yet in any autostart folder: the program's own, else from the name
+Private Sub NewFileName() As String
+
+  Dim sStem, sName, sDir, c As String
+  Dim i, n As Integer
+
+  If $sBase Then
+    sStem = File.BaseName($sBase)
+  Else
+    For i = 1 To Len(Trim($hEName.Text))
+      c = LCase(Mid(Trim($hEName.Text), i, 1))
+      If (c >= "a" And c <= "z") Or (c >= "0" And c <= "9") Or c = "." Or c = "_" Then
+        sStem &= c
+      Else If Not (sStem Ends "-") Then
+        sStem &= "-"
+      Endif
+    Next
+    If sStem Ends "-" Then sStem = Left(sStem, -1)
+    If Not sStem Then sStem = "startup"
+  Endif
+  n = 1
+  Do
+    sName = sStem & ".desktop"
+    If n > 1 Then sName = sStem & "-" & CStr(n) & ".desktop"
+    For Each sDir In Dirs()
+      If Exist(sDir &/ sName) Then Break
+      sDir = ""
+    Next
+    If Not sDir Then Return sName
+    Inc n
+  Loop
+
+End
+
+'' The installed programs (shown in menus), by name: "name<tab>desktop file<tab>lower-case words to filter by"
+Private Sub Programs() As String[]
 
   Dim aRows As New String[]
   Dim aSeen As New String[]
-  Dim sData, sDir, sFile, sRow As String
+  Dim sData, sDir, sFile As String
   Dim cKeys As Collection
-  Dim aNames As New String[]
   Dim aDirs As String[]
 
   sData = Env["XDG_DATA_DIRS"]
@@ -258,35 +848,222 @@ Private Sub FillPrograms()
       If aSeen.Exist(sFile) Then Continue
       aSeen.Add(sFile)
       cKeys = Entry(sDir &/ sFile)
-      If LCase(cKeys["NoDisplay"]) = "true" Or If LCase(cKeys["Hidden"]) = "true" Or If Not cKeys["Name"] Then Continue
+      If LCase(cKeys["NoDisplay"]) = "true" Or If LCase(cKeys["Hidden"]) = "true" Or If Not cKeys["Name"] Or If Not cKeys["Exec"] Then Continue
       If cKeys["Type"] And If cKeys["Type"] <> "Application" Then Continue
-      aRows.Add(cKeys["Name"] & "\t" & sDir &/ sFile)
+      aRows.Add(cKeys["Name"] & "\t" & sDir &/ sFile & "\t" & LCase(cKeys["Name"] & " " & cKeys["GenericName"] & " " & cKeys["Comment"] & " " & cKeys["Exec"] & " " & cKeys["Keywords"]))
     Next
   Next
   aRows.Sort(gb.IgnoreCase)
-  For Each sRow In aRows
-    aNames.Add(Split(sRow, "\t")[0])
-    $aAddFiles.Add(Split(sRow, "\t")[1])
-  Next
-  $hAdd.List = aNames
-  $hAdd.Index = -1
+  Return aRows
 
 End
 
-Public Sub Add_Click()
+'' Select...: the installed programs with a filter, and Browse Files... for anything else
+Public Sub Select_Click()
 
-  Dim sFrom, sTo As String
+  Dim hRow, hSpring As Panel
+  Dim hButton As Button
 
-  If $hAdd.Index < 0 Then Return
-  sFrom = $aAddFiles[$hAdd.Index]
-  sTo = User.Home &/ ".config/autostart" &/ File.Name(sFrom)
-  If Exist(sTo) Then Return
-  If Not IsDir(File.Dir(sTo)) Then Try Mkdir File.Dir(sTo)
-  Try Copy sFrom To sTo
-  If Error Then
-    $hHost.Problem("startup: cannot add " & sFrom & ": " & Error.Text)
+  If $hPicker Then Try $hPicker.Delete()
+  If Not $aProgs Then $aProgs = Programs()
+  $hPicker = New Window As "Picker"
+  $hPicker.Title = "Select a program"
+  $hPicker.Arrangement = Arrange.Vertical
+  $hPicker.Margin = True
+  $hPicker.Spacing = True
+  $hPicker.Stacking = Window.Above
+  $hPickFilter = New TextBox($hPicker) As "PickFilter"
+  $hPickFilter.Height = 30
+  $hPickFilter.Placeholder = "Type to filter: name, comment or command"
+  $hPickList = New ListView($hPicker) As "PickList"
+  $hPickList.Expand = True
+  hRow = New Panel($hPicker)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 34
+  hButton = New Button(hRow) As "Browse"
+  hButton.Text = "Browse Files..."
+  hButton.Width = 130
+  hButton.Foreground = Color.ButtonForeground
+  hButton.Tooltip = "Any program or script: starts in /usr/bin"
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  hButton = New Button(hRow) As "PickCancel"
+  hButton.Text = "Cancel"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground
+  hButton.Cancel = True
+  hButton = New Button(hRow) As "PickUse"
+  hButton.Text = "Select"
+  hButton.Width = 100
+  hButton.Foreground = Color.ButtonForeground
+  FillPicker()
+  $hPicker.Resize(480, 560)
+  $hPicker.Show()
+  $hPicker.Center()
+  $hPickFilter.SetFocus()
+
+End
+
+'' The programs matching the filter; icons come a few at a time
+Private Sub FillPicker()
+
+  Dim sRow, sWord As String
+  Dim aParts As String[]
+  Dim aWords As String[] = Split(LCase(Trim($hPickFilter.Text)), " ", "", True)
+  Dim bShow As Boolean
+
+  $hPickList.Clear()
+  $aIconsToLoad.Clear()
+  For Each sRow In $aProgs
+    aParts = Split(sRow, "\t")
+    bShow = True
+    For Each sWord In aWords                            ' every word typed is somewhere in it
+      If Not InStr(aParts[2], sWord) Then
+        bShow = False
+        Break
+      Endif
+    Next
+    If Not bShow Then Continue
+    If $cProgIcons.Exist(aParts[1]) Then
+      $hPickList.Add(aParts[1], aParts[0], $cProgIcons[aParts[1]])
+    Else
+      $hPickList.Add(aParts[1], aParts[0])
+      $aIconsToLoad.Add(aParts[1])
+    Endif
+  Next
+  If $aIconsToLoad.Count > 0 Then
+    If Not $hIconTimer Then $hIconTimer = New Timer As "PickIcons"
+    $hIconTimer.Delay = 20
+    $hIconTimer.Start()
+  Endif
+
+End
+
+Public Sub PickIcons_Timer()
+
+  Dim sPath As String
+  Dim hImage As Image
+  Dim hDesktop As DesktopFile
+  Dim i As Integer
+
+  If Not $hPicker Then
+    $hIconTimer.Stop()
     Return
   Endif
-  ShowEntries()
+  For i = 1 To 15
+    If $aIconsToLoad.Count = 0 Then
+      $hIconTimer.Stop()
+      Return
+    Endif
+    sPath = $aIconsToLoad[0]
+    $aIconsToLoad.Remove(0)
+    hImage = Null
+    Try hDesktop = New DesktopFile(sPath)
+    If hDesktop Then Try hImage = hDesktop.GetIcon(22)
+    If hImage Then
+      If hImage.W <> 22 Or hImage.H <> 22 Then hImage = hImage.Stretch(22, 22)
+      $cProgIcons[sPath] = hImage.Picture
+      Try $hPickList[sPath].Picture = hImage.Picture
+    Else
+      $cProgIcons[sPath] = Null
+    Endif
+  Next
+
+End
+
+Public Sub PickFilter_Change()
+
+  FillPicker()
+
+End
+
+Public Sub PickFilter_Activate()                          ' Enter: the first one shown, when nothing is picked
+
+  If Not $hPickList.Key Then
+    If $hPickList.MoveFirst() Then Return               ' (True: none shown)
+    $hPickList.Item.Selected = True
+  Endif
+  PickUse_Click()
+
+End
+
+Public Sub PickList_Activate()
+
+  PickUse_Click()
+
+End
+
+Public Sub PickCancel_Click()
+
+  $hPicker.Close()
+
+End
+
+Public Sub Picker_Close()
+
+  $hPicker = Null
+
+End
+
+'' The program picked: its command (field codes left out), name, comment and the start settings of its entry
+Public Sub PickUse_Click()
+
+  Dim cKeys As Collection
+  Dim sKey As String
+
+  sKey = $hPickList.Key
+  If Not sKey Then Return
+  cKeys = Entry(sKey)
+  $sBase = sKey
+  $hEExec.Text = Commandline(cKeys["Exec"])
+  $hEName.Text = cKeys["Name"]
+  $hEComment.Text = cKeys["Comment"]
+  $hETry.Text = cKeys["TryExec"]
+  $hEOnly.Text = cKeys["OnlyShowIn"]
+  $hENot.Text = cKeys["NotShowIn"]
+  $cWas["Name"] = $hEName.Text                          ' as its entry has them: written only when changed (its translations stay)
+  $cWas["Comment"] = $hEComment.Text
+  $hEProblem.Text = ""
+  $hPicker.Close()
+  $hPicker = Null
+
+End
+
+'' An Exec line without its field codes (%f %F %u %U %i %c %k: a startup entry is given no files)
+Private Sub Commandline(sExec As String) As String
+
+  Dim sCode As String
+
+  For Each sCode In ["%f", "%F", "%u", "%U", "%i", "%c", "%k"]
+    sExec = Replace(sExec, " " & sCode, "")
+    sExec = Replace(sExec, sCode, "")
+  Next
+  Return Trim(sExec)
+
+End
+
+Public Sub Browse_Click()
+
+  Dim sPath As String
+
+  Dialog.Title = "Select a program or script"
+  Dialog.Path = "/usr/bin/"
+  If Dialog.OpenFile() Then Return                      ' (True: cancelled)
+  sPath = Dialog.Path
+  If InStr(sPath, " ") Then sPath = "\"" & sPath & "\""
+  $sBase = ""
+  $hEExec.Text = sPath
+  $hEName.Text = File.Name(Dialog.Path)
+  $hEComment.Text = ""
+  $hETry.Text = ""
+  $hEOnly.Text = ""
+  $hENot.Text = ""
+  $cWas["Name"] = "\x02"
+  $cWas["Comment"] = "\x02"
+  $hEProblem.Text = ""
+  If Not Access(Dialog.Path, gb.Exec) Then $hEProblem.Text = "That file is not executable: start it through a program (e.g. sh file)."
+  $hPicker.Close()
+  $hPicker = Null
 
 End
