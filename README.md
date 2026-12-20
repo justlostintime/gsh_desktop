@@ -360,8 +360,6 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   its desktop name `GSH`),
   installed by root to `/usr/share/xsessions`; `share/icons/gsh-desktop.svg` is its icon there, installed to
   `/usr/share/slick-greeter/badges/gshdesktop.svg`.
-- `share/backgrounds/gsh-desktop.png` - the gsh logo in full colour: the desktop's background at a user's first login
-  (deskicons draws it 3 inches wide in the middle of each screen), installed to `/usr/share/gsh-desktop`.
 - `share/applications/gsh-window-manager.desktop` - the window manager (deskwm), desksession's required component.
 - `share/gsh-gnome-keyring-secrets.desktop`, `-ssh`, `-pkcs11`, `gsh-onboard.desktop`, `gsh-orca.desktop` - what the
   gsh desktop needs of the programs the system starts for other desktops only: the keyring (passwords, SSH keys,

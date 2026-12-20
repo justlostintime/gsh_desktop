@@ -9,8 +9,6 @@
 #   share/desksplash             -> /usr/share/gsh-desktop/desksplash (the source), compiled by postinst into
 #                                   desksplash.gambas for the Gambas installed there: the first picture at login
 #   share/desksettings/*         -> /usr/share/gsh-desktop/desksettings: desksettings' plugins
-#   share/backgrounds/gsh-desktop.png -> /usr/share/gsh-desktop: the gsh logo in full colour, the desktop's
-#                                   background at a user's first login (deskicons)
 #   share/*.desktop              -> /etc/xdg/autostart: the startup entries, each OnlyShowIn=GSH (the gsh desktop only)
 #   share/applications/*.desktop -> /usr/share/applications: menu entries, the window manager component
 #   share/xsessions/*.desktop    -> /usr/share/xsessions: the "gsh desktop" choice at the login screen
@@ -55,7 +53,6 @@ for x in share/xsessions/*.desktop; do
     install -m 644 share/icons/gsh-desktop.svg "$ROOT/usr/share/slick-greeter/badges/$(basename "$x" .desktop).svg"
 done
 install -m 644 share/icons/gsh-desktop.svg "$ROOT/usr/share/icons/hicolor/scalable/apps/gsh-desktop.svg"
-install -m 644 share/backgrounds/gsh-desktop.png "$ROOT/usr/share/gsh-desktop/gsh-desktop.png"
 for p in share/xdg-desktop-portal/*; do install -m 644 "$p" "$ROOT/usr/share/xdg-desktop-portal/"; done
 install -m 644 README.md "$ROOT/usr/share/doc/$NAME/README.md"
 cat > "$ROOT/usr/share/doc/$NAME/copyright" <<EOF

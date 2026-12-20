@@ -77,7 +77,7 @@ Private $iRootH As Integer
 Private $aScreens As New Integer[][]                    ' x, y, w, h of each screen, the primary first
 Private $aConnectors As New String[]                    ' each screen's connector (HDMI-A-1...), in the same order
 Private $aMm As New Integer[]                           ' each screen's width in millimetres as the monitor says (0: unknown)
-Private $hLogo As Image                                 ' the gsh logo in full colour, for the gsh background
+Private $hLogo As SvgImage                              ' the gsh logo, for the gsh background
 Private $aStruts As New Integer[][]                     ' x, y, w, h the docks keep
 Private $sLayout As String                              ' screens and struts as text: lay out again when it changes
 
@@ -380,9 +380,9 @@ Private Sub DrawLogo(aRect As Integer[], iMm As Integer)
   Dim iSize, iH As Integer
 
   If Not $hLogo Then
-    For Each sPath In [File.Dir(File.Dir(ScriptPath())) &/ "share/backgrounds/gsh-desktop.png", Desktop.DataDir &/ "gsh-desktop/gsh-desktop.png", "/usr/share/gsh-desktop/gsh-desktop.png"]
+    For Each sPath In [File.Dir(File.Dir(ScriptPath())) &/ "share/icons/gsh-desktop.svg", Desktop.DataDir &/ "icons/hicolor/scalable/apps/gsh-desktop.svg", "/usr/share/icons/hicolor/scalable/apps/gsh-desktop.svg"]
       If Exist(sPath) Then
-        Try $hLogo = Image.Load(sPath)
+        Try $hLogo = SvgImage.Load(sPath)
         If $hLogo Then Break
       Endif
     Next
@@ -391,7 +391,8 @@ Private Sub DrawLogo(aRect As Integer[], iMm As Integer)
   If iMm > 0 Then fInch = aRect[2] / (iMm / 25.4)
   iSize = Min(CInt(3 * fInch), CInt(Min(aRect[2], aRect[3]) * 0.8))
   iH = CInt(iSize * $hLogo.Height / $hLogo.Width)
-  Paint.DrawImage($hLogo, aRect[0] + (aRect[2] - iSize) \ 2, aRect[1] + (aRect[3] - iH) \ 2, iSize, iH)
+  $hLogo.Resize(iSize, iH)
+  $hLogo.Paint(aRect[0] + (aRect[2] - iSize) \ 2, aRect[1] + (aRect[3] - iH) \ 2)
 
 End
 
