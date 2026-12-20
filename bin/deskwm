@@ -2433,11 +2433,14 @@ Private Sub DragTo(hClient As Client, iDir As Integer, iX0 As Integer, iY0 As In
   Dim iY As Integer = iY0
   Dim iW As Integer = iW0
   Dim iH As Integer = iH0
+  Dim i As Integer
 
   If iDir = 8 Then
     iX = iX0 + iDX
     iY = iY0 + iDY
     Snap(hClient, ByRef iX, ByRef iY)
+    i = MonitorAt(iX + (hClient.W + hClient.L + hClient.R) \ 2, iY + Max(hClient.T, 24) \ 2)
+    If $aWork[i][1] > $aMonitors[i][1] And If iY < $aWork[i][1] Then iY = $aWork[i][1]   ' its title bar not under a top panel (as marco)
     hClient.X = iX
     hClient.Y = iY
     XMoveWindow($pDisplay, hClient.Frame, iX, iY)
@@ -2457,14 +2460,14 @@ Private Sub DragTo(hClient As Client, iDir As Integer, iX0 As Integer, iY0 As In
 End
 
 '' The edge of its screen the pointer is at while a window is dragged: n (the top: full screen), w or e (the left
-'' or right half), or ""
+'' or right half), or "". The edges of the work area, as marco: a panel there is reached at its inner side
 Private Sub EdgeAt(iX As Integer, iY As Integer) As String
 
-  Dim aMon As Integer[] = $aMonitors[MonitorAt(iX, iY)]
+  Dim aWork As Integer[] = $aWork[MonitorAt(iX, iY)]
 
-  If iY <= aMon[1] + 1 Then Return "n"
-  If iX <= aMon[0] + 1 Then Return "w"
-  If iX >= aMon[0] + aMon[2] - 2 Then Return "e"
+  If iY <= aWork[1] + 1 Then Return "n"
+  If iX <= aWork[0] + 1 Then Return "w"
+  If iX >= aWork[0] + aWork[2] - 2 Then Return "e"
 
 End
 
