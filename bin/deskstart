@@ -4,6 +4,8 @@
 ''' the shared library the parts use (Gambas compiles it once, the first time: about half a minute; later starts take
 ''' a moment), then tells desksession to go on ("ready" on its output) and shows each part coming to life: a row of
 ''' icons, grey until the part runs (its pid file appears), then bright. It goes away once every part runs.
+''' The desktop forms behind it: its window is named in the root's _GSH_STARTSCREEN while it shows, and the window
+''' manager keeps that window above every window it stacks; it puts itself on top again every 50 ms besides.
 '''
 ''' Why: at the first login every part is compiled. When eight parts compiled the shared library at once, the screen
 ''' stayed blank for two minutes and looked like a crash. Compiled once here, first, the parts start in seconds.

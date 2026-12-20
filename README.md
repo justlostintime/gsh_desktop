@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.7). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.8). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
@@ -328,7 +328,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   all compile it at once, then tells desksession to go on. Over the primary screen (dark, the gsh logo): a spinner
   while the library compiles, with a note at a first start that it can take a few minutes, then a row of icons, one
   per part, grey until the part's pid file appears, then bright. It ends desksplash once it is shown, and follows a
-  change of the screens' size (the saved layout is set at login). It closes when all are up; a click hides it (the
+  change of the screens' size (the saved layout is set at login). The desktop forms behind it: it names its window
+  in the root's `_GSH_STARTSCREEN`, and deskwm keeps that window above every window it stacks (the desktop, the panel,
+  new frames); it also puts itself on top again every 50 ms. It closes when all are up; a click hides it (the
   desktop still starts); after 10 minutes it gives up and a notification names the parts missing. Shown only when
   the start takes more than a second. `deskstart --demo` shows it without starting anything. Problems only:
   `~/.gshdesktop/deskstart.log`. The compile options cannot be lowered to save time: they are part of the cached

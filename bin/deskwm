@@ -6,7 +6,9 @@
 ''' above their windows, docks (the panel) on top and the desktop window at the bottom, minimizes, maximizes (to the
 ''' screen the window is on, less the strips docks reserve), fullscreen, workspaces, and any number of screens (followed
 ''' as they are plugged in or out). A window dragged to the top edge of a screen is maximized there, to the left or
-''' right edge it takes that half (an outline shows where while it is dragged). Programs and the rest of the desktop
+''' right edge it takes that half (an outline shows where while it is dragged); a panel on that edge counts as the
+''' edge, and a dragged window never goes out of reach under a panel. While deskstart's start-up screen shows (named in
+''' the root's _GSH_STARTSCREEN) it is kept above every window stacked here. Programs and the rest of the desktop
 ''' talk to it by the standard window manager hints (EWMH, ICCCM): the window list, the active window, states,
 ''' workspaces, moving and sizing for windows that draw their own title bar. The title bar's look is the window theme's
 ''' (marco's theme setting, as the gsh Settings window's Appearance page sets it): its colours (the GTK theme's wm_*
