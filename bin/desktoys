@@ -355,6 +355,29 @@ Public Sub ToyTitle(sName As String) As String
 
 End
 
+'' A place for a new toy that covers no other: down from the primary screen's upper right corner, then further left
+Public Sub FreePlace(hFor As Object, iW As Integer, iH As Integer) As Integer[]
+
+  Dim hToy, hUnder As Toy
+  Dim iX As Integer = Screens[0].X + Screens[0].Width - iW - 40
+  Dim iY As Integer = Screens[0].Y + 60
+
+  While iX > Screens[0].X
+    hUnder = Null
+    For Each hToy In $aToys
+      If hToy <> hFor And If hToy.Covers(iX - 10, iY - 10, iW + 20, iH + 20) Then hUnder = hToy
+    Next
+    If Not hUnder Then Return [iX, iY]
+    iY = hUnder.Bottom() + 20
+    If iY + iH > Screens[0].Y + Screens[0].Height - 40 Then
+      iY = Screens[0].Y + 60
+      iX -= iW + 20
+    Endif
+  Wend
+  Return [Screens[0].X + Screens[0].Width - iW - 40, Screens[0].Y + 60]   ' no room: over the others
+
+End
+
 '' Make a window (its X id) a dock that stays below: the window manager puts it just above the desktop, on every
 '' workspace, without a frame or the focus, and leaves it there when it shows the desktop. Asked of GTK: gb.gtk3 makes a
 '' see-through window's X window again as it is shown, and what was set on the first one is lost
@@ -734,6 +757,17 @@ Class Toy
     If $hArea Then $hArea.Refresh()
   End
 
+  '' It lies over a rectangle (one that moves about by itself does not count)
+  Public Function Covers(iX As Integer, iY As Integer, iW As Integer, iH As Integer) As Boolean
+    If $bRoams Or If Not $hWin Then Return False
+    Return iX < $hWin.X + $hWin.Width And iX + iW > $hWin.X And iY < $hWin.Y + $hWin.Height And iY + iH > $hWin.Y
+  End
+
+  '' How far down it reaches
+  Public Function Bottom() As Integer
+    Return $hWin.Y + $hWin.Height
+  End
+
   Public Function X() As Integer
     Return $hWin.X
   End
@@ -797,7 +831,7 @@ Class Toy
     Ask("Draw")
   End
 
-  '' Where it was left, else in the primary screen's upper right corner
+  '' Where it was left, else the first free place from the primary screen's upper right corner down (kept from then on)
   Private Sub Place()
     Dim aPlace As Integer[]
     Dim vPlace As Variant = MMain.Setting(Name & "/Place", Null)
@@ -806,7 +840,9 @@ Class Toy
       $hWin.Move(aPlace[0], aPlace[1])
       If OnScreen() Then Return
     Endif
-    $hWin.Move(Screens[0].X + Screens[0].Width - $hWin.Width - 40, Screens[0].Y + 60)
+    aPlace = MMain.FreePlace(Me, $hWin.Width, $hWin.Height)
+    $hWin.Move(aPlace[0], aPlace[1])
+    If IsNull(vPlace) Then Save("Place", CStr(aPlace[0]) & "," & CStr(aPlace[1]))
   End
 
   '' The screen its middle is on, Null when there is none

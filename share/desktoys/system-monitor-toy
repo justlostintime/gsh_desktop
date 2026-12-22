@@ -1,0 +1,387 @@
+'' system-monitor: round dials of how busy the computer is: processor, memory, network and disks.
+''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock. The numbers are the
+''' kernel's own, from /proc: the processors together, the memory programs hold (not what the system keeps only to be
+''' faster), what comes in and goes out through the network cards, what is read from and written to the disks. The
+''' processor's and the memory's arc turns orange from 75 percent and red from 90. The network's and the disks' arcs
+''' grow by equal steps for ten times as much, so a little shows too. Nothing is written to a disk.
+'
+' toy-option: Size | number | 120 | Width of a dial | 70, 300, pixels
+' toy-option: Processor | tick | yes | Processor
+' toy-option: Memory | tick | yes | Memory
+' toy-option: Network | tick | yes | Network (in, and out the inner arc)
+' toy-option: Disk | tick | yes | Disks (read, and written the inner arc)
+' toy-option: Pace | choice | 2 | A look every | 1=Second, 2=2 seconds, 5=5 seconds, 10=10 seconds
+' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
+' toy-option: SeeThrough | number | 16 | Plate see-through | 0, 100, percent (100: no plate)
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3"
+
+Private Const BlueLine As Integer = &H4AA3FF
+Private Const GreenLine As Integer = &H4CBF73
+Private Const OrangeLine As Integer = &HF09A3E
+Private Const RedLine As Integer = &HE8606A
+Private Const PurpleLine As Integer = &HA98BF0
+Private Const PinkLine As Integer = &HE57FC0
+
+Private $hHost As Object
+Private $aDials As New String[]                         ' the dials shown: Processor, Memory...
+Private $iSee As Integer
+Private $bFaint As Boolean                              ' the plate so see-through that letters need an edge
+Private $bDark As Boolean
+Private $iInk As Integer
+Private $iPlate As Integer
+Private $iDim As Integer
+
+Private $cPart As New Collection                        ' dial -> how full its arc is, 0 to 1; "Network2", "Disk2" the inner one
+Private $cText As New Collection                        ' dial -> what it says now
+Private $fLast As Float                                 ' when it looked last
+Private $aCpu As Float[]                                ' the counters then: busy, all
+Private $aNet As Float[]                                ' in, out
+Private $aDisk As Float[]                               ' read, written
+
+Public Sub Start(hHost As Object)
+
+  Dim sLine As String
+
+  $hHost = hHost
+  For Each sLine In ["Processor", "Memory", "Network", "Network2", "Disk", "Disk2"]
+    $cPart[sLine] = 0.0
+    $cText[sLine] = ""
+  Next
+  Look()
+  Changed()
+
+End
+
+Public Sub Changed()
+
+  Dim iSize As Integer = Max(70, Min(300, $hHost.Setting("Size")))
+  Dim sRow As String
+
+  $aDials.Clear()
+  For Each sRow In ["Processor", "Memory", "Network", "Disk"]
+    If $hHost.Setting(sRow) Then $aDials.Add(sRow)
+  Next
+  $iSee = Max(0, Min(100, $hHost.Setting("SeeThrough")))
+  $bFaint = $iSee >= 50
+  Select Case $hHost.Setting("Colours")
+    Case "dark"
+      $bDark = True
+    Case "light"
+      $bDark = False
+    Case Else
+      $bDark = $hHost.Dark()
+  End Select
+  If $bDark Then
+    $iInk = &HF0F0F0
+    $iPlate = &H242424
+  Else
+    $iInk = &H202020
+    $iPlate = &HF6F6F6
+  Endif
+  $iDim = Color.Merge($iInk, $iPlate, 0.35)
+  If $bFaint Then $iDim = $iInk
+  $hHost.Resize(iSize * Columns(), iSize * CInt(Ceil(Max(1, $aDials.Count) / Columns())))
+  $hHost.Every(1000 * Max(1, CInt($hHost.Setting("Pace"))))
+  $hHost.Redraw()
+
+End
+
+'' Dials beside each other: four are two by two
+Private Sub Columns() As Integer
+
+  If $aDials.Count = 4 Then Return 2
+  Return Max(1, $aDials.Count)
+
+End
+
+Public Sub Tick()
+
+  Look()
+  $hHost.Redraw()
+
+End
+
+' ---------------------------------------------------------------- the numbers
+
+'' Read the counters; what they grew by since the last look is what the dials show
+Private Sub Look()
+
+  Dim fNow As Float = Timer
+  Dim fPast As Float = fNow - $fLast
+  Dim aNow As Float[]
+  Dim bFirst As Boolean = $fLast = 0
+
+  $fLast = fNow
+  If fPast <= 0 Then Return
+
+  aNow = CpuTimes()
+  If $aCpu And If aNow[1] > $aCpu[1] Then Percent("Processor", (aNow[0] - $aCpu[0]) / (aNow[1] - $aCpu[1]))
+  $aCpu = aNow
+  LookAtMemory()
+  aNow = NetBytes()
+  If Not bFirst Then Rates("Network", $aNet, aNow, fPast)
+  $aNet = aNow
+  aNow = DiskBytes()
+  If Not bFirst Then Rates("Disk", $aDisk, aNow, fPast)
+  $aDisk = aNow
+
+End
+
+Private Sub Percent(sRow As String, fPart As Float)
+
+  fPart = Max(0, Min(1, fPart))
+  $cPart[sRow] = fPart
+  $cText[sRow] = CStr(CInt(fPart * 100)) & " %"
+
+End
+
+'' Two counters of bytes as bytes a second
+Private Sub Rates(sRow As String, aOld As Float[], aNow As Float[], fPast As Float)
+
+  Dim fIn As Float = Max(0, aNow[0] - aOld[0]) / fPast   ' (less than before: a card or disk was taken out)
+  Dim fOut As Float = Max(0, aNow[1] - aOld[1]) / fPast
+
+  $cPart[sRow] = Steps(fIn)
+  $cPart[sRow & "2"] = Steps(fOut)
+  $cText[sRow] = Amount(fIn) & "/s"
+  $cText[sRow & "2"] = Amount(fOut) & "/s"
+
+End
+
+'' Bytes a second as a part of an arc: 1 KB a little, 1 GB all of it
+Private Sub Steps(fBytes As Float) As Float
+
+  Return Min(1, Log(1 + fBytes / 1024) / Log(1048577))
+
+End
+
+'' Bytes in words, three figures at most
+Private Sub Amount(fBytes As Float) As String
+
+  Dim sUnit As String
+
+  For Each sUnit In ["B", "KB", "MB", "GB"]
+    If fBytes < 1000 Or sUnit = "GB" Then Break
+    fBytes /= 1024
+  Next
+  If sUnit = "B" Or fBytes >= 10 Then Return CStr(CInt(fBytes)) & " " & sUnit
+  Return Format$(fBytes, "0.0") & " " & sUnit
+
+End
+
+'' The fields of a line of /proc
+Private Sub Fields(sLine As String) As String[]
+
+  Return Split(Trim(sLine), " ", "", True)
+
+End
+
+'' The processors' time: busy, and all of it
+Private Sub CpuTimes() As Float[]
+
+  Dim aField As String[] = Fields(Split(File.Load("/proc/stat"), "\n")[0])   ' cpu user nice system idle iowait irq...
+  Dim fAll As Float
+  Dim i As Integer
+
+  For i = 1 To Min(8, aField.Max)                       ' (guests' time is in user already)
+    fAll += CFloat(aField[i])
+  Next
+  Return [fAll - CFloat(aField[4]) - CFloat(aField[5]), fAll]
+
+End
+
+Private Sub LookAtMemory()
+
+  Dim sLine As String
+  Dim fAll, fFree As Float
+
+  For Each sLine In Split(File.Load("/proc/meminfo"), "\n")
+    If sLine Begins "MemTotal:" Then fAll = CFloat(Fields(sLine)[1])
+    If sLine Begins "MemAvailable:" Then fFree = CFloat(Fields(sLine)[1])
+  Next
+  If fAll = 0 Then Return
+  Percent("Memory", (fAll - fFree) / fAll)
+  $cText["Memory"] = Format$((fAll - fFree) / 1048576, "0.0") & " GB"
+  $cText["Memory2"] = "of " & Format$(fAll / 1048576, "0.0")
+
+End
+
+'' What came in and went out through the network cards (not bridges and tunnels: the same bytes again)
+Private Sub NetBytes() As Float[]
+
+  Dim sLine, sName As String
+  Dim aField As String[]
+  Dim fIn, fOut As Float
+  Dim iAt As Integer
+
+  For Each sLine In Split(File.Load("/proc/net/dev"), "\n")
+    iAt = InStr(sLine, ":")
+    If iAt = 0 Then Continue
+    sName = Trim(Left(sLine, iAt - 1))
+    If Not Exist("/sys/class/net" &/ sName &/ "device") Then Continue
+    aField = Fields(Mid(sLine, iAt + 1))
+    fIn += CFloat(aField[0])
+    fOut += CFloat(aField[8])
+  Next
+  Return [fIn, fOut]
+
+End
+
+'' What was read from and written to the disks (not their partitions: the same bytes again)
+Private Sub DiskBytes() As Float[]
+
+  Dim sLine As String
+  Dim aField As String[]
+  Dim fRead, fWritten As Float
+
+  For Each sLine In Split(File.Load("/proc/diskstats"), "\n")
+    aField = Fields(sLine)
+    If aField.Count < 10 Then Continue
+    If Not Exist("/sys/block" &/ aField[2] &/ "device") Then Continue
+    fRead += CFloat(aField[5]) * 512
+    fWritten += CFloat(aField[9]) * 512
+  Next
+  Return [fRead, fWritten]
+
+End
+
+' ---------------------------------------------------------------- drawing
+
+Public Sub Draw(iW As Integer, iH As Integer)
+
+  Dim iColumns As Integer = Columns()
+  Dim fDial As Float = iW / iColumns
+  Dim i As Integer
+
+  Paint.Antialias = True
+  If $aDials.Count = 0 Then
+    Plate(iW / 2, iH / 2, iW * 0.47)
+    Words("Nothing chosen", 0, 0, iW, iH, $iDim, Align.Center, iW * 0.08)
+    Return
+  Endif
+  For i = 0 To $aDials.Max
+    Dial($aDials[i], (i Mod iColumns + 0.5) * fDial, (i \ iColumns + 0.5) * fDial, fDial * 0.47)
+  Next
+
+End
+
+'' One dial around a point: its arc or arcs, the numbers in the middle, its name in the arc's gap
+Private Sub Dial(sRow As String, fX As Float, fY As Float, fR As Float)
+
+  Dim iFirst, iSecond As Integer
+  Dim sName As String = sRow
+
+  Plate(fX, fY, fR)
+  Select Case sRow
+    Case "Processor"
+      iFirst = Alarm(BlueLine, $cPart[sRow])
+    Case "Memory"
+      iFirst = Alarm(GreenLine, $cPart[sRow])
+    Case "Network"
+      iFirst = BlueLine
+      iSecond = PinkLine
+    Case "Disk"
+      sName = "Disks"
+      iFirst = GreenLine
+      iSecond = PurpleLine
+  End Select
+
+  Arc(fX, fY, fR * 0.82, fR * 0.12, 1, Color.SetAlpha($iInk, 225))
+  Arc(fX, fY, fR * 0.82, fR * 0.12, $cPart[sRow], iFirst)
+  If iSecond Then
+    Arc(fX, fY, fR * 0.65, fR * 0.08, 1, Color.SetAlpha($iInk, 225))
+    Arc(fX, fY, fR * 0.65, fR * 0.08, $cPart[sRow & "2"], iSecond)
+    Words($cText[sRow], fX - fR, fY - fR * 0.27, 2 * fR, fR * 0.26, Shade(iFirst), Align.Center, fR * 0.2)
+    Words($cText[sRow & "2"], fX - fR, fY + fR * 0.01, 2 * fR, fR * 0.26, Shade(iSecond), Align.Center, fR * 0.2)
+  Else If sRow = "Memory" Then
+    Words($cText[sRow], fX - fR, fY - fR * 0.3, 2 * fR, fR * 0.4, $iInk, Align.Center, fR * 0.3)
+    Words($cText["Memory2"], fX - fR, fY + fR * 0.08, 2 * fR, fR * 0.24, $iDim, Align.Center, fR * 0.19)
+  Else
+    Words($cText[sRow], fX - fR, fY - fR * 0.3, 2 * fR, fR * 0.6, $iInk, Align.Center, fR * 0.38)
+  Endif
+  Words(sName, fX - fR, fY + fR * 0.54, 2 * fR, fR * 0.24, $iDim, Align.Center, fR * 0.19)
+
+End
+
+'' The round plate with the clock's rim
+Private Sub Plate(fX As Float, fY As Float, fR As Float)
+
+  If $iSee >= 100 Then Return
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.Background = Color.SetAlpha($iPlate, $iSee * 255 \ 100)
+  Paint.Fill()
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.LineWidth = Max(1, fR * 0.03)
+  Paint.Background = Color.Merge($iInk, $iPlate, 0.4)
+  Paint.Stroke()
+
+End
+
+'' A part of the arc from the lower left over the top to the lower right
+Private Sub Arc(fX As Float, fY As Float, fR As Float, fWide As Float, fPart As Float, iColour As Integer)
+
+  Dim fAngle As Float
+  Dim i, iSteps As Integer
+
+  If fPart < 0.005 Then Return
+  iSteps = Max(2, CInt(fPart * 60))
+  For i = 0 To iSteps
+    fAngle = Pi * (0.75 + 1.5 * fPart * i / iSteps)
+    If i = 0 Then
+      Paint.MoveTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Else
+      Paint.LineTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Endif
+  Next
+  Paint.LineWidth = fWide
+  Paint.LineCap = Paint.LineCapRound
+  Paint.LineJoin = Paint.LineJoinRound
+  Paint.Background = iColour
+  Paint.Stroke()
+
+End
+
+'' Orange when it gets full, red when it nearly is
+Private Sub Alarm(iColour As Integer, fPart As Float) As Integer
+
+  If fPart >= 0.9 Then Return RedLine
+  If fPart >= 0.75 Then Return OrangeLine
+  Return iColour
+
+End
+
+'' A line's colour for letters: darker on a light plate
+Private Sub Shade(iColour As Integer) As Integer
+
+  If $bDark Then Return iColour
+  Return Color.Merge(iColour, 0, 0.35)
+
+End
+
+'' Text in a box, so many pixels high; with a faint plate an edge around the letters
+Private Sub Words(sText As String, fX As Float, fY As Float, fW As Float, fH As Float, iColour As Integer, iAlign As Integer, fHigh As Float)
+
+  Dim hFont As Font = Font["20"]
+  Dim iX, iY As Integer
+
+  hFont.Size = Max(5, 20 * fHigh * 1.2 / hFont.TextHeight("Wg"))
+  Paint.Font = hFont
+  If $bFaint Then
+    Paint.Background = Color.SetAlpha($iPlate, 90)
+    For iX = -1 To 1
+      For iY = -1 To 1
+        If iX <> 0 Or iY <> 0 Then Paint.DrawText(sText, fX + iX, fY + iY, fW, fH, iAlign)
+      Next
+    Next
+  Endif
+  Paint.Background = iColour
+  Paint.DrawText(sText, fX, fY, fW, fH, iAlign)
+
+End

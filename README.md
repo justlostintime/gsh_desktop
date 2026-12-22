@@ -259,6 +259,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   - `clock` - hands or digits, seconds, date, 12 or 24 hours, dark or light, its plate as see-through as you like.
   - `shrimp` - the logo's shrimp swims along the bottom or all over the desktop, blows bubbles and shoots away backwards
     from the pointer; after three flights it is tired for five seconds and can be caught (its menu, dragging).
+  - `system-monitor` - round dials to go with the clock: processor, memory, network and disks, each of which can be
+    left out; the numbers come from `/proc`, nothing is written to a disk.
 
   A toy is a gsh script, `share/desktoys/<name>-toy` (installed to `gsh-desktop/desktoys`; your own go in
   `~/.gshdesktop/toys/`), compiled and loaded by gb.scripter; its header lists its settings (`' toy-option:` lines),
