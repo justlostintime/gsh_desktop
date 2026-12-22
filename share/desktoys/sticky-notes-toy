@@ -2,9 +2,9 @@
 ''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings). Click the pad for a new note. Click a note to write
 ''' on it; Escape, or a click anywhere else, ends that. Drag a note to move it, drag its lower right corner to make it
 ''' larger or smaller. # before a line makes it a title, ## a smaller one, and ** around words makes them **bold**; the
-''' marks show only while you write. A right click on it has its colour, Print, Help and Delete Note (to the Trash). A
-''' note left empty goes away. Each note is a text file in ~/.gshdesktop/notes; the file places there has where each
-''' note is, its size and colour.
+''' marks show only while you write. A right click on it has its colour, Print, Email (a new message in the mail program,
+''' with the note in it), Help and Delete Note (to the Trash). A note left empty goes away. Each note is a text file in
+''' ~/.gshdesktop/notes; the file places there has where each note is, its size and colour.
 ''' Removing the toy keeps the notes: they are back when it is installed again.
 '
 ' toy-option: Colour | choice | yellow | New notes are | yellow=Yellow, pink=Pink, green=Green, blue=Blue, purple=Purple
@@ -369,6 +369,9 @@ Private Sub AddLast(hMenu As Menu, sName As String, sText As String)
     hItem = New Menu(hMenu) As "NotePrint"
     hItem.Text = "Print..."
     hItem.Tag = sName
+    hItem = New Menu(hMenu) As "NoteEmail"
+    hItem.Text = "Email..."
+    hItem.Tag = sName
   Endif
   hItem = New Menu(hMenu) As "NoteHelp"
   hItem.Text = "Help"
@@ -407,6 +410,12 @@ Public Sub NotePrint_Click()
 
 End
 
+Public Sub NoteEmail_Click()
+
+  Later("email", Last.Tag)
+
+End
+
 Public Sub NoteHelp_Click()
 
   Later("help", "")
@@ -429,6 +438,8 @@ Public Sub Later_Timer()
       DeleteNote($aLater[1])
     Case "print"
       PrintNote($aLater[1])
+    Case "email"
+      EmailNote($aLater[1])
     Case "help"
       ShowHelp()
   End Select
@@ -742,6 +753,56 @@ Public Sub Print_Draw()
 
 End
 
+' ---------------------------------------------------------------- email
+
+'' A new message in the user's mail program with the note in it; its first line is the subject. Sending it is up to them
+Private Sub EmailNote(sName As String)
+
+  Dim aCmd As String[] = ["setsid", "-f", "env", "-C", User.Home, "-u", "DESKTOYS_MODE", "-u", "DESKTOYS_SYSTEM_THEME", "-u", "GTK_THEME"]
+  Dim sLine, sSubject, sText As String
+
+  EndWriting()
+  If Not $cNotes.Exist(sName) Then Return
+  For Each sLine In Split($cNotes[sName]["text"], "\n")
+    sLine = Unmarked(sLine)
+    If Not sSubject Then sSubject = Trim(sLine)
+    sText &= sLine & "\r\n"
+  Next
+  If Env["DESKTOYS_SYSTEM_THEME"] Then aCmd.Add("GTK_THEME=" & Env["DESKTOYS_SYSTEM_THEME"])   ' (not the toys' dark one)
+  aCmd.Insert(["sh", "-c", "gio open \"$1\" || notify-send -i dialog-error 'The note cannot be emailed' 'No mail program opened. Choose one in gsh Settings, Default Programs.'", "sh"])
+  aCmd.Add("mailto:?subject=" & Encoded(sSubject) & "&body=" & Encoded(sText))
+  Exec aCmd
+
+End
+
+'' A line without the marks for titles and bold
+Private Sub Unmarked(sLine As String) As String
+
+  If sLine Begins "# " Then sLine = Mid(sLine, 3)
+  If sLine Begins "## " Then sLine = Mid(sLine, 4)
+  If Split(Replace(sLine, "**", Chr$(1)), Chr$(1)).Count Mod 2 Then sLine = Replace(sLine, "**", "")
+  Return sLine
+
+End
+
+'' For a mailto: address
+Private Sub Encoded(sText As String) As String
+
+  Dim i As Integer
+  Dim sOne, sAll As String
+
+  For i = 1 To Len(sText)
+    sOne = Mid(sText, i, 1)
+    If InStr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.", sOne) Then
+      sAll &= sOne
+    Else
+      sAll &= "%" & Hex$(Asc(sOne), 2)
+    Endif
+  Next
+  Return sAll
+
+End
+
 ' ---------------------------------------------------------------- help
 
 Private Sub ShowHelp()
@@ -758,7 +819,7 @@ Private Sub ShowHelp()
   sText = "<b>Notes</b><br>Click the pad for a new note. Click a note to write on it; press Escape or click anywhere else when you are done. A note left empty goes away.<br><br>"
   sText &= "<b>Titles and bold</b><br># Shopping &nbsp; a title: # and a space before the line<br>## Later &nbsp; a smaller title<br>**Call Bob** &nbsp; is shown as <b>Call Bob</b><br>The marks show only while you write.<br><br>"
   sText &= "<b>Move and size</b><br>Drag a note to move it. Drag its folded corner to make it larger or smaller.<br><br>"
-  sText &= "<b>Right click</b><br>On a note: its colour, Print and Delete Note (it goes to the Trash). On the pad: Settings, with the size of the letters, the colour of new notes and how see-through they are.<br><br>"
+  sText &= "<b>Right click</b><br>On a note: its colour, Print, Email (a new message in your mail program, sent only when you send it) and Delete Note (it goes to the Trash). On the pad: Settings, with the size of the letters, the colour of new notes and how see-through they are.<br><br>"
   sText &= "<b>Your notes</b><br>They are kept as text files in the folder .gshdesktop/notes of your home folder, also when you remove the toy."
   $hHelp = New Window As "Help"
   $hHelp.Title = "Sticky Notes - Help"

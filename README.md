@@ -274,7 +274,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
     Nothing is sent before you set a town; then the service learns your computer's address and the town.
   - `sticky-notes` - a pad on the desktop: a click on it gives a new note. Click a note to write on it, drag it, change
     its size by its corner. `# ` makes a line a title, `## ` a smaller one, `**words**` bold. A right click has its
-    colour, Print, Help and Delete Note (to the Trash). Each note is a text file in `~/.gshdesktop/notes`.
+    colour, Print, Email, Help and Delete Note (to the Trash). Each note is a text file in `~/.gshdesktop/notes`.
 
   A toy is a gsh script, `share/desktoys/<name>-toy` (installed to `gsh-desktop/desktoys`; your own go in
   `~/.gshdesktop/toys/`), compiled and loaded by gb.scripter; its header lists its settings (`' toy-option:` lines),
