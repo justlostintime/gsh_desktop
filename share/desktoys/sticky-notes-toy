@@ -1,8 +1,10 @@
 '' sticky-notes: a pad of notes; a click on it gives you a new one to write on and leave anywhere on your desktop.
 ''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings). Click the pad for a new note. Click a note to write
 ''' on it; Escape, or a click anywhere else, ends that. Drag a note to move it, drag its lower right corner to make it
-''' larger or smaller. A right click on it has its colour and Delete Note (to the Trash). A note left empty goes away.
-''' Each note is a text file in ~/.gshdesktop/notes; the file places there has where each note is, its size and colour.
+''' larger or smaller. # before a line makes it a title, ## a smaller one, and ** around words makes them **bold**; the
+''' marks show only while you write. A right click on it has its colour and Delete Note (to the Trash). A note left
+''' empty goes away. Each note is a text file in ~/.gshdesktop/notes; the file places there has where each note is, its
+''' size and colour.
 ''' Removing the toy keeps the notes: they are back when it is installed again.
 '
 ' toy-option: Colour | choice | yellow | New notes are | yellow=Yellow, pink=Pink, green=Green, blue=Blue, purple=Purple
@@ -599,6 +601,40 @@ Public Sub Draw(iW As Integer, iH As Integer)
 
 End
 
+'' A note's text for DrawRichText: as it was typed, but # and ## before a line make it a title, ** around words bold
+Private Sub Marked(sText As String) As String
+
+  Dim aLines As String[] = Split(sText, "\n")
+  Dim aPart As String[]
+  Dim sLine As String
+  Dim i, iLine, iTitle As Integer
+
+  For iLine = 0 To aLines.Max
+    sLine = aLines[iLine]
+    iTitle = 0
+    If sLine Begins "# " Then iTitle = 1
+    If sLine Begins "## " Then iTitle = 2
+    If iTitle Then sLine = Trim(Mid(sLine, iTitle + 2))
+    sLine = Replace(Html$(sLine), "  ", "&nbsp;&nbsp;")   ' (it shows spaces as one)
+    aPart = Split(Replace(sLine, "**", Chr$(1)), Chr$(1))   ' (Split takes each letter of its separator for one)
+    sLine = ""
+    For i = 0 To aPart.Max
+      If i Mod 2 = 0 Then
+        sLine &= aPart[i]
+      Else If i = aPart.Max Or If Not Trim(aPart[i]) Then   ' no second ** or nothing between them: as typed
+        sLine &= "**" & aPart[i]
+        If i < aPart.Max Then sLine &= "**"
+      Else
+        sLine &= "<b>" & aPart[i] & "</b>"
+      Endif
+    Next
+    If iTitle And If sLine Then sLine = "<b><font size=\"+" & CStr(7 - 2 * iTitle) & "\">" & sLine & "</font></b>"
+    aLines[iLine] = sLine
+  Next
+  Return aLines.Join("<br>")
+
+End
+
 Public Sub Note_Draw()
 
   Dim cNote As Collection = $cNotes[Last.Tag]
@@ -615,7 +651,7 @@ Public Sub Note_Draw()
   hFont = Application.Font.Copy()
   hFont.Size = $iLetters
   Paint.Font = hFont
-  sText = Replace(Replace(Html$(cNote["text"]), "\n", "<br>"), "  ", "&nbsp;&nbsp;")   ' (it shows spaces as one)
+  sText = Marked(cNote["text"])
   Paint.ClipRect = Rect(0, 0, iW, iH - 8)
   If $iSee >= 50 Then                                   ' an edge, for any picture behind it
     Paint.Background = Color.SetAlpha(Paper(sColour), 40)
