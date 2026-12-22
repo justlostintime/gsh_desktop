@@ -3,12 +3,15 @@
 ''' to one place after another, resting now and then. Real shrimps flee backwards with a stroke of the tail: so does it,
 ''' from the pointer and when you click it. After three flights in a short time it is tired and rests for five seconds:
 ''' then you can catch it, for its menu (a right click) or to drag it, to another screen too: it swims where you put it.
+''' With Bubble noises some bubbles go bloop, and it gurgles as it flees: made here, played by paplay (the sound server's).
 '
 ' toy-option: Size | number | 130 | Length | 60, 400, pixels
 ' toy-option: Where | choice | bottom | Where it swims | bottom=Along the bottom, all=All over the desktop
 ' toy-option: Speed | choice | normal | Speed | slow=Slow, normal=Normal, fast=Fast
 ' toy-option: Dodge | tick | yes | Flee from the pointer
 ' toy-option: Bubbles | tick | yes | Bubbles
+' toy-option: Noise | tick | no | Bubble noises
+' toy-option: Volume | number | 40 | Volume of the noises | 5, 100, percent
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -33,6 +36,9 @@ Private $sWhere As String
 Private $fCruise As Float                               ' pixels a second
 Private $bDodge As Boolean
 Private $bBubbles As Boolean
+Private $bNoise As Boolean
+Private $iVolume As Integer
+Private $aSounds As New String[]                        ' its noises' files: bloops, the last one the gurgle
 
 Private $fX As Float                                    ' its window's place, kept in fractions of a pixel
 Private $fY As Float
@@ -68,6 +74,9 @@ Public Sub Changed()
   $sWhere = $hHost.Setting("Where")
   $bDodge = $hHost.Setting("Dodge")
   $bBubbles = $hHost.Setting("Bubbles")
+  $bNoise = $hHost.Setting("Noise")
+  $iVolume = Max(5, Min(100, $hHost.Setting("Volume")))
+  If $bNoise And If $aSounds.Count = 0 Then MakeSounds()
   Select Case $hHost.Setting("Speed")
     Case "slow"
       $fCruise = 35
@@ -177,6 +186,7 @@ Private Sub RunFrom(fDX As Float, fDY As Float)
   $fFlee = 0.7
   $fCurl = 1
   $fRest = 0
+  Play(3)
   $hHost.Every(SwimMs)
 
 End
@@ -270,7 +280,97 @@ Private Sub Bubble(fPast As Float)
     $aBubbles[i][0] -= fBack
     If $aBubbles[i][1] < 6 Or If $aBubbles[i][0] < 4 Or If $aBubbles[i][0] > UnitW - 4 Then $aBubbles.Remove(i)
   Next
-  If $aBubbles.Count < 5 And If Rnd() < fPast * 0.8 Then $aBubbles.Add([172.0, 74.0, Rnd(2, 5)])
+  If $aBubbles.Count < 5 And If Rnd() < fPast * 0.8 Then
+    $aBubbles.Add([172.0, 74.0, Rnd(2, 5)])
+    If Rnd() < 0.5 Then Play(Int(Rnd(0, 3)))            ' not every one: it would never be quiet
+  Endif
+
+End
+
+' ---------------------------------------------------------------- its noises
+
+'' Play one of its noises; one at a time, another meanwhile is left out
+Private Sub Play(iSound As Integer)
+
+  If Not $bNoise Or If iSound > $aSounds.Max Then Return
+  $hHost.Run(["paplay", "--client-name=Shrimp", "--volume=" & CStr($iVolume * 65536 \ 100), $aSounds[iSound]])
+
+End
+
+'' Make them, in the runtime folder (kept in memory, not on a disk)
+Private Sub MakeSounds()
+
+  Dim sDir As String = Env["XDG_RUNTIME_DIR"]
+  Dim aGurgle As New Float[]
+  Dim i As Integer
+
+  If Not sDir Or If Not System.Find("paplay") Then Return
+  For i = 0 To 3
+    $aSounds.Add(sDir &/ "desktoys-shrimp-" & CStr(i) & ".wav")
+  Next
+  MakeSound($aSounds[0], 0.25, [0.0, 420.0])
+  MakeSound($aSounds[1], 0.25, [0.0, 600.0])
+  MakeSound($aSounds[2], 0.35, [0.0, 520.0, 0.11, 760.0])
+  For i = 0 To 6
+    aGurgle.Add(i * 0.085 + Rnd(0, 0.03))
+    aGurgle.Add(Rnd(350, 900))
+  Next
+  MakeSound($aSounds[3], 0.85, aGurgle)
+
+Catch
+  $aSounds.Clear()
+  $hHost.Problem("cannot make its noises: " & Error.Text)
+
+End
+
+'' A sound file of bubbles, each its start (seconds) and pitch: a bubble's note rises as it dies away
+Private Sub MakeSound(sFile As String, fLong As Float, aBubble As Float[])
+
+  Dim hFile As File
+  Dim iRate As Integer = 22050
+  Dim iCount As Integer = CInt(fLong * iRate)
+  Dim aWave As New Float[](iCount)
+  Dim i, iAt, iFirst As Integer
+  Dim fTime, fTurn As Float
+
+  For i = 0 To aBubble.Max Step 2
+    iFirst = CInt(aBubble[i] * iRate)
+    fTurn = 0
+    For iAt = iFirst To iCount - 1
+      fTime = (iAt - iFirst) / iRate
+      fTurn += 2 * Pi * aBubble[i + 1] * (1 + 5 * fTime) / iRate
+      aWave[iAt] += Sin(fTurn) * Exp(-22 * fTime) * Min(1, fTime * 250) * 0.6
+    Next
+  Next
+
+  hFile = Open sFile For Write Create
+  hFile.ByteOrder = gb.LittleEndian
+  Print #hFile, "RIFF";
+  Write #hFile, 36 + iCount * 2 As Integer
+  Print #hFile, "WAVEfmt ";
+  Write #hFile, 16 As Integer
+  Write #hFile, 1 As Short                              ' plain samples, one channel
+  Write #hFile, 1 As Short
+  Write #hFile, iRate As Integer
+  Write #hFile, iRate * 2 As Integer
+  Write #hFile, 2 As Short
+  Write #hFile, 16 As Short
+  Print #hFile, "data";
+  Write #hFile, iCount * 2 As Integer
+  For i = 0 To iCount - 1
+    Write #hFile, CInt(Max(-1, Min(1, aWave[i])) * 32000) As Short
+  Next
+  Close #hFile
+
+End
+
+Public Sub Stop()
+
+  Dim sFile As String
+
+  For Each sFile In $aSounds
+    Try Kill sFile
+  Next
 
 End
 

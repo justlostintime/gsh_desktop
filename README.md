@@ -258,7 +258,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   its settings in a small window of its own (Settings there, or in its menu); drag one to move it, a right click has Settings and Remove. With none installed desktoys does not run.
   - `clock` - hands or digits, seconds, date, 12 or 24 hours, dark or light, its plate as see-through as you like.
   - `shrimp` - the logo's shrimp swims along the bottom or all over the desktop, blows bubbles and shoots away backwards
-    from the pointer; after three flights it is tired for five seconds and can be caught (its menu, dragging).
+    from the pointer; after three flights it is tired for five seconds and can be caught (its menu, dragging). It can make bubble noises too (off at first).
   - `system-monitor` - round dials to go with the clock: processor, memory, network and disks, each of which can be
     left out; the numbers come from `/proc`, nothing is written to a disk.
   - `network-info` - a round dial for each network connection: name, address, router, speed, data in and out (since
