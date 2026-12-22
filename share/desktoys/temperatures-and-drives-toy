@@ -1,0 +1,432 @@
+'' temperatures-and-drives: round dials of how hot the computer's parts are, and how full its drives.
+''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock and the system monitor.
+''' The processor and the graphics card have a dial each when they tell their temperature. Each drive has one too: the
+''' outer ring is how full it is, the inner one how hot, if the drive tells (an SSD does; for a SATA disk the kernel
+''' needs its module drivetemp). The rings turn orange when it gets hot or full, red when it is too much. Drives in the
+''' network and the small ones the computer starts from are not shown. A graphics card with NVIDIA's own driver does not
+''' tell its temperature here. Nothing is written to a disk.
+'
+' toy-option: Size | number | 120 | Width of a dial | 70, 300, pixels
+' toy-option: Processor | tick | yes | Processor
+' toy-option: Graphics | tick | yes | Graphics card
+' toy-option: Drives | tick | yes | Drives
+' toy-option: Skip | text | | Drives to leave out | Home, Backup
+' toy-option: Units | choice | c | Temperatures in | c=Celsius, f=Fahrenheit
+' toy-option: Pace | choice | 5 | A look every | 2=2 seconds, 5=5 seconds, 10=10 seconds, 30=30 seconds
+' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
+' toy-option: SeeThrough | number | 16 | Background see-through | 0, 100, percent (100: none)
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3"
+
+Private Const BlueLine As Integer = &H4AA3FF
+Private Const GreenLine As Integer = &H4CBF73
+Private Const OrangeLine As Integer = &HF09A3E
+Private Const RedLine As Integer = &HE8606A
+Private Const PurpleLine As Integer = &HA98BF0
+
+Private Const Sensors As String = "/sys/class/hwmon"
+Private Const Blocks As String = "/sys/class/block"
+
+' The local drives, a line each: name of its place, bytes used, bytes free, the file with its temperature
+Private Const Finder As String = "df -PlT -B1 2>/dev/null | while read -r dev type all used free full place; do case $dev in /dev/loop*) continue;; /dev/*) ;; *) continue;; esac; b=$(basename $(readlink -f $dev)); while s=$(ls $1/$b/slaves 2>/dev/null | head -n 1); [ -n \"$s\" ]; do b=$s; done; if [ -e $1/$b/partition ]; then b=$(basename $(dirname $(readlink -f $1/$b))); fi; t=$(ls -d $1/$b/device/hwmon*/temp1_input $1/$b/device/hwmon/hwmon*/temp1_input 2>/dev/null | head -n 1); printf '%s\\t%s\\t%s\\t%s\\t%s\\n' $dev $used $free \"$t\" \"$place\"; done"
+
+Private $hHost As Object
+Private $aDials As New Collection[]                     ' name, file, t (its temperature), warn, hot; a drive: part, free
+Private $aParts As New Collection[]                     ' the processor and the graphics cards, as found
+Private $aDrives As New Collection[]                    ' the drives, as found
+Private $dFound As Date                                 ' the last look for parts and drives
+Private $bLooked As Boolean                             ' the first one is done
+Private $iSee As Integer
+Private $bFaint As Boolean                              ' the plate so see-through that letters need an edge
+Private $bDark As Boolean
+Private $iInk As Integer
+Private $iPlate As Integer
+Private $iDim As Integer
+
+Public Sub Start(hHost As Object)
+
+  $hHost = hHost
+  FindParts()
+  Changed()
+
+End
+
+Public Sub Changed()
+
+  $iSee = Max(0, Min(100, $hHost.Setting("SeeThrough")))
+  $bFaint = $iSee >= 50
+  Select Case $hHost.Setting("Colours")
+    Case "dark"
+      $bDark = True
+    Case "light"
+      $bDark = False
+    Case Else
+      $bDark = $hHost.Dark()
+  End Select
+  If $bDark Then
+    $iInk = &HF0F0F0
+    $iPlate = &H242424
+  Else
+    $iInk = &H202020
+    $iPlate = &HF6F6F6
+  Endif
+  $iDim = Color.Merge($iInk, $iPlate, 0.35)
+  If $bFaint Then $iDim = $iInk
+  $hHost.Every(1000 * Max(2, CInt($hHost.Setting("Pace"))))
+  PickDials()
+  If Not $bLooked Then FindDrives()
+
+End
+
+'' The dials to show, from what there is and what is ticked
+Private Sub PickDials()
+
+  Dim iSize As Integer = Max(70, Min(300, $hHost.Setting("Size")))
+  Dim cPart As Collection
+  Dim sSkip, sOne As String
+
+  $aDials.Clear()
+  For Each cPart In $aParts
+    If $hHost.Setting(cPart["kind"]) Then $aDials.Add(cPart)
+  Next
+  If $hHost.Setting("Drives") Then
+    For Each sOne In Split($hHost.Setting("Skip"), ",")
+      sSkip &= "|" & String.LCase(Trim(sOne))
+    Next
+    sSkip &= "|"
+    For Each cPart In $aDrives
+      If InStr(sSkip, "|" & String.LCase(cPart["name"]) & "|") = 0 Then $aDials.Add(cPart)
+    Next
+  Endif
+  Look()
+  $hHost.Resize(iSize * Columns(), iSize * CInt(Ceil(Max(1, $aDials.Count) / Columns())))
+  $hHost.Redraw()
+
+End
+
+'' Dials beside each other: up to three in a row, four are two by two
+Private Sub Columns() As Integer
+
+  If $aDials.Count = 4 Then Return 2
+  If $aDials.Count > 6 Then Return 4
+  Return Max(1, Min(3, $aDials.Count))
+
+End
+
+'' The temperatures at each look; what parts and drives there are, and how full, once a minute
+Public Sub Tick()
+
+  If DateDiff($dFound, Now, gb.Second) >= 60 Then
+    FindParts()
+    FindDrives()
+  Endif
+  Look()
+  $hHost.Redraw()
+
+End
+
+' ---------------------------------------------------------------- the numbers
+
+Private Sub ReadLine(sPath As String) As String
+
+  Dim sText As String
+
+  Try sText = Trim(File.Load(sPath))
+  Return sText
+
+End
+
+'' A temperature file's degrees; -999: it tells none now
+Private Sub Heat(sPath As String) As Float
+
+  Dim sText As String
+
+  If sPath Then sText = ReadLine(sPath)
+  If Not IsInteger(sText) Then Return -999
+  Return CFloat(sText) / 1000
+
+End
+
+Private Sub Look()
+
+  Dim cPart As Collection
+
+  For Each cPart In $aDials
+    cPart["t"] = Heat(cPart["file"])
+  Next
+
+End
+
+'' The processor's and the graphics cards' sensors, by the names of their drivers
+Private Sub FindParts()
+
+  Dim sDir, sName, sFile, sLabel, sBest, sFirst As String
+  Dim iCards As Integer
+  Dim cPart As Collection
+
+  $dFound = Now
+  $aParts.Clear()
+  If Not IsDir(Sensors) Then Return
+  For Each sDir In Dir(Sensors).Sort()
+    sName = ReadLine(Sensors &/ sDir &/ "name")
+    Select Case sName
+      Case "k10temp", "zenpower", "coretemp", "cpu_thermal", "via_cputemp"
+        sBest = ""
+        sFirst = ""
+        For Each sFile In Dir(Sensors &/ sDir, "temp*_input").Sort()
+          sLabel = ReadLine(Sensors &/ sDir &/ Replace(sFile, "_input", "_label"))
+          If Not sFirst Then sFirst = sFile
+          If sLabel = "Tdie" Or sLabel = "Tctl" Or sLabel Begins "Package" Then
+            If Not sBest Or sLabel = "Tdie" Then sBest = sFile   ' (Tctl may be higher than the real one, for the fans)
+          Endif
+        Next
+        If Not sBest Then sBest = sFirst
+        If Not sBest Then Continue
+        cPart = NewPart("Processor", "Processor", Sensors &/ sDir &/ sBest, 85, 95)
+        If $aParts.Count And If $aParts[0]["kind"] = "Processor" Then
+          cPart["name"] = "Processor 2"
+          $aParts.Add(cPart, 1)
+        Else
+          $aParts.Add(cPart, 0)                         ' before the graphics cards
+        Endif
+      Case "amdgpu", "radeon", "nouveau", "i915", "xe"
+        If Not Exist(Sensors &/ sDir &/ "temp1_input") Then Continue
+        Inc iCards
+        sLabel = "Graphics"
+        If iCards > 1 Then sLabel &= " " & CStr(iCards)
+        $aParts.Add(NewPart("Graphics", sLabel, Sensors &/ sDir &/ "temp1_input", 88, 98))
+    End Select
+  Next
+
+End
+
+Private Sub NewPart(sKind As String, sName As String, sFile As String, fWarn As Float, fHot As Float) As Collection
+
+  Dim cPart As New Collection
+
+  cPart["kind"] = sKind
+  cPart["name"] = sName
+  cPart["file"] = sFile
+  cPart["warn"] = fWarn
+  cPart["hot"] = fHot
+  cPart["t"] = -999.0
+  Return cPart
+
+End
+
+Private Sub FindDrives()
+
+  $hHost.Run(["timeout", "10", "sh", "-c", Finder, "sh", Blocks])
+
+End
+
+'' What Finder printed
+Public Sub Answer(sAnswer As String)
+
+  Dim sLine, sName As String
+  Dim aField As String[]
+  Dim aSeen As New String[]
+  Dim fUsed, fFree, fMax As Float
+  Dim cPart As Collection
+
+  $bLooked = True
+  $aDrives.Clear()
+  For Each sLine In Split(sAnswer, "\n", "", True)
+    aField = Split(sLine, "\t")
+    If aField.Count < 5 Then Continue
+    If aSeen.Exist(aField[0]) Then Continue             ' the same drive at another place
+    fUsed = CFloat(aField[1])
+    fFree = CFloat(aField[2])
+    If fUsed + fFree < 2e9 Or If aField[4] Begins "/boot" Then Continue
+    aSeen.Add(aField[0])
+    sName = File.Name(aField[4])
+    If aField[4] = "/" Then sName = "System"
+    cPart = NewPart("Drive", String.UCase(String.Left(sName)) & String.Mid(sName, 2), aField[3], 50, 60)
+    If aField[3] And If InStr(aField[0], "nvme") Then    ' they stand more, and say how much
+      cPart["warn"] = 70.0
+      cPart["hot"] = 80.0
+      fMax = Heat(Replace(aField[3], "_input", "_max"))
+      If fMax > 50 And fMax < 120 Then
+        cPart["hot"] = fMax
+        cPart["warn"] = fMax - 10
+      Endif
+    Endif
+    cPart["part"] = fUsed / (fUsed + fFree)
+    cPart["free"] = Amount(fFree)
+    $aDrives.Add(cPart)
+  Next
+  PickDials()
+
+End
+
+'' Bytes in words, as the file manager counts them
+Private Sub Amount(fBytes As Float) As String
+
+  If fBytes >= 1e13 Then Return CStr(CInt(fBytes / 1e12)) & " TB"
+  If fBytes >= 1e12 Then Return Format$(fBytes / 1e12, "0.0") & " TB"
+  If fBytes >= 1e10 Then Return CStr(CInt(fBytes / 1e9)) & " GB"
+  If fBytes >= 1e9 Then Return Format$(fBytes / 1e9, "0.0") & " GB"
+  Return CStr(CInt(fBytes / 1e6)) & " MB"
+
+End
+
+Private Sub Degrees(fHeat As Float) As String
+
+  If $hHost.Setting("Units") = "f" Then fHeat = fHeat * 1.8 + 32
+  Return CStr(CInt(Round(fHeat))) & "°"
+
+End
+
+' ---------------------------------------------------------------- drawing
+
+Public Sub Draw(iW As Integer, iH As Integer)
+
+  Dim iColumns As Integer = Columns()
+  Dim fDial As Float = iW / iColumns
+  Dim fLeft As Float
+  Dim i, iLast As Integer
+
+  Paint.Antialias = True
+  If $aDials.Count = 0 Then
+    Plate(iW / 2, iH / 2, iW * 0.47)
+    If $bLooked Then Words("Nothing to show", iW * 0.1, 0, iW * 0.8, iH, $iDim, Align.Center, iW * 0.09, True)
+    Return
+  Endif
+  iLast = $aDials.Count Mod iColumns                    ' a last row with fewer: in the middle
+  For i = 0 To $aDials.Max
+    fLeft = 0
+    If iLast And If i >= $aDials.Count - iLast Then fLeft = (iColumns - iLast) * fDial / 2
+    Dial($aDials[i], fLeft + (i Mod iColumns + 0.5) * fDial, (i \ iColumns + 0.5) * fDial, fDial * 0.47)
+  Next
+
+End
+
+'' One dial around a point
+Private Sub Dial(cPart As Collection, fX As Float, fY As Float, fR As Float)
+
+  Dim fHeat As Float = cPart["t"]
+  Dim fPart As Float = Max(0.01, Min(1, (fHeat - 20) / (cPart["hot"] + 5 - 20)))   ' 20 degrees to a little over too hot
+  Dim iHeat As Integer = BlueLine
+
+  Plate(fX, fY, fR)
+  If cPart["kind"] = "Drive" Then iHeat = PurpleLine
+  If fHeat >= cPart["warn"] Then iHeat = OrangeLine
+  If fHeat >= cPart["hot"] Then iHeat = RedLine
+  Track(fX, fY, fR * 0.82, fR * 0.12)
+  If cPart["kind"] = "Drive" Then
+    Arc(fX, fY, fR * 0.82, fR * 0.12, cPart["part"], Alarm(GreenLine, cPart["part"]))
+    If fHeat > -999 Then
+      Track(fX, fY, fR * 0.65, fR * 0.08)
+      Arc(fX, fY, fR * 0.65, fR * 0.08, fPart, iHeat)
+      Words(CStr(CInt(Round(cPart["part"] * 100))) & " %", fX - fR * 0.5, fY - fR * 0.42, fR, fR * 0.32, $iInk, Align.Center, fR * 0.27, True)
+      Words(cPart["free"] & " free", fX - fR * 0.54, fY - fR * 0.1, fR * 1.08, fR * 0.22, $iDim, Align.Center, fR * 0.17, True)
+      Words(Degrees(fHeat), fX - fR * 0.5, fY + fR * 0.13, fR, fR * 0.26, Shade(iHeat), Align.Center, fR * 0.21, True)
+    Else
+      Words(CStr(CInt(Round(cPart["part"] * 100))) & " %", fX - fR * 0.65, fY - fR * 0.34, fR * 1.3, fR * 0.4, $iInk, Align.Center, fR * 0.33, True)
+      Words(cPart["free"] & " free", fX - fR * 0.65, fY + fR * 0.07, fR * 1.3, fR * 0.24, $iDim, Align.Center, fR * 0.18, True)
+    Endif
+  Else If fHeat > -999 Then
+    Arc(fX, fY, fR * 0.82, fR * 0.12, fPart, iHeat)
+    Words(Degrees(fHeat), fX - fR * 0.65, fY - fR * 0.3, fR * 1.3, fR * 0.6, $iInk, Align.Center, fR * 0.42, True)
+  Else
+    Words("off", fX - fR * 0.65, fY - fR * 0.3, fR * 1.3, fR * 0.6, $iDim, Align.Center, fR * 0.25, True)
+  Endif
+  Words(cPart["name"], fX - fR * 0.48, fY + fR * 0.54, fR * 0.96, fR * 0.24, $iDim, Align.Center, fR * 0.19, True)
+
+End
+
+'' The faint ring under an arc; it fades with the background
+Private Sub Track(fX As Float, fY As Float, fR As Float, fWide As Float)
+
+  If $iSee < 100 Then Arc(fX, fY, fR, fWide, 1, Color.SetAlpha($iInk, 225 + 30 * $iSee \ 100))
+
+End
+
+'' Orange when it gets full, red when it nearly is
+Private Sub Alarm(iColour As Integer, fPart As Float) As Integer
+
+  If fPart >= 0.95 Then Return RedLine
+  If fPart >= 0.85 Then Return OrangeLine
+  Return iColour
+
+End
+
+'' The round plate with the clock's rim
+Private Sub Plate(fX As Float, fY As Float, fR As Float)
+
+  If $iSee >= 100 Then Return
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.Background = Color.SetAlpha($iPlate, $iSee * 255 \ 100)
+  Paint.Fill()
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.LineWidth = Max(1, fR * 0.03)
+  Paint.Background = Color.SetAlpha(Color.Merge($iInk, $iPlate, 0.4), $iSee * 255 \ 100)   ' the rim fades with it
+  Paint.Stroke()
+
+End
+
+'' A part of the arc from the lower left over the top to the lower right
+Private Sub Arc(fX As Float, fY As Float, fR As Float, fWide As Float, fPart As Float, iColour As Integer)
+
+  Dim fAngle As Float
+  Dim i, iSteps As Integer
+
+  If fPart < 0.005 Then Return
+  iSteps = Max(2, CInt(fPart * 60))
+  For i = 0 To iSteps
+    fAngle = Pi * (0.75 + 1.5 * fPart * i / iSteps)
+    If i = 0 Then
+      Paint.MoveTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Else
+      Paint.LineTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Endif
+  Next
+  Paint.LineWidth = fWide
+  Paint.LineCap = Paint.LineCapRound
+  Paint.LineJoin = Paint.LineJoinRound
+  Paint.Background = iColour
+  Paint.Stroke()
+
+End
+
+'' A line's colour for letters: darker on a light plate
+Private Sub Shade(iColour As Integer) As Integer
+
+  If $bDark Then Return iColour
+  Return Color.Merge(iColour, 0, 0.35)
+
+End
+
+'' Text in a box, so many pixels high; too long: cut off, or all of it smaller; with a faint plate an edge around the letters
+Private Sub Words(sText As String, fX As Float, fY As Float, fW As Float, fH As Float, iColour As Integer, iAlign As Integer, fHigh As Float, Optional bAll As Boolean)
+
+  Dim hFont As Font = Font["20"]
+  Dim iX, iY As Integer
+
+  hFont.Size = Max(5, 20 * fHigh * 1.2 / hFont.TextHeight("Wg"))
+  If bAll And If hFont.TextWidth(sText) > fW Then hFont.Size = Max(5, hFont.Size * fW / hFont.TextWidth(sText) - 0.2)
+  Paint.Font = hFont
+  If Not bAll And If hFont.TextWidth(sText) > fW Then
+    While Len(sText) > 1 And hFont.TextWidth(sText & "...") > fW
+      sText = String.Left(sText, String.Len(sText) - 1)
+    Wend
+    sText &= "..."
+  Endif
+  If $bFaint Then
+    Paint.Background = Color.SetAlpha($iPlate, 90)
+    For iX = -1 To 1
+      For iY = -1 To 1
+        If iX <> 0 Or iY <> 0 Then Paint.DrawText(sText, fX + iX, fY + iY, fW, fH, iAlign)
+      Next
+    Next
+  Endif
+  Paint.Background = iColour
+  Paint.DrawText(sText, fX, fY, fW, fH, iAlign)
+
+End

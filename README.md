@@ -261,6 +261,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
     from the pointer; after three flights it is tired for five seconds and can be caught (its menu, dragging). It can make bubble noises too (off at first).
   - `system-monitor` - round dials to go with the clock: processor, memory, network and disks, each of which can be
     left out; the numbers come from `/proc`, nothing is written to a disk.
+  - `temperatures-and-drives` - round dials of how hot the processor and the graphics card are, and one for each drive:
+    how full it is, how much is free and, if it tells, how hot; orange, then red, when it is too much. Drives can be
+    left out by name; Celsius or Fahrenheit.
   - `network-info` - a round dial for each network connection: name, address, router, speed, data in and out (since
     the computer started, or now); with Wi-Fi the ring is the signal. NetworkManager is asked, nothing is sent out.
   - `calendar` - the month, today marked, just its text or on a round plate whose ring is how far the month has
