@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.16). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.17). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
@@ -225,7 +225,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   every 30 s and the panel looks itself too (curl, not tied to one device), its answer winning, so two ports on one
   network no longer show "no internet" while it works: it replaces nm-applet, which runs only in the MATE session), a sound button (the default output's volume: a click opens a slider with mute
   and the outputs to choose from, the wheel louder or softer, a middle click mutes, Sound Settings opens the gsh
-  Settings window's Sound page; `pactl`, PipeWire or PulseAudio), the system tray (the XApp status icons from D-Bus, and the
+  Settings window's Sound page; `pactl`, PipeWire or PulseAudio), the system tray (the XApp status icons from D-Bus, whose programs it never waits for: one that hangs cannot stop the panel, and the
   old X11 tray, taken over from any other tray) and a clock. At login it puts the pointer in the middle of its screen, the primary one (3 s after it starts, checked a second later and done again if something moved it, one line in `deskpanel.log` saying where it went). When the screens change (a layout set after it started, a screen plugged in, cables swapped) it looks again once they have held for 10 seconds: other places or sizes, or its own screen now another one, and it places itself again (a Problem line in `deskpanel.log`); the same screens in another order (as after a monitor woke up) only have which one is which read again. A sleeping monitor that drops off and comes back every few seconds no longer moves it. A dock window: on every workspace, above the
   others, and maximized windows stay clear of it. `deskpanel -q` stops it. A right click on an empty part: its
   screen, position (top, bottom, left, right: only sides at the desktop's edge), size, background (colour mode,
