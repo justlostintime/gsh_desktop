@@ -2,7 +2,8 @@
 ''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock. Nothing is asked of the
 ''' Internet before you type a town. Then Open-Meteo (open-meteo.com, free, no account; its data is CC BY 4.0) is asked
 ''' where that is, and for its weather every half hour: it learns your computer's address and the town, nothing else.
-''' When there are several towns of a name, add the state or the country after a comma: Paris, Texas. The ring is how
+''' When there are several towns of a name, add the state or the country: Paris, Texas or
+''' Paris TX. The ring is how
 ''' far it is from the day's lowest temperature to its highest. A click shows the next four days, another today again.
 '
 ' toy-option: Town | text | | Town | Paris   or   Paris, Texas
@@ -10,7 +11,7 @@
 ' toy-option: Units | choice | own | Units | own=As in your country, c=Celsius and km/h, f=Fahrenheit and mph
 ' toy-option: More | tick | yes | What it feels like, and the wind
 ' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
-' toy-option: SeeThrough | number | 16 | Plate see-through | 0, 100, percent (100: no plate)
+' toy-option: SeeThrough | number | 16 | Background see-through | 0, 100, percent (100: none)
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -24,6 +25,7 @@ Private Const OrangeLine As Integer = &HF09A3E
 Private Const BlueLine As Integer = &H4AA3FF
 Private Const SunColour As Integer = &HFFC83D
 Private Const MoonColour As Integer = &HE8E4C8
+Private Const States As String = "al=alabama,ak=alaska,az=arizona,ar=arkansas,ca=california,co=colorado,ct=connecticut,de=delaware,fl=florida,ga=georgia,hi=hawaii,id=idaho,il=illinois,in=indiana,ia=iowa,ks=kansas,ky=kentucky,la=louisiana,me=maine,md=maryland,ma=massachusetts,mi=michigan,mn=minnesota,ms=mississippi,mo=missouri,mt=montana,ne=nebraska,nv=nevada,nh=new hampshire,nj=new jersey,nm=new mexico,ny=new york,nc=north carolina,nd=north dakota,oh=ohio,ok=oklahoma,or=oregon,pa=pennsylvania,ri=rhode island,sc=south carolina,sd=south dakota,tn=tennessee,tx=texas,ut=utah,vt=vermont,va=virginia,wa=washington,wv=west virginia,wi=wisconsin,wy=wyoming,ab=alberta,bc=british columbia,mb=manitoba,nb=new brunswick,nl=newfoundland and labrador,ns=nova scotia,on=ontario,pe=prince edward island,qc=quebec,sk=saskatchewan"
 
 Private $hHost As Object
 Private $iSee As Integer
@@ -35,7 +37,11 @@ Private $iDim As Integer
 
 Private $sTown As String                                ' as it was typed
 Private $sUnits As String                               ' c or f; "": the country's not known yet
+Private $sName As String                                ' its name without the state or country
+Private $sIn As String                                  ' that, in small letters
+Private $bWhole As Boolean                              ' the last word was no state: all of it is the name
 Private $sPlace As String                               ' the town's own name, once it is found
+Private $sFull As String                                ' and its state or country
 Private $sWhere As String                               ' its latitude and longitude, for the question
 Private $sNote As String                                ' instead of the weather
 Private $sAsked As String                               ' what is asked now: units, place, weather; "": nothing
@@ -90,6 +96,7 @@ Public Sub Changed()
   If $bFaint Then $iDim = $iInk
   If sTown <> $sTown Then
     $sTown = sTown
+    $bWhole = False
     $sPlace = ""
     $sWhere = ""
     $dGot = Null
@@ -152,7 +159,8 @@ Private Sub AskNext()
   If Not $sWhere Then
     $sNote = "Looking for|" & $sTown
     $sAsked = "place"
-    $hHost.Run(["curl", "-fsS", "--max-time", "15", "-G", "https://geocoding-api.open-meteo.com/v1/search", "--data-urlencode", "name=" & Trim(Split($sTown & ",", ",")[0]), "-d", "count=50", "-d", "language=en"])
+    SplitTown()
+    $hHost.Run(["curl", "-fsS", "--max-time", "15", "-G", "https://geocoding-api.open-meteo.com/v1/search", "--data-urlencode", "name=" & $sName, "-d", "count=50", "-d", "language=en"])
     Return
   Endif
   sUrl = "https://api.open-meteo.com/v1/forecast?" & $sWhere & "&current=temperature_2m,apparent_temperature,is_day,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=5&timezone=auto"
@@ -181,6 +189,9 @@ Public Sub Answer(sAnswer As String)
         NoAnswer()
       Else If FindPlace(sAnswer) Then
         AskNext()
+      Else If $sIn And If InStr($sTown, ",") = 0 Then   ' again, the last word as a part of the name
+        $bWhole = True
+        AskNext()
       Else
         $sNote = $sTown & "|was not found"
         $dNext = DateAdd(Now, gb.Day, 1)
@@ -204,27 +215,61 @@ Private Sub NoAnswer()
 
 End
 
-'' The first place of the answer, or the first in the state or country after the comma
+'' The town as typed, in its name and its state or country: after a comma, or a state at the end (Paris TX)
+Private Sub SplitTown()
+
+  Dim sSmall As String = String.LCase($sTown)
+  Dim sState, sWord As String
+  Dim iAt As Integer = InStr($sTown, ",")
+
+  $sName = $sTown
+  $sIn = ""
+  If iAt Then
+    $sName = Trim(Left($sTown, iAt - 1))
+    $sIn = String.LCase(Trim(Mid($sTown, iAt + 1)))
+    Return
+  Endif
+  If $bWhole Then Return
+  For Each sState In Split(States, ",")
+    For Each sWord In Split(sState, "=")
+      If Len(sWord) > Len($sIn) And If sSmall Ends " " & sWord Then $sIn = sWord   ' (west virginia, not virginia)
+    Next
+  Next
+  If $sIn Then $sName = Trim(Left($sTown, Len($sTown) - Len($sIn)))
+
+End
+
+'' The answer's first place, in the state or country asked for: as a state first (CA: California, then Canada)
 Private Sub FindPlace(sAnswer As String) As Boolean
 
   Dim aPart As String[] = Split(sAnswer, "{")
-  Dim aTown As String[] = Split($sTown, ",")
-  Dim sIn, sPart, sKey As String
-  Dim bFits As Boolean
+  Dim sPart, sKey, sState As String
 
-  If aTown.Count > 1 Then sIn = String.LCase(Trim(aTown[1]))
+  For Each sState In Split(States, ",")
+    If $sIn And If sState Begins $sIn & "=" Then
+      For Each sPart In aPart
+        If String.LCase(Field(sPart, "admin1")) = Split(sState, "=")[1] Then Return TakePlace(sPart)
+      Next
+    Endif
+  Next
   For Each sPart In aPart
     If InStr(sPart, "\"latitude\":") = 0 Then Continue
-    bFits = Not sIn
-    For Each sKey In ["country_code", "country", "admin1", "admin2"]
-      If sIn And If String.LCase(Field(sPart, sKey)) Begins sIn Then bFits = True
+    If Not $sIn Then Return TakePlace(sPart)
+    For Each sKey In ["admin1", "country_code", "country", "admin2"]
+      If String.LCase(Field(sPart, sKey)) Begins $sIn Then Return TakePlace(sPart)
     Next
-    If Not bFits Then Continue
-    $sPlace = Field(sPart, "name")
-    $sWhere = "latitude=" & Field(sPart, "latitude") & "&longitude=" & Field(sPart, "longitude")
-    Return True
   Next
   Return False
+
+End
+
+Private Sub TakePlace(sPart As String) As Boolean
+
+  $sPlace = Field(sPart, "name")
+  $sFull = $sPlace & ", " & Field(sPart, "country")
+  If InStr("US,CA,AU", Field(sPart, "country_code")) And If Field(sPart, "admin1") Then $sFull = $sPlace & ", " & Field(sPart, "admin1")
+  $sWhere = "latitude=" & Field(sPart, "latitude") & "&longitude=" & Field(sPart, "longitude")
+  Return True
 
 End
 
@@ -303,7 +348,7 @@ Public Sub Draw(iW As Integer, iH As Integer)
 
   Paint.Antialias = True
   Plate(fX, fY, fR)
-  Arc(fX, fY, fR * 0.88, fR * 0.07, 1, Color.SetAlpha($iInk, 225))
+  If $iSee < 100 Then Arc(fX, fY, fR * 0.88, fR * 0.07, 1, Color.SetAlpha($iInk, 225 + 30 * $iSee \ 100))
   If IsNull($dGot) Then
     aNote = Split($sNote & "|", "|")
     Sky(2, True, fX, fY - fR * 0.25, fR * 0.28)
@@ -348,13 +393,13 @@ Private Sub NextDays(fX As Float, fY As Float, fR As Float)
   For i = 1 To Min(4, $aDate.Max)
     fTop = fY - fR * 0.6 + (i - 1) * fR * 0.28
     aDate = Split($aDate[i], "-")
-    Words(Format$(Date(CInt(aDate[0]), CInt(aDate[1]), CInt(aDate[2])), "ddd"), fX - fR * 0.62, fTop, fR * 0.32, fR * 0.24, $iInk, Align.Left, fR * 0.14, True)
+    Words(Format$(Date(CInt(aDate[0]), CInt(aDate[1]), CInt(aDate[2])), "ddd"), fX - fR * 0.62, fTop, fR * 0.26, fR * 0.24, $iInk, Align.Left, fR * 0.14, True)
     Sky(Number($aCode[i]), True, fX - fR * 0.22, fTop + fR * 0.12, fR * 0.115)
     Words(Degrees(Number($aLow[i])), fX - fR * 0.09, fTop, fR * 0.22, fR * 0.24, $iDim, Align.Right, fR * 0.13, True)
     Words(Degrees(Number($aHigh[i])), fX + fR * 0.16, fTop, fR * 0.22, fR * 0.24, $iInk, Align.Right, fR * 0.13, True)
     If $aRain.Count > i And If Number($aRain[i]) >= 5 Then Words(CStr(CInt(Number($aRain[i]))) & "%", fX + fR * 0.41, fTop, fR * 0.25, fR * 0.24, Shade(BlueLine), Align.Right, fR * 0.115, True)
   Next
-  Words($sPlace, fX - fR * 0.45, fY + fR * 0.63, fR * 0.9, fR * 0.2, $iDim, Align.Center, fR * 0.135)
+  Words($sFull, fX - fR * 0.5, fY + fR * 0.63, fR, fR * 0.2, $iDim, Align.Center, fR * 0.135, True)
 
 End
 
@@ -551,7 +596,7 @@ Private Sub Plate(fX As Float, fY As Float, fR As Float)
   Paint.Fill()
   Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
   Paint.LineWidth = Max(1, fR * 0.03)
-  Paint.Background = Color.Merge($iInk, $iPlate, 0.4)
+  Paint.Background = Color.SetAlpha(Color.Merge($iInk, $iPlate, 0.4), $iSee * 255 \ 100)   ' the rim fades with it
   Paint.Stroke()
 
 End
