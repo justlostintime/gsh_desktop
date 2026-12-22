@@ -38,7 +38,7 @@ Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 
 Private Const Modes As String = "dark,light,system"
-Private Const Order As String = "drives,appearance,windows,mouse,keyboard,shortcuts,sound,defaults,startup,panel,menu,desktop,notifications,screensaver,power,displays,system,troubleshooting"
+Private Const Order As String = "drives,appearance,windows,mouse,keyboard,shortcuts,sound,defaults,startup,panel,menu,desktop,toys,notifications,screensaver,power,displays,system,troubleshooting"
 Private Const ListWidth As Integer = 170
 Public Const Pad As Integer = 16
 
@@ -194,6 +194,8 @@ Private Sub Shown(sName As String) As String
       Return "Startup Programs"
     Case "desktop"
       Return "Desktop Icons"
+    Case "toys"
+      Return "Desktop Toys"
   End Select
   Return UCase(Left(sName)) & Mid(sName, 2)
 

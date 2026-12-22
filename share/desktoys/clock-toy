@@ -1,0 +1,259 @@
+'' clock: a clock with hands or digits, with the date if you like.
+''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings). It looks at the time as each second begins and
+''' draws itself again only when what it shows has changed: once a minute without the seconds.
+'
+' toy-option: Face | choice | hands | Face | hands=Hands, digits=Digits
+' toy-option: Size | number | 200 | Width | 100, 600, pixels
+' toy-option: Seconds | tick | yes | Show the seconds
+' toy-option: Date | tick | yes | Show the date
+' toy-option: Hours24 | tick | yes | 24 hours (with digits)
+' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
+' toy-option: Plate | tick | yes | A plate behind it (else only the clock itself, over the desktop)
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3"
+
+Private Const Accent As Integer = &HE0605A              ' the second hand
+
+Private $hHost As Object
+Private $sFace As String
+Private $bSeconds As Boolean
+Private $bDate As Boolean
+Private $bHours24 As Boolean
+Private $bPlate As Boolean
+Private $bDark As Boolean
+Private $iEdge As Integer                               ' without a plate: the edge around hands and letters
+Private $sShown As String                               ' the time drawn last
+
+Public Sub Start(hHost As Object)
+
+  $hHost = hHost
+  Changed()
+  hHost.Every(1000)
+
+End
+
+Public Sub Changed()
+
+  Dim iSize As Integer = $hHost.Setting("Size")
+
+  $sFace = $hHost.Setting("Face")
+  $bSeconds = $hHost.Setting("Seconds")
+  $bDate = $hHost.Setting("Date")
+  $bHours24 = $hHost.Setting("Hours24")
+  $bPlate = $hHost.Setting("Plate")
+  Select Case $hHost.Setting("Colours")
+    Case "dark"
+      $bDark = True
+    Case "light"
+      $bDark = False
+    Case Else
+      $bDark = $hHost.Dark()
+  End Select
+  iSize = Max(100, Min(600, iSize))
+  If $sFace = "digits" Then
+    If $bDate Then
+      $hHost.Resize(iSize, iSize \ 2)
+    Else
+      $hHost.Resize(iSize, iSize * 3 \ 8)
+    Endif
+  Else
+    $hHost.Resize(iSize, iSize)
+  Endif
+  $hHost.Redraw()
+
+End
+
+Public Sub Tick()
+
+  If TimeText(Now) & Format$(Now, "dd") <> $sShown Then $hHost.Redraw()
+
+End
+
+'' The time as the digits show it
+Private Sub TimeText(dNow As Date) As String
+
+  Dim sText As String = CStr(Hour(dNow))
+  Dim iHour As Integer = Hour(dNow)
+
+  If $bHours24 Then
+    sText = Format$(iHour, "00")
+  Else
+    iHour = iHour Mod 12
+    If iHour = 0 Then iHour = 12
+    sText = CStr(iHour)
+  Endif
+  sText &= ":" & Format$(Minute(dNow), "00")
+  If $bSeconds Then sText &= ":" & Format$(Second(dNow), "00")
+  If Not $bHours24 Then
+    If Hour(dNow) < 12 Then
+      sText &= " am"
+    Else
+      sText &= " pm"
+    Endif
+  Endif
+  Return sText
+
+End
+
+Public Sub Draw(iW As Integer, iH As Integer)
+
+  Dim dNow As Date = Now
+  Dim iInk, iPlate, iDim As Integer
+
+  $sShown = TimeText(dNow) & Format$(dNow, "dd")
+  If $bDark Then
+    iInk = &HF0F0F0
+    iPlate = &H242424
+  Else
+    iInk = &H202020
+    iPlate = &HF6F6F6
+  Endif
+  iDim = Color.Merge(iInk, iPlate, 0.4)
+  If Not $bPlate Then iDim = iInk                       ' over a picture grey cannot be read
+  $iEdge = Color.SetAlpha(iPlate, 90)
+  Paint.Antialias = True
+  If $sFace = "digits" Then
+    DrawDigits(dNow, iW, iH, iInk, iPlate, iDim)
+  Else
+    DrawHands(dNow, iW, iInk, iPlate, iDim)
+  Endif
+
+End
+
+Private Sub DrawDigits(dNow As Date, iW As Integer, iH As Integer, iInk As Integer, iPlate As Integer, iDim As Integer)
+
+  Dim sTime As String = TimeText(dNow)
+  Dim sWide As String
+  Dim i, iTimeH As Integer
+  Dim fTop As Float
+
+  If $bPlate Then
+    RoundBox(iW, iH, iH / 8)
+    Paint.Background = Color.SetAlpha(iPlate, 40)
+    Paint.Fill()
+  Endif
+  sWide = sTime                                         ' measured with the widest digits, so it does not jump about
+  For i = 0 To 9
+    sWide = Replace(sWide, CStr(i), "0")
+  Next
+  iTimeH = iH
+  If $bDate Then iTimeH = iH * 5 \ 8
+  Paint.Font = Fitting(sWide, iW * 0.86, iTimeH * 0.86, True)
+  If $bDate Then fTop = iH * 0.05
+  Words(sTime, 0, fTop, iW, iTimeH, iInk)
+  If $bDate Then
+    Paint.Font = Fitting("Wednesday 30 September", iW * 0.86, iH * 0.24, False)
+    Words(Format$(dNow, "dddd d mmmm"), 0, iH * 0.66, iW, iH * 0.24, iDim)
+  Endif
+
+End
+
+Private Sub DrawHands(dNow As Date, iW As Integer, iInk As Integer, iPlate As Integer, iDim As Integer)
+
+  Dim fR As Float = iW / 2
+  Dim i As Integer
+  Dim fMinute As Float = Minute(dNow) + Second(dNow) / 60
+
+  If Not $bSeconds Then fMinute = Minute(dNow)
+  If $bPlate Then
+    Paint.Ellipse(1, 1, iW - 2, iW - 2)
+    Paint.Background = Color.SetAlpha(iPlate, 40)
+    Paint.Fill()
+    Paint.Ellipse(fR * 0.03, fR * 0.03, fR * 1.94, fR * 1.94)
+    Paint.LineWidth = fR * 0.03
+    Paint.Background = iDim
+    Paint.Stroke()
+  Endif
+  Paint.LineCap = Paint.LineCapRound
+  For i = 0 To 59                                       ' the marks: the hours long, the minutes short
+    If i Mod 5 = 0 Then
+      Hand(fR, i / 60, 0.78, 0.88, 0.035, iInk)
+    Else If iW >= 160 Then
+      Hand(fR, i / 60, 0.86, 0.88, 0.012, iDim)
+    Endif
+  Next
+  If $bDate Then
+    Paint.Font = Fitting("Wed 30", fR * 0.6, fR * 0.2, False)
+    Words(Format$(dNow, "ddd d"), fR * 0.5, fR * 1.32, fR, fR * 0.24, iDim)
+  Endif
+  Hand(fR, ((Hour(dNow) Mod 12) + fMinute / 60) / 12, -0.1, 0.5, 0.075, iInk)
+  Hand(fR, fMinute / 60, -0.12, 0.74, 0.05, iInk)
+  If $bSeconds Then Hand(fR, Second(dNow) / 60, -0.18, 0.8, 0.02, Accent)
+  Paint.Ellipse(fR * 0.95, fR * 0.95, fR * 0.1, fR * 0.1)
+  Paint.Background = iInk
+  If $bSeconds Then Paint.Background = Accent
+  Paint.Fill()
+
+End
+
+'' A line from the middle outwards, at a part of the turn (0: up, 0.25: right), between two parts of the radius
+Private Sub Hand(fR As Float, fTurn As Float, fFrom As Float, fTo As Float, fWidth As Float, iColour As Integer)
+
+  Dim fX As Float = Sin(fTurn * 2 * Pi)
+  Dim fY As Float = - Cos(fTurn * 2 * Pi)
+
+  If Not $bPlate Then
+    Paint.MoveTo(fR + fX * fFrom * fR, fR + fY * fFrom * fR)
+    Paint.LineTo(fR + fX * fTo * fR, fR + fY * fTo * fR)
+    Paint.LineWidth = fWidth * fR + 3
+    Paint.Background = $iEdge
+    Paint.Stroke()
+  Endif
+  Paint.MoveTo(fR + fX * fFrom * fR, fR + fY * fFrom * fR)
+  Paint.LineTo(fR + fX * fTo * fR, fR + fY * fTo * fR)
+  Paint.LineWidth = fWidth * fR
+  Paint.Background = iColour
+  Paint.Stroke()
+
+End
+
+'' Text in the middle of a box, without a plate with an edge around the letters
+Private Sub Words(sText As String, fX As Float, fY As Float, fW As Float, fH As Float, iColour As Integer)
+
+  Dim iX, iY As Integer
+
+  If Not $bPlate Then
+    Paint.Background = $iEdge
+    For iX = -1 To 1
+      For iY = -1 To 1
+        If iX <> 0 Or iY <> 0 Then Paint.DrawText(sText, fX + iX, fY + iY, fW, fH, Align.Center)
+      Next
+    Next
+  Endif
+  Paint.Background = iColour
+  Paint.DrawText(sText, fX, fY, fW, fH, Align.Center)
+
+End
+
+'' A rectangle with round corners, the whole toy
+Private Sub RoundBox(fW As Float, fH As Float, fR As Float)
+
+  Paint.MoveTo(fR, 0)
+  Paint.LineTo(fW - fR, 0)
+  Paint.CurveTo(fW - fR * 0.45, 0, fW, fR * 0.45, fW, fR)
+  Paint.LineTo(fW, fH - fR)
+  Paint.CurveTo(fW, fH - fR * 0.45, fW - fR * 0.45, fH, fW - fR, fH)
+  Paint.LineTo(fR, fH)
+  Paint.CurveTo(fR * 0.45, fH, 0, fH - fR * 0.45, 0, fH - fR)
+  Paint.LineTo(0, fR)
+  Paint.CurveTo(0, fR * 0.45, fR * 0.45, 0, fR, 0)
+  Paint.ClosePath()
+
+End
+
+'' The largest font in which a text fits a box
+Private Sub Fitting(sText As String, fW As Float, fH As Float, bBold As Boolean) As Font
+
+  Dim hFont As Font = Font["40"]
+
+  hFont.Bold = bBold
+  hFont.Size = Max(5, 40 * Min(fW / hFont.TextWidth(sText), fH / hFont.TextHeight(sText)))
+  Return hFont
+
+End

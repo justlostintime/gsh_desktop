@@ -44,7 +44,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   light/dark theme), publishes the state as variables in the desktop's segment and runs handler scripts in
   `~/.gshdesktop/handlers/` when something happens. `deskd [-v] [segment]` runs it, `deskd -q [segment]` stops it,
   `deskd -p [segment]` prints what it publishes. It refuses a Wayland session. It also keeps the desktop running:
-  when desksettings, deskpolkit, desknotify, deskicons, deskpanel, deskmenu, desklaunch or deskscreen ends without being stopped (its pid file is still there, its
+  when desksettings, deskpolkit, desknotify, deskicons, deskpanel, deskmenu, desklaunch, deskscreen or desktoys ends without being stopped (its pid file is still there, its
   process gone: a crash or a kill), deskd starts it again with the session's environment, at most three times in a
   minute, then gives up with a notification until the program is started again (`Keep/Programs` in
   `config/desktop.conf` lists them). Each restart is in `deskd.log`, with what the program printed as it died. The
@@ -253,6 +253,17 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   (and serves objects on the system bus only after taking a name, which users may not). `deskpolkit -q` stops it;
   `deskpolkit --process PID` is the agent of that one process only, for tests. When another agent has the session
   it says so and ends. Log: `~/.gshdesktop/deskpolkit.log` (each request's action and program, how it ended).
+- `bin/desktoys` - the desktop toys: small things that live on the desktop, just above its icons and below every
+  window, on every workspace, Show Desktop too. The Desktop Toys page of gsh Settings installs and removes them and has
+  their settings; drag one to move it, a right click has Settings and Remove. With none installed desktoys does not run.
+  - `clock` - hands or digits, seconds, date, 12 or 24 hours, dark or light, with or without a plate behind it.
+
+  A toy is a gsh script, `share/desktoys/<name>-toy` (installed to `gsh-desktop/desktoys`; your own go in
+  `~/.gshdesktop/toys/`), compiled and loaded by gb.scripter; its header lists its settings (`' toy-option:` lines),
+  so the Settings page shows them without running it. How to write one is in desktoys' header; `desktoys --check NAME`
+  compiles one, `-l` lists them, `-r` starts it again. A toy with an error is taken off the desktop and the others
+  stay; their settings are in `config/desktoys.conf`, problems in `desktoys.log`. The see-through parts need the
+  compositor (picom).
 - `bin/deskicons` - the desktop: one window under all others across every screen, with the background (MATE's
   background settings: colour, picture and how it is placed; or the gsh logo, 3 inches wide (measured from the
   monitor's own size) in the middle of each screen on the background colour: `Picture/Default="gsh"`, which

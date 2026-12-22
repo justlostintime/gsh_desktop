@@ -9,6 +9,7 @@
 #   share/desksplash             -> /usr/share/gsh-desktop/desksplash (the source), compiled by postinst into
 #                                   desksplash.gambas for the Gambas installed there: the first picture at login
 #   share/desksettings/*         -> /usr/share/gsh-desktop/desksettings: desksettings' plugins
+#   share/desktoys/*             -> /usr/share/gsh-desktop/desktoys: the desktop toys
 #   share/*.desktop              -> /etc/xdg/autostart: the startup entries, each OnlyShowIn=GSH (the gsh desktop only)
 #   share/applications/*.desktop -> /usr/share/applications: menu entries, the window manager component
 #   share/xsessions/*.desktop    -> /usr/share/xsessions: the "gsh desktop" choice at the login screen
@@ -35,6 +36,7 @@ chmod 755 "$ROOT"                                       # (mktemp makes it priva
 
 BIN=/usr/bin
 install -d "$ROOT/DEBIAN" "$ROOT$BIN" "$ROOT/usr/share/gsh-desktop/deskprefs" "$ROOT/usr/share/gsh-desktop/desksettings" \
+    "$ROOT/usr/share/gsh-desktop/desktoys" \
     "$ROOT/etc/xdg/autostart" "$ROOT/usr/share/applications" "$ROOT/usr/share/xsessions" \
     "$ROOT/usr/share/icons/hicolor/scalable/apps" "$ROOT/usr/share/slick-greeter/badges" \
     "$ROOT/usr/share/xdg-desktop-portal" "$ROOT/usr/share/doc/$NAME"
@@ -43,6 +45,7 @@ install -d "$ROOT/DEBIAN" "$ROOT$BIN" "$ROOT/usr/share/gsh-desktop/deskprefs" "$
 for p in bin/*; do ./stamp.sh "$p" "$ROOT$BIN/$(basename "$p")"; chmod 755 "$ROOT$BIN/$(basename "$p")"; done
 for p in share/deskprefs/*; do d="$ROOT/usr/share/gsh-desktop/deskprefs/$(basename "$p")"; ./stamp.sh "$p" "$d"; chmod 644 "$d"; done
 for p in share/desksettings/*; do d="$ROOT/usr/share/gsh-desktop/desksettings/$(basename "$p")"; ./stamp.sh "$p" "$d"; chmod 644 "$d"; done
+for p in share/desktoys/*; do d="$ROOT/usr/share/gsh-desktop/desktoys/$(basename "$p")"; ./stamp.sh "$p" "$d"; chmod 644 "$d"; done
 install -d "$ROOT/usr/share/gsh-desktop/desksplash/.src"
 install -m 644 share/desksplash/.project "$ROOT/usr/share/gsh-desktop/desksplash/"
 install -m 644 share/desksplash/.src/* "$ROOT/usr/share/gsh-desktop/desksplash/.src/"

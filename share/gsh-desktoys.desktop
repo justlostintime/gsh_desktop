@@ -1,0 +1,13 @@
+# gsh_desktop - SPDX-License-Identifier: GPL-2.0-or-later
+[Desktop Entry]
+Type=Application
+Name=gsh desktop toys
+Comment=The desktop toys installed in gsh Settings (a clock...); with none it ends at once
+Exec=@BINDIR@/desktoys
+Icon=gsh-desktop
+Terminal=false
+OnlyShowIn=GSH;
+X-MATE-Autostart-enabled=true
+X-MATE-Autostart-Delay=5
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=5

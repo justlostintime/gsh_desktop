@@ -16,6 +16,7 @@
 #                                   (these two when turned on in the accessibility settings)
 #   share/desksettings/*         -> ~/.local/share/gsh-desktop/desksettings: desksettings' plugins
 #   share/deskprefs/*            -> ~/.local/share/gsh-desktop/deskprefs: the gsh Settings window's pages
+#   share/desktoys/*             -> ~/.local/share/gsh-desktop/desktoys: the desktop toys (gsh Settings installs them)
 #   share/desksplash             -> ~/.local/share/gsh-desktop/desksplash.gambas: the first picture at login, compiled
 #                                   here by Gambas's gbc3 and gba3 (gambas3-dev-tools); deskgo runs it
 #   share/applications/*.desktop -> ~/.local/share/applications: menu entries (Screensaver, Displays: pages of gsh Settings), and the
@@ -56,6 +57,8 @@ PLUGINS="${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/desksettings"
 PLUGINFILES=$(cd share/desksettings && ls)
 PAGES="${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/deskprefs"
 PAGEFILES=$(cd share/deskprefs && ls)
+TOYS="${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/desktoys"
+TOYFILES=$(cd share/desktoys && ls)
 SPLASH="${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/desksplash.gambas"
 KEEP="$HOME/.gshdesktop"                                # the desktop's own data (kept at --uninstall)
 PORTALS="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal"
@@ -64,7 +67,7 @@ XSESSIONS=/usr/share/xsessions                          # the login screen's cho
 BADGES=/usr/share/slick-greeter/badges                 # the login screen's session icons (Linux Mint's slick-greeter)
 
 if [ "$1" = "--uninstall" ]; then
-    for p in deskd desklaunch deskpanel desknotify deskicons deskmenu deskscreen desksettings deskpolkit gsh_assets; do
+    for p in deskd desklaunch deskpanel desknotify deskicons deskmenu deskscreen desksettings deskpolkit desktoys gsh_assets; do
         [ -x "$BIN/$p" ] && "$BIN/$p" -q 2>/dev/null || true
     done
     [ -n "$XDG_RUNTIME_DIR" ] && [ -f "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid" ] && kill "$(cat "$XDG_RUNTIME_DIR/desklist-$USER""desk.pid")" 2>/dev/null || true
@@ -75,8 +78,9 @@ if [ "$1" = "--uninstall" ]; then
     for p in $PLUGINFILES; do rm -f "$PLUGINS/$p"; done
     for p in $PORTALFILES; do rm -f "$PORTALS/$p"; done
     for p in $PAGEFILES; do rm -f "$PAGES/$p"; done
+    for p in $TOYFILES; do rm -f "$TOYS/$p"; done
     rm -f "$SPLASH"
-    rmdir "$PLUGINS" "$PAGES" 2>/dev/null || true
+    rmdir "$PLUGINS" "$PAGES" "$TOYS" 2>/dev/null || true
     rm -f "$ICONS/gsh-desktop.svg"
     echo "removed: $(echo $PROGRAMS) from $BIN, $(echo $ENTRIES) from $AUTO"
     GONE=""
@@ -131,7 +135,7 @@ else
     echo "note: no dpkg here: check by hand that gsh, Gambas 3.22 or later and the rest of the file DEPENDS are installed"
 fi
 
-mkdir -p "$BIN" "$AUTO" "$APPS" "$PLUGINS" "$PAGES" "$KEEP" "$PORTALS"
+mkdir -p "$BIN" "$AUTO" "$APPS" "$PLUGINS" "$PAGES" "$TOYS" "$KEEP" "$PORTALS"
 # each program, page and plugin with its version stamp (stamp.sh)
 for p in $PROGRAMS; do ./stamp.sh "bin/$p" "$BIN/$p"; chmod 755 "$BIN/$p"; done
 for p in $GONEPROGRAMS; do rm -f "$BIN/$p"; done
@@ -140,6 +144,7 @@ for d in $GONEDBUS; do rm -f "$SERVICES/$d"; done
 for a in $APPFILES; do sed "s#@BINDIR@#$BIN#g" "share/applications/$a" > "$APPS/$a"; done
 for p in $PLUGINFILES; do ./stamp.sh "share/desksettings/$p" "$PLUGINS/$p"; chmod 644 "$PLUGINS/$p"; done
 for p in $PAGEFILES; do ./stamp.sh "share/deskprefs/$p" "$PAGES/$p"; chmod 644 "$PAGES/$p"; done
+for p in $TOYFILES; do ./stamp.sh "share/desktoys/$p" "$TOYS/$p"; chmod 644 "$TOYS/$p"; done
 for p in $PORTALFILES; do install -m 644 "share/xdg-desktop-portal/$p" "$PORTALS/$p"; done
 mkdir -p "$ICONS" && install -m 644 share/icons/gsh-desktop.svg "$ICONS/gsh-desktop.svg"
 if command -v gbc3 > /dev/null && command -v gba3 > /dev/null; then   # the first picture at login, for this Gambas

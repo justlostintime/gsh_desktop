@@ -1,0 +1,840 @@
+#!/usr/bin/env -S gsh -u --
+'' desktoys: the desktop toys of the gsh desktop: small things that live on the desktop, a clock first.
+'''
+''' desktoys shows the toys installed on the Desktop Toys page of gsh Settings, each in a window of its own just above
+''' the desktop's icons and below every program's window, on every workspace. Drag a toy to move it (its place is kept);
+''' a right click has its settings and Remove. With no toy installed desktoys ends at once.
+'''
+'''   desktoys [segment]              run it (at login, and when the first toy is installed)
+'''   desktoys -q [segment]           stop it
+'''   desktoys -r [segment]           start it again: every toy is compiled and loaded afresh (after an edit)
+'''   desktoys -l [segment]           the toys there are, where each is found, which are installed
+'''   desktoys --check NAME...        compile toys and print their errors (for writing toys)
+'''
+''' A toy is a gsh script (no #! line, written as a class), <name>-toy, that gb.scripter compiles and loads. The first
+''' that exists is used: ~/.gshdesktop/toys (your own, or your copy of one), share/desktoys beside this program's folder
+''' (the source), ~/.local/share/gsh-desktop/desktoys, <$XDG_DATA_DIRS>/gsh-desktop/desktoys (the package). It has:
+'''   Public Sub Start(hHost As Object)     set up: hHost.Resize(w, h), hHost.Every(ms)
+'''   Public Sub Draw(iW As Integer, iH As Integer)   draw it with Paint; what is not drawn is see-through
+''' and may have:
+'''   Public Sub Tick()                     called every so many milliseconds (hHost.Every)
+'''   Public Sub Changed()                  its settings changed
+'''   Public Sub Stop()                     it is taken off the desktop
+'''
+''' Its first line, '' <name>: <what it is>, is what the Settings page says of it. Its settings are lines in its header,
+''' read as text (by this program and the Settings page), so nothing of a toy runs before it is installed:
+'''   ' toy-option: Key | tick | yes | Shown text
+'''   ' toy-option: Key | choice | default | Shown text | value=Shown, value=Shown...
+'''   ' toy-option: Key | number | default | Shown text | lowest, highest, unit
+'''
+''' What a toy gets as hHost: Name, Setting(key) (its value, or the default of the toy-option line), Save(key, value),
+''' Resize(w, h), Redraw(), Every(ms), Dark() (the desktop's colour mode is not light), Problem(text) (the log).
+'''
+''' Settings, ~/.gshdesktop/config/desktoys.conf: Toys/Installed (the toys, with commas), <toy>/<key>, <toy>/Place (x, y).
+''' It is read again at the signal USR2 (the Settings page sends it).
+'''
+''' A toy with an error is taken off the desktop, with a notification; the others stay. One that ends the whole program
+''' as it starts is left out when deskd starts desktoys again. The see-through parts need the compositor (picom).
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+ClassRef Shm
+ClassRef ShmMem
+Use ":westwood/gb.scripter:", "gb.highlight", "gb.gtk3", "gb.form", "gb.desktop", "gb.desktop.x11", "gb.settings", "westwood.shmmem:2.4", "gb.signal"
+
+Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
+Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+
+Extern gdk_display_get_default() As Pointer In "libgdk-3:0"
+Extern gdk_x11_window_lookup_for_display(hDisplay As Pointer, iXid As Long) As Pointer In "libgdk-3:0"
+Extern gdk_window_get_user_data(hWindow As Pointer, pWidget As Pointer) In "libgdk-3:0"
+Extern gtk_window_set_type_hint(hWindow As Pointer, iType As Integer) In "libgtk-3:0"
+Extern gtk_window_set_accept_focus(hWindow As Pointer, bAccept As Boolean) In "libgtk-3:0"
+Extern gtk_window_stick(hWindow As Pointer) In "libgtk-3:0"
+
+Private Const DockType As Integer = 6                   ' GDK_WINDOW_TYPE_HINT_DOCK
+Private Const Modes As String = "dark,light,system"
+
+Private $sSegment As String
+Private $sPidFile As String
+Private $sStarting As String                            ' a file: the toy being started, there after a crash
+Private $bAttached As Boolean
+Private $hConf As Settings
+Private $aToys As New Object[]                          ' the toys shown
+Private $aLeftOut As New String[]                       ' installed, but not shown again: they failed
+Private $hLook As Timer
+Private $hSettled As Timer
+Private $hDrop As Timer                                 ' closes failed and removed toys, after their own event
+Private $aDrop As New Object[]
+
+Public Sub Main()
+
+  Dim i As Integer
+  Dim sDo, sConf, sName As String
+
+  XSetErrorHandler(dlsym(Null, "getpid"))              ' GTK ends the program on an X error it did not expect
+  $sSegment = User.Name & "desk"
+  If Env["DESKTOYS_MODE"] = "" Then Env["DESKTOYS_SYSTEM_THEME"] = Env["GTK_THEME"]
+  i = 1                                                 ' Args[0] is the program
+  While i < Args.Count
+    Select Case Args[i]
+      Case "-q", "-r", "-l"
+        sDo = Args[i]
+      Case "--check"
+        For i = i + 1 To Args.Count - 1
+          Check(Args[i])
+        Next
+        Quit 0
+      Case "-h", "--help"
+        Print "desktoys [segment]           show the installed toys"
+        Print "desktoys -q [segment]        stop it"
+        Print "desktoys -r [segment]        start it again, every toy afresh"
+        Print "desktoys -l [segment]        the toys there are"
+        Print "desktoys --check NAME...     compile toys and print their errors"
+        Quit 0
+      Case Else
+        If Args[i] Begins "-" Then Fail("unknown option " & Args[i])
+        $sSegment = Args[i]
+    End Select
+    Inc i
+  Wend
+  $sPidFile = RunPath("desktoys-" & $sSegment & ".pid")
+  $sStarting = RunPath("desktoys-" & $sSegment & ".starting")
+  If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
+  sConf = "desktoys.conf"
+  If $sSegment <> User.Name & "desk" Then sConf = "desktoys-" & $sSegment & ".conf"
+  $hConf = New Settings(User.Home &/ ".gshdesktop/config" &/ sConf, "gsh desktop toys")
+
+  Select Case sDo
+    Case "-q"
+      If Not SignalRunning("TERM") Then Fail("not running")
+      Quit 0
+    Case "-r"
+      If SignalRunning("TERM") Then Wait 1
+      Exec ["setsid", "-f", "env", "-C", User.Home, ScriptPath(), $sSegment] Wait
+      Quit 0
+    Case "-l"
+      For Each sName In ToyNames()
+        Print sName; ": "; ToyPath(sName);
+        If Installed().Exist(sName) Then Print " (installed)";
+        Print
+      Next
+      Quit 0
+  End Select
+
+  If SignalRunning("USR2") Then Quit 0                  ' the running one looks at the settings again
+  If Installed().Count = 0 Then
+    Try Kill $sPidFile                                  ' (a crashed one's: nothing to keep running)
+    Quit 0
+  Endif
+  If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
+  File.Save($sPidFile, CStr(Application.Id) & "\n")
+  Attach()
+  Themed(Mode())
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGHUP].Catch
+  Signal[Signal.SIGUSR2].Catch
+
+  $hDrop = New Timer As "Drop"
+  $hDrop.Delay = 10
+  $hSettled = New Timer As "Settled"
+  $hSettled.Delay = 5000
+  $hLook = New Timer As "Look"
+  $hLook.Delay = 3000
+  $hLook.Start()
+  LeaveOutCrashed()
+  Update()
+
+End
+
+' ---------------------------------------------------------------- the toys
+
+'' The toys installed, from the settings
+Private Sub Installed() As String[]
+
+  Return Split($hConf["Toys/Installed", ""], ",", "", True)
+
+End
+
+'' The desktop as the settings say: removed toys taken off, new ones shown, the others told to look at their settings
+Private Sub Update()
+
+  Dim aNames As String[] = Installed()
+  Dim aShown As New String[]
+  Dim hToy As Toy
+  Dim sName As String
+  Dim i As Integer
+
+  For i = $aLeftOut.Max DownTo 0                        ' removed: installed again it gets another try
+    If Not aNames.Exist($aLeftOut[i]) Then $aLeftOut.Remove(i)
+  Next
+  For Each hToy In $aToys.Copy()
+    If aNames.Exist(hToy.Name) Then
+      aShown.Add(hToy.Name)
+      hToy.Ask("Changed")
+    Else
+      Drop(hToy)
+    Endif
+  Next
+  For Each sName In aNames
+    If aShown.Exist(sName) Or If $aLeftOut.Exist(sName) Then Continue
+    StartToy(sName)
+  Next
+  If aNames.Count = 0 Then $hDrop.Start()               ' the last one was removed: the end
+
+End
+
+Private Sub StartToy(sName As String)
+
+  Dim sPath As String = ToyPath(sName)
+  Dim hObject As Object
+  Dim hError As Object
+  Dim sWhy As String
+  Dim hToy As Toy
+
+  If Not sPath Then
+    LeaveOut(sName, "there is no such toy")
+    Return
+  Endif
+  File.Save($sStarting, sName)                          ' if it ends the program now, the next start leaves it out
+  $hSettled.Restart()
+  Try hObject = ScripterPlugin(sPath)
+  If Error Or If Not hObject Then
+    If Error Then sWhy = Error.Text
+    For Each hError In ScriptCompileErrors              ' the compiler's messages, gb.scripter keeps them
+      sWhy &= " " & hError.Text
+    Next
+    LeaveOut(sName, "it does not compile or load: " & sWhy)
+    Return
+  Endif
+  hToy = New Toy(sName, hObject, ToyOptions(sPath))
+  $aToys.Add(hToy)
+  hToy.Begin()
+
+End
+
+'' A toy failed (its own error): off the desktop until it is installed again or desktoys starts again
+Public Sub LeaveOut(sName As String, sWhy As String)
+
+  Problem(sName & ": " & sWhy)
+  If Not $aLeftOut.Exist(sName) Then $aLeftOut.Add(sName)
+  Try Exec ["notify-send", "-i", "dialog-error", "The toy " & ToyTitle(sName) & " was taken off the desktop", sWhy]
+
+End
+
+'' Take a toy off the desktop, once the event that asked is over
+Public Sub Drop(hToy As Object)
+
+  If Not $aDrop.Exist(hToy) Then $aDrop.Add(hToy)
+  $hDrop.Start()
+
+End
+
+Public Sub Drop_Timer()
+
+  Dim hToy As Toy
+
+  $hDrop.Stop()
+  For Each hToy In $aDrop.Copy()
+    hToy.Finish()
+    If $aToys.Exist(hToy) Then $aToys.Remove($aToys.Find(hToy))
+  Next
+  $aDrop.Clear()
+  If Installed().Count = 0 Then
+    Finish()
+    Quit 0
+  Endif
+
+End
+
+'' Remove, in a toy's menu: as on the Settings page
+Public Sub Uninstall(sName As String)
+
+  Dim aNames As String[]
+
+  $hConf.Reload()                                       ' (the Settings window writes it too)
+  aNames = Installed()
+  If aNames.Exist(sName) Then aNames.Remove(aNames.Find(sName))
+  $hConf["Toys/Installed"] = aNames.Join(",")
+  $hConf.Save()
+  Update()
+
+End
+
+'' The toy that was starting when the last desktoys ended without being stopped
+Private Sub LeaveOutCrashed()
+
+  Dim sName As String
+
+  If Not Exist($sStarting) Then Return
+  sName = Trim(File.Load($sStarting))
+  Try Kill $sStarting
+  If sName Then LeaveOut(sName, "it ended desktoys as it started")
+
+End
+
+Public Sub Settled_Timer()
+
+  $hSettled.Stop()
+  Try Kill $sStarting                                   ' it has run for a while
+
+End
+
+'' Every 3 seconds: another colour mode, toys left on a screen that is gone
+Public Sub Look_Timer()
+
+  Dim hToy As Toy
+
+  Themed(Mode())
+  For Each hToy In $aToys
+    hToy.KeepOnScreen()
+  Next
+
+End
+
+' ---------------------------------------------------------------- the toys' files
+
+'' The folders toys are in, the first first
+Private Sub ToyDirs() As String[]
+
+  Dim sData As String = Env["XDG_DATA_HOME"]
+  Dim sDirs As String = Env["XDG_DATA_DIRS"]
+  Dim aDirs As String[]
+  Dim sDir As String
+
+  If Not sData Then sData = User.Home &/ ".local/share"
+  If Not sDirs Then sDirs = "/usr/local/share:/usr/share"
+  aDirs = [User.Home &/ ".gshdesktop/toys", File.Dir(File.Dir(ScriptPath())) &/ "share/desktoys", sData &/ "gsh-desktop/desktoys"]
+  For Each sDir In Split(sDirs, ":", "", True)
+    aDirs.Add(sDir &/ "gsh-desktop/desktoys")
+  Next
+  Return aDirs
+
+End
+
+Private Sub ToyPath(sName As String) As String
+
+  Dim sDir As String
+
+  For Each sDir In ToyDirs()
+    If Exist(sDir &/ sName & "-toy") Then Return sDir &/ sName & "-toy"
+  Next
+  Return ""
+
+End
+
+Private Sub ToyNames() As String[]
+
+  Dim aNames As New String[]
+  Dim sDir, sFile As String
+
+  For Each sDir In ToyDirs()
+    If Not IsDir(sDir) Then Continue
+    For Each sFile In Dir(sDir, "*-toy", gb.File)
+      sFile = Left(sFile, -4)
+      If Not aNames.Exist(sFile) Then aNames.Add(sFile)
+    Next
+  Next
+  Return aNames.Sort()
+
+End
+
+'' A toy's name as shown: its file name, as words
+Public Sub ToyTitle(sName As String) As String
+
+  Return UCase(Left(sName)) & Replace(Mid(sName, 2), "-", " ")
+
+End
+
+'' Make a window (its X id) a dock that stays below: the window manager puts it just above the desktop, on every
+'' workspace, without a frame or the focus, and leaves it there when it shows the desktop. Asked of GTK: gb.gtk3 makes a
+'' see-through window's X window again as it is shown, and what was set on the first one is lost
+Public Sub MakeDock(iWindow As Integer)
+
+  Dim pBox As Pointer = Alloc(8)
+  Dim hWidget As Pointer
+
+  Pointer@(pBox) = Null
+  gdk_window_get_user_data(gdk_x11_window_lookup_for_display(gdk_display_get_default(), iWindow), pBox)
+  hWidget = Pointer@(pBox)
+  Free(pBox)
+  If hWidget = Null Then Return
+  gtk_window_set_type_hint(hWidget, DockType)
+  gtk_window_set_accept_focus(hWidget, False)
+  gtk_window_stick(hWidget)
+
+End
+
+'' The toy-option lines of a toy's header: key -> [kind, default]
+Private Sub ToyOptions(sPath As String) As Collection
+
+  Dim cOptions As New Collection
+  Dim sLine As String
+  Dim aField As String[]
+
+  For Each sLine In Split(File.Load(sPath), "\n")
+    If Not (sLine Begins "' toy-option:") Then Continue
+    aField = Split(Mid(sLine, 14), "|")
+    If aField.Count < 4 Then Continue
+    cOptions[Trim(aField[0])] = [Trim(aField[1]), Trim(aField[2])]
+  Next
+  Return cOptions
+
+End
+
+'' Compile a toy and say whether it compiles
+Private Sub Check(sName As String)
+
+  Dim hObject As Object
+  Dim hError As Object
+
+  If Not ToyPath(sName) Then
+    Print sName; ": no such toy"
+    Return
+  Endif
+  Try hObject = ScripterPlugin(ToyPath(sName))
+  If hObject Then
+    Print sName; ": ok ("; ToyPath(sName); ")"
+    Return
+  Endif
+  Print sName; ": does not compile or load"
+  For Each hError In ScriptCompileErrors
+    Print "  "; hError.Text
+  Next
+
+End
+
+'' This script's own file (Application.Path is gb.scripter's compiled copy): gbr3's argument after -a
+Private Sub ScriptPath() As String
+
+  Dim aArgs As String[] = Split(File.Load("/proc/self/cmdline"), "\x00")
+  Dim i As Integer = aArgs.Find("-a")
+
+  If i >= 0 And If i < aArgs.Max Then Return aArgs[i + 1]
+  Return Application.Path
+
+Catch
+  Return Application.Path
+
+End
+
+' ---------------------------------------------------------------- settings
+
+Public Sub Setting(sKey As String, vDefault As Variant) As Variant
+
+  Return $hConf[sKey, vDefault]
+
+End
+
+Public Sub SaveSetting(sKey As String, vValue As Variant)
+
+  $hConf.Reload()                                       ' (the Settings window writes it too)
+  $hConf[sKey] = vValue
+  $hConf.Save()
+
+End
+
+'' The Desktop Toys page of gsh Settings
+Public Sub OpenSettings()
+
+  Dim aCmd As String[] = ["setsid", "-f", "env", "-C", User.Home, "-u", "DESKTOYS_MODE", "-u", "DESKTOYS_SYSTEM_THEME", "-u", "GTK_THEME"]
+
+  If Env["DESKTOYS_SYSTEM_THEME"] Then aCmd.Add("GTK_THEME=" & Env["DESKTOYS_SYSTEM_THEME"])
+  aCmd.Insert(["deskprefs", "--page", "toys", $sSegment])
+  Try Exec aCmd
+  If Error Then Problem("cannot open gsh Settings: " & Error.Text)
+
+End
+
+' ---------------------------------------------------------------- the log
+
+'' A problem, in ~/.gshdesktop/desktoys.log, unless Log/Level is off
+Public Sub Problem(sText As String)
+
+  Dim hLog As File
+
+  Error Format(Now, "hh:nn:ss"); " desktoys: "; sText
+  If LogLevel() = "off" Then Return
+  Try hLog = Open User.Home &/ ".gshdesktop/desktoys.log" For Append
+  If Not Error Then
+    Print #hLog, Format(Now, "yyyy-mm-dd hh:nn:ss"); " "; sText
+    Close #hLog
+  Endif
+
+End
+
+'' Log/Level in ~/.gshdesktop/config/desktop.conf: off, errors (the default) or all
+Private Sub LogLevel() As String
+
+  Dim sLine, sSection, sValue As String
+  Dim sLevel As String = "errors"
+
+  For Each sLine In Split(File.Load(User.Home &/ ".gshdesktop/config/desktop.conf"), "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      sSection = sLine
+    Else If sSection = "[Log]" And If sLine Begins "Level=" Then
+      sValue = LCase(Replace(Mid(sLine, 7), "\"", ""))
+      If sValue = "off" Or If sValue = "all" Then sLevel = sValue
+    Endif
+  Next
+  Return sLevel
+
+Catch
+  Return "errors"
+
+End
+
+' ---------------------------------------------------------------- colours, the running copy, the end
+
+'' A file in the runtime folder
+Private Sub RunPath(sName As String) As String
+
+  If Env["XDG_RUNTIME_DIR"] Then Return Env["XDG_RUNTIME_DIR"] &/ sName
+  Return "/tmp" &/ sName
+
+End
+
+Private Sub Attach() As Boolean
+
+  If $bAttached Then Return True
+  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Return False   ' attaching to a missing segment crashes the JIT
+  Try Shm.Begin($sSegment, 0, 0, "", True)
+  If Error Then Return False
+  $bAttached = True
+  Return True
+
+End
+
+'' The colour mode now: dark, light or system
+Public Sub Mode() As String
+
+  Dim sMode As String
+
+  Attach()
+  If $bAttached And If Shm.Exist("deskmode") Then Try sMode = Shm["deskmode"]
+  If Not Split(Modes).Exist(sMode) Then sMode = "dark"
+  Return sMode
+
+End
+
+'' The menus' colours come from GTK_THEME, which GTK reads only at start: a new mode starts the program again
+Private Sub Themed(sMode As String)
+
+  If Env["DESKTOYS_MODE"] = sMode Then Return
+  Env["DESKTOYS_MODE"] = sMode
+  Select Case sMode
+    Case "dark"
+      Env["GTK_THEME"] = "Adwaita:dark"
+    Case "light"
+      Env["GTK_THEME"] = "Adwaita"
+    Case Else
+      Env["GTK_THEME"] = Env["DESKTOYS_SYSTEM_THEME"]
+  End Select
+  Restart()
+
+End
+
+'' exec in the same pid, with the new environment
+Private Sub Restart()
+
+  Dim aArgs, aDirs As String[]
+  Dim sDir As String
+  Dim pArgv As Pointer
+  Dim i As Integer
+
+  If $aToys.Count Then Try Kill $sStarting              ' (not a crash)
+  If $bAttached Then Shm.End(False)
+  ' exec keeps the pid: remove the Gambas temporary folders Quit would have removed, else gb.jit fails
+  aDirs = [Application.TempDir]
+  If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))
+  For Each sDir In aDirs
+    If sDir Ends "/" & CStr(Application.Id) Then Try Exec ["rm", "-rf", sDir] Wait
+  Next
+  aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
+  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
+  For i = 0 To aArgs.Max
+    Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
+  Next
+  Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
+  execv("/proc/self/exe", pArgv)
+  Fail("cannot start again")
+
+End
+
+'' A running desktoys for this segment: True, and sent the signal if one is given
+Private Sub SignalRunning(sSignal As String) As Boolean
+
+  Dim sPid As String
+
+  If Not Exist($sPidFile) Then Return False
+  sPid = Trim(File.Load($sPidFile))
+  If sPid = CStr(Application.Id) Then Return False      ' ourselves, started again with other colours
+  If Not Exist("/proc" &/ sPid) Then Return False
+  If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "desktoys") = 0 Then Return False
+  If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
+  Return True
+
+End
+
+Public Sub Application_Signal(iSignal As Integer)
+
+  If iSignal = Signal.SIGUSR2 Then                      ' the settings file changed
+    $hConf.Reload()
+    Update()
+    Return
+  Endif
+  Finish()
+  Quit 0
+
+End
+
+Private Sub Finish()
+
+  Dim hToy As Toy
+
+  If $hLook Then $hLook.Stop()
+  For Each hToy In $aToys
+    hToy.Finish()
+  Next
+  $aToys.Clear()
+  Try Kill $sStarting
+  If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
+  If $bAttached Then
+    $bAttached = False
+    Try Shm.End(False)
+  Endif
+
+End
+
+Private Sub Fail(sText As String)
+
+  Error "desktoys: "; sText
+  Quit 1
+
+End
+
+'' One toy on the desktop: its window, and what the toy's script is given (hHost)
+Class Toy
+
+  Public Name As String
+  Private $hObject As Object                            ' the toy's script
+  Private $cOptions As Collection                       ' its settings: key -> [kind, default]
+  Private $hWin As Window
+  Private $hArea As DrawingArea
+  Private $hTick As Timer
+  Private $iEvery As Integer
+  Private $bFailed As Boolean
+  Private $aGrab As Integer[]                           ' dragged: the pointer and the window when the button went down
+  Private $bMoved As Boolean
+
+  Public Sub _new(sName As String, hObject As Object, cOptions As Collection)
+    Name = sName
+    $hObject = hObject
+    $cOptions = cOptions
+  End
+
+  '' Its window made, the toy started and shown
+  Public Sub Begin()
+    $hWin = New Window As "Win"
+    $hWin.Title = MMain.ToyTitle(Name) & " - gsh desktop"
+    $hWin.Border = False
+    $hWin.Transparent = True
+    $hWin.TakeFocus = False
+    $hWin.SkipTaskbar = True
+    $hWin.Stacking = Window.Below
+    $hWin.Arrangement = Arrange.Fill
+    $hWin.Resize(200, 200)
+    $hArea = New DrawingArea($hWin) As "Area"
+    $hArea.Background = Color.Transparent
+    $hArea.Mouse = Mouse.Default
+    MMain.MakeDock($hWin.Handle)
+    $hTick = New Timer As "Tick"
+    Ask("Start")
+    If $bFailed Then Return
+    Place()
+    $hWin.Show()
+    Place()
+    X11.Flush()
+  End
+
+  '' Call one of the script's methods, if it has it; an error takes the toy off the desktop
+  Public Sub Ask(sMethod As String)
+    If $bFailed Then Return
+    If Not Object.Class($hObject).Symbols.Exist(sMethod) Then Return
+    Select Case sMethod
+      Case "Start"
+        $hObject.Start(Me)
+      Case "Draw"
+        $hObject.Draw($hArea.ClientWidth, $hArea.ClientHeight)
+      Case "Tick"
+        $hObject.Tick()
+      Case "Changed"
+        $hObject.Changed()
+      Case "Stop"
+        $hObject.Stop()
+    End Select
+  Catch
+    $bFailed = True
+    MMain.LeaveOut(Name, Error.Text & " (" & Error.Where & ")")
+    MMain.Drop(Me)
+  End
+
+  Public Sub Finish()
+    If $hTick Then $hTick.Stop()
+    Ask("Stop")
+    If $hWin Then $hWin.Delete()
+    $hWin = Null
+    $hArea = Null
+  End
+
+  ' -------- for the toy's script
+
+  Public Function Setting(sKey As String) As Variant
+    Dim aOption As String[] = $cOptions[sKey]
+    Dim vDefault As Variant
+    If aOption Then
+      Select Case aOption[0]
+        Case "tick"
+          vDefault = aOption[1] = "yes"
+        Case "number"
+          vDefault = CInt(aOption[1])
+        Case Else
+          vDefault = aOption[1]
+      End Select
+    Endif
+    Return MMain.Setting(Name & "/" & sKey, vDefault)
+  End
+
+  Public Sub Save(sKey As String, vValue As Variant)
+    MMain.SaveSetting(Name & "/" & sKey, vValue)
+  End
+
+  Public Sub Resize(iW As Integer, iH As Integer)
+    If iW = $hWin.Width And iH = $hWin.Height Then Return
+    $hWin.Resize(iW, iH)
+    If $hWin.Visible Then KeepOnScreen()
+  End
+
+  Public Sub Redraw()
+    If $hArea Then $hArea.Refresh()
+  End
+
+  '' Call Tick every so many milliseconds, on the clock's own beat (every 1000: as each second begins); 0: no more
+  Public Sub Every(iMs As Integer)
+    $hTick.Stop()
+    $iEvery = iMs
+    If iMs > 0 Then Beat()
+  End
+
+  Public Function Dark() As Boolean
+    Return MMain.Mode() <> "light"
+  End
+
+  Public Sub Problem(sText As String)
+    MMain.Problem(Name & ": " & sText)
+  End
+
+  ' -------- its window
+
+  Private Sub Beat()
+    Dim iNow As Integer = CInt(Frac(CFloat(Now)) * 86400000)
+    $hTick.Delay = Max(5, $iEvery - iNow Mod $iEvery + 2)
+    $hTick.Start()
+  End
+
+  Public Sub Tick_Timer()
+    $hTick.Stop()
+    Ask("Tick")
+    If $iEvery > 0 And Not $bFailed Then Beat()
+  End
+
+  Public Sub Area_Draw()
+    Ask("Draw")
+  End
+
+  '' Where it was left, else in the primary screen's upper right corner
+  Private Sub Place()
+    Dim aPlace As Integer[]
+    Dim vPlace As Variant = MMain.Setting(Name & "/Place", Null)
+    If Not IsNull(vPlace) Then Try aPlace = Split(vPlace, ",")
+    If aPlace And If aPlace.Count = 2 Then
+      $hWin.Move(aPlace[0], aPlace[1])
+      If OnScreen() Then Return
+    Endif
+    $hWin.Move(Screens[0].X + Screens[0].Width - $hWin.Width - 40, Screens[0].Y + 60)
+  End
+
+  '' Its middle is on a screen
+  Private Function OnScreen() As Boolean
+    Dim hScreen As Screen
+    Dim iX As Integer = $hWin.X + $hWin.Width \ 2
+    Dim iY As Integer = $hWin.Y + $hWin.Height \ 2
+    For Each hScreen In Screens
+      If iX >= hScreen.X And iX < hScreen.X + hScreen.Width And iY >= hScreen.Y And iY < hScreen.Y + hScreen.Height Then Return True
+    Next
+    Return False
+  End
+
+  '' Its screen is gone: to the corner; when the screen is back, back to its place
+  Public Sub KeepOnScreen()
+    If $aGrab Or If Not $hWin Then Return
+    Place()
+  End
+
+  Public Sub Area_MouseDown()
+    If Not Mouse.Left Then Return
+    $aGrab = [Mouse.ScreenX, Mouse.ScreenY, $hWin.X, $hWin.Y]
+    $bMoved = False
+  End
+
+  Public Sub Area_MouseMove()
+    Dim iX, iY As Integer
+    If Not $aGrab Then Return
+    iX = Mouse.ScreenX - $aGrab[0]
+    iY = Mouse.ScreenY - $aGrab[1]
+    If Not $bMoved And If Abs(iX) < 4 And Abs(iY) < 4 Then Return
+    $bMoved = True
+    $hWin.Move($aGrab[2] + iX, $aGrab[3] + iY)
+  End
+
+  Public Sub Area_MouseUp()
+    If $aGrab Then
+      $aGrab = Null
+      If $bMoved And If OnScreen() Then Save("Place", CStr($hWin.X) & "," & CStr($hWin.Y))
+      If $bMoved Then Place()
+      Return
+    Endif
+    If Mouse.Right Then ShowMenu()
+  End
+
+  Private Sub ShowMenu()
+    Dim hMenu, hItem As Menu
+    hMenu = New Menu($hWin)
+    hItem = New Menu(hMenu) As "ToySettings"
+    hItem.Text = "Settings..."
+    hItem = New Menu(hMenu) As "ToyRemove"
+    hItem.Text = "Remove " & MMain.ToyTitle(Name)
+    hMenu.Popup()
+  End
+
+  Public Sub ToySettings_Click()
+    MMain.OpenSettings()
+  End
+
+  Public Sub ToyRemove_Click()
+    MMain.Uninstall(Name)
+  End
+
+  Public Sub Win_Close()
+    Stop Event                                          ' Alt+F4 does not take it away
+  End
+
+End Class

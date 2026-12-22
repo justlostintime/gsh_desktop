@@ -70,6 +70,7 @@ Public Sub Build(hHost As Object)
   AddPart("desknotify", "Notifications")
   AddPart("deskscreen", "Screensaver and lock")
   AddPart("desksettings", "Settings daemon")
+  AddPart("desktoys", "Desktop toys")
   AddPart("deskpolkit", "Password box")
   AddPart("deskd", "Desktop daemon")
   AddPart("gsh_assets", "Parts list (tray)")
@@ -269,6 +270,7 @@ Private Sub StateText(sProgram As String, iPid As Integer, cUse As Collection) A
   Dim sFile As String
   Dim aUse As Integer[]
 
+  If iPid = 0 And If sProgram = "desktoys" And If NoToys() Then Return "no toys installed"
   If iPid = 0 Then Return "not running"
   sText = "running"
   If cUse.Exist(CStr(iPid)) Then
@@ -284,6 +286,13 @@ Private Sub StateText(sProgram As String, iPid As Integer, cUse As Collection) A
     sText &= ", from " & File.Dir(sFile)
   Endif
   Return sText
+
+End
+
+'' No desktop toy is installed: desktoys has nothing to run for
+Private Sub NoToys() As Boolean
+
+  Return $hHost.Conf("desktoys")["Toys/Installed", ""] = ""
 
 End
 
@@ -307,8 +316,12 @@ Private Sub ShowStates()
     $cState[sProgram].Text = StateText(sProgram, cPid[sProgram], cUse)
     $cState[sProgram].Tooltip = ""
     If cPid[sProgram] Then $cState[sProgram].Tooltip = PartFile(cPid[sProgram])   ' the whole path
+    If $cButton.Exist(sProgram) Then $cButton[sProgram].Enabled = True
     If cPid[sProgram] Then
       $cState[sProgram].Foreground = Color.Default
+    Else If sProgram = "desktoys" And If NoToys() Then
+      $cState[sProgram].Foreground = Color.Default
+      If $cButton.Exist(sProgram) Then $cButton[sProgram].Enabled = False
     Else
       $cState[sProgram].Foreground = &HFF8A80         ' not running: light red, readable on dark
     Endif
@@ -675,7 +688,7 @@ Private Sub InstalledFiles() As String[]
 
   Try Exec ["dpkg-query", "-L", "gsh-desktop"] To sOut
   For Each sFile In Split(sOut, "\n", "", True)
-    If sFile Begins "/usr/bin/" Or If sFile Begins "/usr/share/gsh-desktop/deskprefs/" Or If sFile Begins "/usr/share/gsh-desktop/desksettings/" Then
+    If sFile Begins "/usr/bin/" Or If sFile Begins "/usr/share/gsh-desktop/deskprefs/" Or If sFile Begins "/usr/share/gsh-desktop/desksettings/" Or If sFile Begins "/usr/share/gsh-desktop/desktoys/" Then
       If Exist(sFile) And If Not IsDir(sFile) Then aFiles.Add(sFile)
     Endif
   Next
@@ -699,7 +712,7 @@ Private Sub OwnFiles(aInstalled As String[]) As String[]
       If aNames.Exist(sFile) Or If (aNames.Count = 0 And (sFile Begins "desk" Or sFile = "gsh_assets")) Then aFiles.Add(User.Home &/ ".local/bin" &/ sFile)
     Next
   Endif
-  For Each sDir In [User.Home &/ ".local/share/gsh-desktop/deskprefs", User.Home &/ ".local/share/gsh-desktop/desksettings", User.Home &/ ".gshdesktop/plugins", User.Home &/ ".gshdesktop/prefs"]
+  For Each sDir In [User.Home &/ ".local/share/gsh-desktop/deskprefs", User.Home &/ ".local/share/gsh-desktop/desksettings", User.Home &/ ".gshdesktop/plugins", User.Home &/ ".gshdesktop/prefs", User.Home &/ ".local/share/gsh-desktop/desktoys", User.Home &/ ".gshdesktop/toys"]
     If Not IsDir(sDir) Then Continue
     For Each sFile In Dir(sDir, "*", gb.File)
       aFiles.Add(sDir &/ sFile)
@@ -820,6 +833,8 @@ Private Sub InstalledTwin(sOwn As String, aInstalled As String[]) As String
     sKind = "/usr/bin/"
   Else If InStr(sOwn, "/deskprefs/") Or If sOwn Begins User.Home &/ ".gshdesktop/prefs/" Then
     sKind = "/usr/share/gsh-desktop/deskprefs/"
+  Else If InStr(sOwn, "/desktoys/") Or If sOwn Begins User.Home &/ ".gshdesktop/toys/" Then
+    sKind = "/usr/share/gsh-desktop/desktoys/"
   Else
     sKind = "/usr/share/gsh-desktop/desksettings/"
   Endif
