@@ -273,7 +273,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
     click one to play it, or Shuffle. It looks in your Music folder or in as many folders as you choose; the list of
     songs is kept (`~/.cache/gsh-desktop/music-index`), so only new songs are read. A round dial shows the song,
     artist, time and cover, with buttons for previous, play or pause, and next; a click on the ring goes to that part.
-    It shows and steers other players too (MPRIS); only one plays at a time.
+    The keyboard's media keys work. It shows and steers other players too (MPRIS); only one plays at a time.
   - `weather` - the weather of a town you type in its settings: sky, temperature, the day's lowest and highest; a click
     shows the next four days. Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0, free, no account).
     Nothing is sent before you set a town; then the service learns your computer's address and the town.

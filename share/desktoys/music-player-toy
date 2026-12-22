@@ -10,7 +10,7 @@
 ''' It also shows and steers every player with the desktop's media controls (MPRIS: Rhythmbox, Celluloid, VLC,
 ''' Spotify, Firefox...): the one that plays, else the one that played last. Only one plays at a time: a song from
 ''' here pauses the other player, and this one pauses when another begins. Click the buttons for the song before,
-''' play or pause, and the next one. The ring is how far the song is; a click on it goes there (in the toy's own
+''' play or pause, and the next one; the keyboard's media keys work too, also for the toy's own songs. The ring is how far the song is; a click on it goes there (in the toy's own
 ''' songs). The album's cover is behind it when there is one in the song, beside it, or from the player as a file;
 ''' nothing is fetched from the Internet. The players are asked every 2 seconds, every 5 while nothing plays
 ''' (busctl).
@@ -28,10 +28,12 @@
 ' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
 ' SPDX-License-Identifier: GPL-2.0-or-later
 
-Use "gb.gtk3"
+Use "gb.gtk3", "gb.dbus"
 
 Private Const PinkLine As Integer = &HE57FC0
 Private Const Player As String = "/org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player"
+
+Private Const OwnName As String = "org.mpris.MediaPlayer2.gshmusic"
 
 Private $hHost As Object
 Private $iSee As Integer
@@ -61,6 +63,8 @@ Private $fGoTo As Float                                 ' begin the song so far 
 Private $hNext As Timer                                 ' the next song, once the event that asked for it is over
 Private $iStep As Integer                               ' how many songs on
 Private $aPlaying As New String[]                       ' the players that played when they were asked last
+Private $hCall As Object                                ' the keys and others that steer players talk to this: a DBusObserver
+Private $bPlayer As Boolean                             ' they find us
 Private $hArt As Process                                ' finds the song's cover
 Private $sArt As String                                 ' the file it writes
 Private $iArt As Integer
@@ -165,7 +169,7 @@ Private Sub AskPlayers()
   $bBusy = True
   If $sDo And If $sName And If Not $bOwn Then sTell = "timeout 2 busctl --user call \"$1\" " & Player & " " & $sDo & "; sleep 0.2; "
   $sDo = ""
-  $hHost.Run(["sh", "-c", sTell & "for n in $(busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ListNames | grep -o 'org\\.mpris\\.MediaPlayer2\\.[^\"]*'); do echo \"$n\"; timeout 2 busctl --user --json=short call \"$n\" /org/mpris/MediaPlayer2 org.freedesktop.DBus.Properties GetAll s org.mpris.MediaPlayer2.Player || echo; done", "sh", $sName])
+  $hHost.Run(["sh", "-c", sTell & "for n in $(busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ListNames | grep -o 'org\\.mpris\\.MediaPlayer2\\.[^\"]*' | grep -vx " & OwnName & "); do echo \"$n\"; timeout 2 busctl --user --json=short call \"$n\" /org/mpris/MediaPlayer2 org.freedesktop.DBus.Properties GetAll s org.mpris.MediaPlayer2.Player || echo; done", "sh", $sName])
 
 End
 
@@ -354,18 +358,12 @@ Public Sub Click()
   If Abs(fX) > 0.5 Then Return
   If $bOwn Then
     If fX < -0.18 Then
-      StepBy(-1)
+      Told("Previous")
     Else If fX > 0.18 Then
-      StepBy(1)
-    Else If $sState = "Playing" Then
-      $hSong.Pause()
-      $sState = "Paused"
+      Told("Next")
     Else
-      QuietOthers()
-      $hSong.Play()
-      $sState = "Playing"
+      Told("PlayPause")
     Endif
-    $hHost.Redraw()
     Return
   Endif
   If fX < -0.18 Then
@@ -419,6 +417,7 @@ Private Sub PlayIt()
   Object.Attach($hSong, Me, "Song")
   $hSong.URL = "file://" & ToUrl(Split($aQueue[$iAt], "\t")[0])
   $hSong.Play()
+  BePlayer(True)
   FindCover()
 
 Catch
@@ -549,6 +548,7 @@ Public Sub Next_Timer()
     Return
   Endif
   EndSong()                                             ' that was the last one
+  BePlayer(False)
   $aQueue.Clear()
   $bOwn = False
   $sName = ""
@@ -557,10 +557,126 @@ Public Sub Next_Timer()
 
 End
 
+'' Do what a button or a media key wants of our own song
+Private Sub Told(sWhat As String)
+
+  If Not $hSong Then Return
+  Select Case sWhat
+    Case "Next"
+      StepBy(1)
+    Case "Previous"
+      StepBy(-1)
+    Case "Pause", "Stop"
+      $hSong.Pause()
+      $sState = "Paused"
+    Case "PlayPause", "Play"
+      If $hSong.State = 4 Then
+        If sWhat = "Play" Then Return
+        $hSong.Pause()
+        $sState = "Paused"
+      Else
+        $bOwn = True
+        QuietOthers()
+        $hSong.Play()
+        $sState = "Playing"
+      Endif
+  End Select
+  If $bOwn Then LookAtSong()
+  $hHost.Redraw()
+
+End
+
+'' While there is a song of ours: a media player like the others (MPRIS), for the media keys
+Private Sub BePlayer(bYes As Boolean)
+
+  If bYes = $bPlayer Then Return
+  If Not $hCall Then
+    If Not Component.IsLoaded("gb.dbus") Then Component.Load("gb.dbus")
+    $hCall = New DBusObserver(DBus.Session, DBus.Method, "/org/mpris/MediaPlayer2", "*", "*", "*") As "Call"
+  Endif
+  If bYes Then
+    If DBus.Session._RequestName(OwnName, True) Then Return   ' (False: it is ours)
+  Else
+    DBus.Session._ReleaseName(OwnName)
+  Endif
+  $bPlayer = bYes
+
+Catch                                                   ' the music plays without the keys
+  $hHost.Problem("no media keys: " & Error.Text)
+
+End
+
+Public Sub Call_Message()
+
+  Dim sWhat As String = $hCall.Message.Member
+  Dim aArgs As Variant[] = $hCall.Message.Arguments
+  Dim cAll As Collection
+
+  Select Case sWhat
+    Case "Next", "Previous", "Pause", "PlayPause", "Stop", "Play"
+      $hCall.Reply("", [])
+      Told(sWhat)
+    Case "Get"
+      cAll = OfUs(aArgs[0])
+      If cAll.Exist(aArgs[1]) Then
+        $hCall.Reply("v", [cAll[aArgs[1]]])
+      Else
+        $hCall.Error("org.freedesktop.DBus.Error.UnknownProperty", "No such property")
+      Endif
+    Case "GetAll"
+      $hCall.Reply("a{sv}", [OfUs(aArgs[0])])
+    Case "Raise"
+      $hCall.Reply("", [])
+      FindMusic()
+    Case Else
+      $hCall.Error("org.freedesktop.DBus.Error.UnknownMethod", "No such method")
+  End Select
+
+Catch                                                   ' a strange question must not end the music
+  $hHost.Problem("asked for " & sWhat & " by D-Bus: " & Error.Text & " (" & Error.Where & ")")
+
+End
+
+'' What a player says of itself
+Private Sub OfUs(sOf As String) As Collection
+
+  Dim cAll As New Collection
+  Dim cSong As New Collection
+  Dim aField As String[]
+
+  If sOf = "org.mpris.MediaPlayer2" Then
+    cAll["Identity"] = "Music player toy"
+    cAll["CanQuit"] = False
+    cAll["CanRaise"] = True
+    cAll["HasTrackList"] = False
+    Return cAll
+  Endif
+  cAll["PlaybackStatus"] = "Stopped"
+  If $hSong Then
+    cAll["PlaybackStatus"] = "Paused"
+    If $hSong.State = 4 Then cAll["PlaybackStatus"] = "Playing"
+    aField = Split($aQueue[$iAt], "\t")
+    cSong["xesam:title"] = aField[2]
+    cSong["xesam:artist"] = [aField[3]]
+    cSong["xesam:album"] = aField[4]
+    cSong["mpris:length"] = CLong($hSong.Duration * 1000000)
+    cAll["Metadata"] = cSong
+    cAll["Position"] = CLong(OwnPlace() * 1000000)
+  Endif
+  cAll["CanControl"] = True
+  cAll["CanPlay"] = True
+  cAll["CanPause"] = True
+  cAll["CanGoNext"] = True
+  cAll["CanGoPrevious"] = True
+  cAll["CanSeek"] = False
+  Return cAll
+
+End
+
 '' Pause every other player that plays
 Private Sub QuietOthers()
 
-  Exec ["sh", "-c", "for n in $(busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ListNames | grep -o 'org\\.mpris\\.MediaPlayer2\\.[^\"]*'); do timeout 2 busctl --user get-property $n " & Player & " PlaybackStatus | grep -q Playing && timeout 2 busctl --user call $n " & Player & " Pause; done > /dev/null 2>&1"]
+  Exec ["sh", "-c", "for n in $(busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ListNames | grep -o 'org\\.mpris\\.MediaPlayer2\\.[^\"]*' | grep -vx " & OwnName & "); do timeout 2 busctl --user get-property $n " & Player & " PlaybackStatus | grep -q Playing && timeout 2 busctl --user call $n " & Player & " Pause; done > /dev/null 2>&1"]
 
 End
 
@@ -581,6 +697,8 @@ End
 Private Sub GoOn()
 
   Dim aLine As String[]
+  Dim aSongs As New String[]
+  Dim i As Integer
   Dim fWhen As Float
 
   If Not Exist(KeptPath()) Then Return
@@ -590,7 +708,11 @@ Private Sub GoOn()
   fWhen = CFloat(aLine[0])
   If Abs(CFloat(Now) - fWhen) * 86400 > 20 Then Return
   $fGoTo = CFloat(aLine[2])
-  PlaySongs(aLine.Copy(3), CInt(aLine[1]))
+  For i = 3 To aLine.Max
+    aSongs.Add(aLine[i])
+  Next
+  i = CInt(aLine[1])
+  If i >= 0 And If i <= aSongs.Max Then PlaySongs(aSongs, i)
 
 End
 
