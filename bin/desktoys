@@ -21,6 +21,7 @@
 '''   Public Sub Changed()                  its settings changed
 '''   Public Sub Stop()                     it is taken off the desktop
 '''   Public Sub Click()                    it was clicked, not dragged
+'''   Public Sub Answer(sText As String)    what a command it asked for said (hHost.Run)
 '''
 ''' Its first line, '' <name>: <what it is>, is what the Settings page says of it. Its settings are lines in its header,
 ''' read as text (by this program and the Settings page), so nothing of a toy runs before it is installed:
@@ -29,9 +30,11 @@
 '''   ' toy-option: Key | number | default | Shown text | lowest, highest, unit
 '''
 ''' What a toy gets as hHost: Name, Setting(key) (its value, or the default of the toy-option line), Save(key, value),
-''' Resize(w, h), Redraw(), Every(ms), Dark() (the desktop's colour mode is not light), Problem(text) (the log). A toy that
-''' moves about by itself also has X, Y (its window's place), MoveTo(x, y), Room() (its screen without the panels: x, y, w,
-''' h), Pointer() (x, y), Dragged() (you hold it: it must not move). Its kept place is where you put it down last.
+''' Resize(w, h), Redraw(), Every(ms), Dark() (the desktop's colour mode is not light), Problem(text) (the log),
+''' Run(command) (a String[]: runs it, one at a time, without waiting; Answer gets what it prints). Keep errors out of
+''' event handlers of your own: only the methods above are guarded. A toy that moves about by itself also has X, Y (its
+''' window's place), MoveTo(x, y), Room() (its screen without the panels: x, y, w, h), Pointer() (x, y), Dragged() (you
+''' hold it: it must not move). Its kept place is where you put it down last.
 '''
 ''' Settings, ~/.gshdesktop/config/desktoys.conf: Toys/Installed (the toys, with commas), <toy>/<key>, <toy>/Place (x, y).
 ''' It is read again at the signal USR2 (the Settings page sends it).
@@ -661,6 +664,9 @@ Class Toy
   Private $bFailed As Boolean
   Private $aGrab As Integer[]                           ' dragged: the pointer and the window when the button went down
   Private $bMoved As Boolean
+  Private $hRun As Process                             ' the command it asked for, while it runs
+  Private $sRun As String                              ' what that printed
+  Private $bGrew As Boolean                             ' larger than when it was put in its place
   Private $bRoams As Boolean                            ' it moves itself (MoveTo)
 
   Public Sub _new(sName As String, hObject As Object, cOptions As Collection)
@@ -710,6 +716,8 @@ Class Toy
         $hObject.Stop()
       Case "Click"
         $hObject.Click()
+      Case "Answer"
+        $hObject.Answer($sRun)
     End Select
   Catch
     $bFailed = True
@@ -723,6 +731,7 @@ Class Toy
     If $hWin Then $hWin.Delete()
     $hWin = Null
     $hArea = Null
+    If $hRun Then Try $hRun.Kill()
   End
 
   ' -------- for the toy's script
@@ -749,8 +758,26 @@ Class Toy
 
   Public Sub Resize(iW As Integer, iH As Integer)
     If iW = $hWin.Width And iH = $hWin.Height Then Return
+    If iW > $hWin.Width Or If iH > $hWin.Height Then $bGrew = True
     $hWin.Resize(iW, iH)
     If $hWin.Visible Then KeepOnScreen()
+  End
+
+  '' Run a command for the toy, one at a time; its Answer is called with what it printed
+  Public Sub Run(aCommand As String[])
+    If $hRun Then Return
+    $sRun = ""
+    $hRun = Exec aCommand With ["LC_ALL=C"] For Read As "Runs"
+  End
+
+  Public Sub Runs_Read()
+    $sRun &= Read #Last, -65536
+  End
+
+  Public Sub Runs_Kill()
+    Try $sRun &= Read #Last, -65536                      ' what it said just before it ended
+    $hRun = Null
+    If $hWin Then Ask("Answer")
   End
 
   Public Sub Redraw()
@@ -834,11 +861,23 @@ Class Toy
   '' Where it was left, else the first free place from the primary screen's upper right corner down (kept from then on)
   Private Sub Place()
     Dim aPlace As Integer[]
+    Dim hScreen, hOne As Screen
     Dim vPlace As Variant = MMain.Setting(Name & "/Place", Null)
     If Not IsNull(vPlace) Then Try aPlace = Split(vPlace, ",")
     If aPlace And If aPlace.Count = 2 Then
       $hWin.Move(aPlace[0], aPlace[1])
-      If OnScreen() Then Return
+      hScreen = ItsScreen()
+      If Not hScreen And If $bGrew Then                 ' so much larger that its middle is off the screen
+        For Each hOne In Screens
+          If aPlace[0] >= hOne.X And aPlace[0] < hOne.X + hOne.Width And aPlace[1] >= hOne.Y And aPlace[1] < hOne.Y + hOne.Height Then hScreen = hOne
+        Next
+      Endif
+      If hScreen Then
+        If $bGrew Then                                  ' it grew over the edge: back in, its place is kept
+          $hWin.Move(Max(hScreen.X, Min(aPlace[0], hScreen.X + hScreen.Width - $hWin.Width)), Max(hScreen.Y, Min(aPlace[1], hScreen.Y + hScreen.Height - $hWin.Height)))
+        Endif
+        Return
+      Endif
     Endif
     aPlace = MMain.FreePlace(Me, $hWin.Width, $hWin.Height)
     $hWin.Move(aPlace[0], aPlace[1])
@@ -880,6 +919,7 @@ Class Toy
     iY = Mouse.ScreenY - $aGrab[1]
     If Not $bMoved And If Abs(iX) < 4 And Abs(iY) < 4 Then Return
     $bMoved = True
+    $bGrew = False                                      ' where it is put, it stays
     $hWin.Move($aGrab[2] + iX, $aGrab[3] + iY)
   End
 

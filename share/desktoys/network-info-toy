@@ -1,0 +1,337 @@
+'' network-info: round dials with your network connections: address, name, router and speed or signal.
+''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock. A dial for each
+''' connection: the ring is full with a cable, with Wi-Fi it is as long as the signal is strong (orange when weak, red
+''' when very weak). NetworkManager is asked for it all (nmcli) every ten seconds; nothing is sent out, so the address is
+''' this computer's own on its network, not the one the Internet sees.
+'
+' toy-option: Size | number | 200 | Width of a dial | 120, 400, pixels
+' toy-option: Name | tick | yes | Name of the connection
+' toy-option: Router | tick | yes | Address of the router
+' toy-option: Dns | tick | no | Address of the name server (DNS)
+' toy-option: Speed | tick | yes | Speed, and the signal with Wi-Fi
+' toy-option: Virtual | tick | no | VPNs, bridges and other virtual ones too
+' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
+' toy-option: SeeThrough | number | 16 | Plate see-through | 0, 100, percent (100: no plate)
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3"
+
+Private Const GreenLine As Integer = &H4CBF73
+Private Const OrangeLine As Integer = &HF09A3E
+Private Const RedLine As Integer = &HE8606A
+
+Private $hHost As Object
+Private $iSee As Integer
+Private $bFaint As Boolean                              ' the plate so see-through that letters need an edge
+Private $iInk As Integer
+Private $iPlate As Integer
+Private $iDim As Integer
+
+Private $sBefore As String                              ' nmcli's last answer: drawn again only when another comes
+Private $aLinks As New Collection[]                     ' the connections shown: device, type, name, address, router...
+Private $sNote As String = "Looking..."                 ' instead of connections
+
+Public Sub Start(hHost As Object)
+
+  $hHost = hHost
+  Changed()
+
+End
+
+Public Sub Changed()
+
+  Dim bDark As Boolean
+
+  $iSee = Max(0, Min(100, $hHost.Setting("SeeThrough")))
+  $bFaint = $iSee >= 50
+  Select Case $hHost.Setting("Colours")
+    Case "dark"
+      bDark = True
+    Case "light"
+      bDark = False
+    Case Else
+      bDark = $hHost.Dark()
+  End Select
+  If bDark Then
+    $iInk = &HF0F0F0
+    $iPlate = &H242424
+  Else
+    $iInk = &H202020
+    $iPlate = &HF6F6F6
+  Endif
+  $iDim = Color.Merge($iInk, $iPlate, 0.35)
+  If $bFaint Then $iDim = $iInk
+  $sBefore = "?"                                        ' which are shown may be another choice now
+  Fit()
+  $hHost.Every(10000)
+  $hHost.Redraw()
+  Tick()
+
+End
+
+'' As large as the dials there are
+Private Sub Fit()
+
+  Dim iSize As Integer = Max(120, Min(400, $hHost.Setting("Size")))
+
+  $hHost.Resize(iSize * Columns(), iSize * CInt(Ceil(Max(1, $aLinks.Count) / Columns())))
+
+End
+
+'' Dials beside each other: four are two by two
+Private Sub Columns() As Integer
+
+  If $aLinks.Count = 4 Then Return 2
+  Return Max(1, Min(3, $aLinks.Count))
+
+End
+
+' ---------------------------------------------------------------- the connections
+
+'' Ask NetworkManager, without waiting for it: other toys go on moving
+Public Sub Tick()
+
+  $hHost.Run(["sh", "-c", "nmcli -t -e no -f GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show; nmcli -t -e no -f ACTIVE,DEVICE,SIGNAL,RATE device wifi list --rescan no"])
+
+End
+
+'' What it said
+Public Sub Answer(sAnswer As String)
+
+  If sAnswer = $sBefore Then Return
+  $sBefore = sAnswer
+  Understand(sAnswer)
+  Fit()
+  $hHost.Redraw()
+
+End
+
+'' nmcli's answer: a block of lines for each device, then the Wi-Fi networks in reach ("yes:wlan0:72:270 Mbit/s")
+Private Sub Understand(sAnswer As String)
+
+  Dim cLink As Collection
+  Dim aAll As New Collection[]
+  Dim sLine, sKey, sValue As String
+  Dim aField As String[]
+  Dim iAt As Integer
+
+  For Each sLine In Split(sAnswer, "\n")
+    iAt = InStr(sLine, ":")
+    If iAt = 0 Then Continue
+    sKey = Left(sLine, iAt - 1)
+    sValue = Trim(Mid(sLine, iAt + 1))
+    If sKey = "yes" Then
+      aField = Split(sValue, ":")
+      If aField.Count < 3 Then Continue
+      For Each cLink In aAll
+        If cLink["device"] <> aField[0] Then Continue
+        cLink["signal"] = aField[1]
+        cLink["speed"] = Replace(aField[2], "bit/s", "b/s")
+      Next
+      Continue
+    Endif
+    If sKey = "GENERAL.DEVICE" Then
+      cLink = New Collection
+      cLink["device"] = sValue
+      aAll.Add(cLink)
+      Continue
+    Endif
+    If Not cLink Then Continue
+    If sKey Begins "IP4.ADDRESS" And If Not cLink["address"] Then cLink["address"] = Split(sValue & "/", "/")[0]
+    If sKey Begins "IP4.DNS" And If Not cLink["dns"] Then cLink["dns"] = sValue
+    Select Case sKey
+      Case "GENERAL.TYPE"
+        cLink["type"] = sValue
+      Case "GENERAL.STATE"
+        cLink["on"] = sValue Begins "100"
+      Case "GENERAL.CONNECTION"
+        cLink["name"] = sValue
+      Case "IP4.GATEWAY"
+        If sValue <> "--" Then cLink["router"] = sValue
+    End Select
+  Next
+
+  $aLinks.Clear()
+  For Each cLink In aAll
+    If Not cLink["on"] Or If cLink["type"] = "loopback" Then Continue
+    If Not Kind(cLink["type"]) And If Not $hHost.Setting("Virtual") Then Continue
+    If cLink["type"] = "ethernet" Then cLink["speed"] = WireSpeed(cLink["device"])
+    $aLinks.Add(cLink)
+  Next
+  $sNote = "Not connected"
+  If aAll.Count = 0 Then $sNote = "No NetworkManager"
+
+End
+
+'' A real connection's kind in words, nothing for a virtual one
+Private Sub Kind(sType As String) As String
+
+  Select Case sType
+    Case "ethernet"
+      Return "Cable"
+    Case "wifi"
+      Return "Wi-Fi"
+    Case "gsm", "cdma"
+      Return "Mobile"
+    Case "bt"
+      Return "Bluetooth"
+  End Select
+
+End
+
+'' A cable's speed, from the kernel (a virtual machine's card has none)
+Private Sub WireSpeed(sDevice As String) As String
+
+  Dim sSpeed As String
+  Dim iSpeed As Integer
+
+  Try sSpeed = Trim(File.Load("/sys/class/net" &/ sDevice &/ "speed"))
+  Try iSpeed = CInt(sSpeed)
+  If iSpeed <= 0 Then Return ""
+  If iSpeed < 1000 Then Return CStr(iSpeed) & " Mb/s"
+  Return CStr(iSpeed / 1000) & " Gb/s"
+
+End
+
+' ---------------------------------------------------------------- drawing
+
+Public Sub Draw(iW As Integer, iH As Integer)
+
+  Dim iColumns As Integer = Columns()
+  Dim fDial As Float = iW / iColumns
+  Dim i As Integer
+
+  Paint.Antialias = True
+  If $aLinks.Count = 0 Then
+    Plate(iW / 2, iH / 2, iW * 0.47)
+    Arc(iW / 2, iH / 2, iW * 0.4, iW * 0.04, 1, Color.SetAlpha($iInk, 225))
+    Words($sNote, iW * 0.16, 0, iW * 0.68, iH, $iDim, Align.Center, iW * 0.07, True)
+    Return
+  Endif
+  For i = 0 To $aLinks.Max
+    Dial($aLinks[i], (i Mod iColumns + 0.5) * fDial, (i \ iColumns + 0.5) * fDial, fDial * 0.47)
+  Next
+
+End
+
+'' One connection around a point: the ring, its lines in the middle, its kind in the ring's gap
+Private Sub Dial(cLink As Collection, fX As Float, fY As Float, fR As Float)
+
+  Dim aText As New String[]
+  Dim sAddress As String = cLink["address"]
+  Dim sSpeed As String = cLink["speed"]
+  Dim sKind As String = Kind(cLink["type"])
+  Dim fPart As Float = 1
+  Dim iColour As Integer = GreenLine
+  Dim fTop As Float
+  Dim i, iAddress As Integer
+
+  If cLink["signal"] Then
+    fPart = CInt(cLink["signal"]) / 100
+    If fPart < 0.3 Then
+      iColour = RedLine
+    Else If fPart < 0.5 Then
+      iColour = OrangeLine
+    Endif
+    sSpeed = cLink["signal"] & " %  " & sSpeed
+  Endif
+  If Not sAddress Then sAddress = "no address"
+  If Not sKind Then
+    sKind = cLink["type"]
+    If sKind = "tun" Or sKind = "wireguard" Or sKind = "vpn" Then sKind = "VPN"
+  Endif
+
+  Plate(fX, fY, fR)
+  Arc(fX, fY, fR * 0.86, fR * 0.08, 1, Color.SetAlpha($iInk, 225))
+  Arc(fX, fY, fR * 0.86, fR * 0.08, fPart, iColour)
+
+  If $hHost.Setting("Name") Then aText.Add(cLink["name"])
+  iAddress = aText.Count
+  aText.Add(sAddress)
+  If $hHost.Setting("Router") And If cLink["router"] Then aText.Add("router " & cLink["router"])
+  If $hHost.Setting("Dns") And If cLink["dns"] Then aText.Add("dns " & cLink["dns"])
+  If $hHost.Setting("Speed") And If Trim(sSpeed) Then aText.Add(sSpeed)
+  fTop = fY - fR * (0.03 + 0.11 * aText.Count)
+  For i = 0 To aText.Max
+    If i = iAddress Then
+      Words(aText[i], fX - fR * 0.72, fTop, fR * 1.44, fR * 0.24, $iInk, Align.Center, fR * 0.2, True)
+      fTop += fR * 0.26
+    Else
+      Words(aText[i], fX - fR * 0.68, fTop, fR * 1.36, fR * 0.2, $iDim, Align.Center, fR * 0.135, aText[i] Begins "router " Or aText[i] Begins "dns ")
+      fTop += fR * 0.21
+    Endif
+  Next
+  Words(sKind, fX - fR * 0.5, fY + fR * 0.6, fR, fR * 0.2, $iDim, Align.Center, fR * 0.15)
+
+End
+
+'' The round plate with the clock's rim
+Private Sub Plate(fX As Float, fY As Float, fR As Float)
+
+  If $iSee >= 100 Then Return
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.Background = Color.SetAlpha($iPlate, $iSee * 255 \ 100)
+  Paint.Fill()
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.LineWidth = Max(1, fR * 0.03)
+  Paint.Background = Color.Merge($iInk, $iPlate, 0.4)
+  Paint.Stroke()
+
+End
+
+'' A part of the arc from the lower left over the top to the lower right
+Private Sub Arc(fX As Float, fY As Float, fR As Float, fWide As Float, fPart As Float, iColour As Integer)
+
+  Dim fAngle As Float
+  Dim i, iSteps As Integer
+
+  If fPart < 0.005 Then Return
+  iSteps = Max(2, CInt(fPart * 60))
+  For i = 0 To iSteps
+    fAngle = Pi * (0.75 + 1.5 * fPart * i / iSteps)
+    If i = 0 Then
+      Paint.MoveTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Else
+      Paint.LineTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Endif
+  Next
+  Paint.LineWidth = fWide
+  Paint.LineCap = Paint.LineCapRound
+  Paint.LineJoin = Paint.LineJoinRound
+  Paint.Background = iColour
+  Paint.Stroke()
+
+End
+
+'' Text in a box, so many pixels high; too long: cut off, or all of it smaller; with a faint plate an edge around the letters
+Private Sub Words(sText As String, fX As Float, fY As Float, fW As Float, fH As Float, iColour As Integer, iAlign As Integer, fHigh As Float, Optional bAll As Boolean)
+
+  Dim hFont As Font = Font["20"]
+  Dim iX, iY As Integer
+
+  hFont.Size = Max(5, 20 * fHigh * 1.2 / hFont.TextHeight("Wg"))
+  If bAll And If hFont.TextWidth(sText) > fW Then hFont.Size = Max(5, hFont.Size * fW / hFont.TextWidth(sText) - 0.2)
+  Paint.Font = hFont
+  If Not bAll And If hFont.TextWidth(sText) > fW Then
+    While Len(sText) > 1 And hFont.TextWidth(sText & "...") > fW
+      sText = String.Left(sText, String.Len(sText) - 1)
+    Wend
+    sText &= "..."
+  Endif
+  If $bFaint Then
+    Paint.Background = Color.SetAlpha($iPlate, 90)
+    For iX = -1 To 1
+      For iY = -1 To 1
+        If iX <> 0 Or iY <> 0 Then Paint.DrawText(sText, fX + iX, fY + iY, fW, fH, iAlign)
+      Next
+    Next
+  Endif
+  Paint.Background = iColour
+  Paint.DrawText(sText, fX, fY, fW, fH, iAlign)
+
+End

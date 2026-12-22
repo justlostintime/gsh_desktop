@@ -261,6 +261,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
     from the pointer; after three flights it is tired for five seconds and can be caught (its menu, dragging).
   - `system-monitor` - round dials to go with the clock: processor, memory, network and disks, each of which can be
     left out; the numbers come from `/proc`, nothing is written to a disk.
+  - `network-info` - a round dial for each network connection: name, address, router, speed; with Wi-Fi the ring is the
+    signal. NetworkManager is asked, nothing is sent out.
 
   A toy is a gsh script, `share/desktoys/<name>-toy` (installed to `gsh-desktop/desktoys`; your own go in
   `~/.gshdesktop/toys/`), compiled and loaded by gb.scripter; its header lists its settings (`' toy-option:` lines),
