@@ -5,6 +5,11 @@
 ''' the desktop's icons and below every program's window, on every workspace. Drag a toy to move it (its place is kept);
 ''' a right click has its settings and Remove. With no toy installed desktoys ends at once.
 '''
+''' Each toy is a process of its own (desktoys --toy), so none can stop another. desktoys itself shows nothing: it starts
+''' them, tells them of changed settings and starts one again that crashed or hangs: each counts up a number in
+''' the desktop's shared memory (desktoycount_<toy>) once a second; one that stands still for 10 seconds is stopped. After 4 crashes in 2 minutes a toy is left out until it is installed again.
+''' (Not Gambas Tasks: a Task is a copy of its program, and GTK works only in a program that started with it.)
+'''
 '''   desktoys [segment]              run it (at login, and when the first toy is installed)
 '''   desktoys -q [segment]           stop it
 '''   desktoys -r [segment]           start it again: every toy is compiled and loaded afresh (after an edit)
@@ -31,16 +36,15 @@
 '''
 ''' What a toy gets as hHost: Name, Setting(key) (its value, or the default of the toy-option line), Save(key, value),
 ''' Resize(w, h), Redraw(), Every(ms), Dark() (the desktop's colour mode is not light), Problem(text) (the log),
-''' Run(command) (a String[]: runs it, one at a time, without waiting; Answer gets what it prints). Keep errors out of
-''' event handlers of your own: only the methods above are guarded. A toy that moves about by itself also has X, Y (its
+''' Run(command) (a String[]: runs it, one at a time, without waiting; Answer gets what it prints).
+''' A toy that moves about by itself also has X, Y (its
 ''' window's place), MoveTo(x, y), Room() (its screen without the panels: x, y, w, h), Pointer() (x, y), Dragged() (you
 ''' hold it: it must not move). Its kept place is where you put it down last.
 '''
 ''' Settings, ~/.gshdesktop/config/desktoys.conf: Toys/Installed (the toys, with commas), <toy>/<key>, <toy>/Place (x, y).
 ''' It is read again at the signal USR2 (the Settings page sends it).
 '''
-''' A toy with an error is taken off the desktop, with a notification; the others stay. One that ends the whole program
-''' as it starts is left out when deskd starts desktoys again. The see-through parts need the compositor (picom).
+''' A toy with an error is taken off the desktop, with a notification. The see-through parts need the compositor (picom).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -68,15 +72,19 @@ Private Const Modes As String = "dark,light,system"
 
 Private $sSegment As String
 Private $sPidFile As String
-Private $sStarting As String                            ' a file: the toy being started, there after a crash
+Private $sToy As String                                 ' this process is a toy: its name
 Private $bAttached As Boolean
 Private $hConf As Settings
-Private $aToys As New Object[]                          ' the toys shown
-Private $aLeftOut As New String[]                       ' installed, but not shown again: they failed
 Private $hLook As Timer
-Private $hSettled As Timer
-Private $hDrop As Timer                                 ' closes failed and removed toys, after their own event
-Private $aDrop As New Object[]
+
+' desktoys itself
+Private $aRunners As New Object[]                       ' the toys' processes
+Private $aLeftOut As New String[]                       ' installed, but not started again: they failed
+
+' a toy's process
+Private $hToy As Toy
+Private $iCount As Integer                              ' the seconds it has run
+Private $hEnd As Timer                                  ' ends it after a failure, once the event that failed is over
 
 Public Sub Main()
 
@@ -96,6 +104,9 @@ Public Sub Main()
           Check(Args[i])
         Next
         Quit 0
+      Case "--toy"                                      ' (desktoys starts its toys so)
+        Inc i
+        $sToy = Args[i]
       Case "-h", "--help"
         Print "desktoys [segment]           show the installed toys"
         Print "desktoys -q [segment]        stop it"
@@ -110,12 +121,15 @@ Public Sub Main()
     Inc i
   Wend
   $sPidFile = RunPath("desktoys-" & $sSegment & ".pid")
-  $sStarting = RunPath("desktoys-" & $sSegment & ".starting")
   If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
   sConf = "desktoys.conf"
   If $sSegment <> User.Name & "desk" Then sConf = "desktoys-" & $sSegment & ".conf"
   $hConf = New Settings(User.Home &/ ".gshdesktop/config" &/ sConf, "gsh desktop toys")
 
+  If $sToy Then
+    BeToy()
+    Return
+  Endif
   Select Case sDo
     Case "-q"
       If Not SignalRunning("TERM") Then Fail("not running")
@@ -140,26 +154,19 @@ Public Sub Main()
   Endif
   If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
   File.Save($sPidFile, CStr(Application.Id) & "\n")
-  Attach()
-  Themed(Mode())
   Signal[Signal.SIGINT].Catch
   Signal[Signal.SIGTERM].Catch
   Signal[Signal.SIGHUP].Catch
   Signal[Signal.SIGUSR2].Catch
 
-  $hDrop = New Timer As "Drop"
-  $hDrop.Delay = 10
-  $hSettled = New Timer As "Settled"
-  $hSettled.Delay = 5000
-  $hLook = New Timer As "Look"
-  $hLook.Delay = 3000
+  $hLook = New Timer As "Watch"
+  $hLook.Delay = 2000
   $hLook.Start()
-  LeaveOutCrashed()
   Update()
 
 End
 
-' ---------------------------------------------------------------- the toys
+' ---------------------------------------------------------------- desktoys itself: the toys' processes
 
 '' The toys installed, from the settings
 Private Sub Installed() As String[]
@@ -168,98 +175,226 @@ Private Sub Installed() As String[]
 
 End
 
-'' The desktop as the settings say: removed toys taken off, new ones shown, the others told to look at their settings
+'' The desktop as the settings say: removed toys ended, new ones started, the others told to look at their settings
 Private Sub Update()
 
   Dim aNames As String[] = Installed()
-  Dim aShown As New String[]
-  Dim hToy As Toy
+  Dim aRun As New String[]
+  Dim hRunner As Runner
   Dim sName As String
   Dim i As Integer
 
   For i = $aLeftOut.Max DownTo 0                        ' removed: installed again it gets another try
     If Not aNames.Exist($aLeftOut[i]) Then $aLeftOut.Remove(i)
   Next
-  For Each hToy In $aToys.Copy()
-    If aNames.Exist(hToy.Name) Then
-      aShown.Add(hToy.Name)
-      hToy.Ask("Changed")
+  For Each hRunner In $aRunners.Copy()
+    aRun.Add(hRunner.Name)
+    If aNames.Exist(hRunner.Name) Then
+      hRunner.Changed()
     Else
-      Drop(hToy)
+      hRunner.Leave()
     Endif
   Next
   For Each sName In aNames
-    If aShown.Exist(sName) Or If $aLeftOut.Exist(sName) Then Continue
+    If aRun.Exist(sName) Or If $aLeftOut.Exist(sName) Then Continue
     StartToy(sName)
   Next
-  If aNames.Count = 0 Then $hDrop.Start()               ' the last one was removed: the end
+  EndIfNone()
 
 End
 
 Private Sub StartToy(sName As String)
 
-  Dim sPath As String = ToyPath(sName)
-  Dim hObject As Object
-  Dim hError As Object
-  Dim sWhy As String
-  Dim hToy As Toy
+  Dim hRunner As Runner
 
-  If Not sPath Then
-    LeaveOut(sName, "there is no such toy")
+  If Not ToyPath(sName) Then
+    $aLeftOut.Add(sName)
+    TakenOff(sName, "there is no such toy")
     Return
   Endif
-  File.Save($sStarting, sName)                          ' if it ends the program now, the next start leaves it out
-  $hSettled.Restart()
+  hRunner = New Runner(sName)
+  $aRunners.Add(hRunner)
+  hRunner.Go()
+
+End
+
+'' The command that runs a toy: this program again, as gsh started it (compiled already), ending when we end
+Public Sub ToyCommand(sName As String) As String[]
+
+  Dim aArgs As String[] = Split(File.Load("/proc/self/cmdline"), "\x00")
+  Dim i As Integer
+
+  SetTheme(Mode())
+  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  For i = 2 To Args.Count                               ' without our own arguments
+    aArgs.Remove(aArgs.Max)
+  Next
+  aArgs.Insert(["setpriv", "--pdeathsig", "TERM"], 0)
+  aArgs.Insert(["--toy", sName, $sSegment])
+  Return aArgs
+
+End
+
+'' A toy's process has ended: again (it crashed, or it was removed and installed again), or left out
+Public Sub Ended(hRunner As Object, bFailed As Boolean, bAgain As Boolean)
+
+  Dim sName As String = hRunner.Name
+
+  Forget(sName)
+  If bAgain And If Installed().Exist(sName) Then
+    hRunner.Go()
+    Return
+  Endif
+  If bFailed And If Not $aLeftOut.Exist(sName) Then $aLeftOut.Add(sName)
+  $aRunners.Remove($aRunners.Find(hRunner))
+  EndIfNone()
+
+End
+
+'' The last toy was removed: the end
+Private Sub EndIfNone()
+
+  If $aRunners.Count Or If Installed().Count Then Return
+  Finish()
+  Quit 0
+
+End
+
+'' Every 2 seconds: toys whose number stands still
+Public Sub Watch_Timer()
+
+  Dim hRunner As Runner
+
+  If Not Attach() Then Return
+  For Each hRunner In $aRunners.Copy()
+    hRunner.Watch()
+  Next
+
+End
+
+'' Tell the log and the user that a toy is not shown any more
+Public Sub TakenOff(sName As String, sWhy As String)
+
+  Problem(sName & ": " & sWhy)
+  Try Exec ["setsid", "-f", "notify-send", "-i", "dialog-error", "The toy " & ToyTitle(sName) & " was taken off the desktop", sWhy] Wait
+
+End
+
+' ---------------------------------------------------------------- a toy's process
+
+'' Be a toy: load its script, show it, and count
+Private Sub BeToy()
+
+  Dim sPath As String = ToyPath($sToy)
+  Dim hObject, hError As Object
+  Dim sWhy As String
+
+  Attach()
+  Themed(Mode())
+  Signal[Signal.SIGINT].Catch
+  Signal[Signal.SIGTERM].Catch
+  Signal[Signal.SIGHUP].Catch
+  Signal[Signal.SIGUSR2].Catch
+  $hEnd = New Timer As "End"
+  $hEnd.Delay = 10
   Try hObject = ScripterPlugin(sPath)
   If Error Or If Not hObject Then
     If Error Then sWhy = Error.Text
     For Each hError In ScriptCompileErrors              ' the compiler's messages, gb.scripter keeps them
       sWhy &= " " & hError.Text
     Next
-    LeaveOut(sName, "it does not compile or load: " & sWhy)
+    Failed("it does not compile or load: " & sWhy)
     Return
   Endif
-  hToy = New Toy(sName, hObject, ToyOptions(sPath))
-  $aToys.Add(hToy)
-  hToy.Begin()
+  $hToy = New Toy($sToy, hObject, ToyOptions(sPath))
+  $hToy.Begin()
+  $hLook = New Timer As "Look"
+  $hLook.Delay = 1000
+  $hLook.Start()
+  Try Print "ready"                                     ' its signals work now
+  Try Flush
 
 End
 
-'' A toy failed (its own error): off the desktop until it is installed again or desktoys starts again
-Public Sub LeaveOut(sName As String, sWhy As String)
+'' The toy failed (its own error): the end of it, and desktoys (exit code 3) does not start it again
+Public Sub Failed(sWhy As String)
 
-  Problem(sName & ": " & sWhy)
-  If Not $aLeftOut.Exist(sName) Then $aLeftOut.Add(sName)
-  Try Exec ["notify-send", "-i", "dialog-error", "The toy " & ToyTitle(sName) & " was taken off the desktop", sWhy]
-
-End
-
-'' Take a toy off the desktop, once the event that asked is over
-Public Sub Drop(hToy As Object)
-
-  If Not $aDrop.Exist(hToy) Then $aDrop.Add(hToy)
-  $hDrop.Start()
+  TakenOff($sToy, sWhy)
+  $hEnd.Start()
 
 End
 
-Public Sub Drop_Timer()
+Public Sub End_Timer()
 
-  Dim hToy As Toy
+  $hEnd.Stop()
+  FinishToy()
+  Quit 3
 
-  $hDrop.Stop()
-  For Each hToy In $aDrop.Copy()
-    hToy.Finish()
-    If $aToys.Exist(hToy) Then $aToys.Remove($aToys.Find(hToy))
+End
+
+'' An error nothing caught, in an event handler of the toy's own. Gambas shows its box after this, and the toy would hang
+'' behind it: end here
+Public Sub Application_Error()
+
+  If Not $sToy Then Return
+  TakenOff($sToy, Error.Text & " (" & Error.Where & ")")
+  Try Forget($sToy)
+  Try Detach()
+  Try ClearTemp()
+  Become("/bin/sh", ["sh", "-c", "exit 3"])
+
+End
+
+Private Sub FinishToy()
+
+  If $hLook Then $hLook.Stop()
+  If $hToy Then $hToy.Finish()
+  $hToy = Null
+  Detach()
+
+End
+
+'' Every second: the count that tells desktoys it is well; every third: another colour mode, a screen that is gone
+Public Sub Look_Timer()
+
+  Inc $iCount
+  If Attach() Then Try Shm[ShmName("count", $sToy)] = $iCount
+  If $iCount Mod 3 Then Return
+  Themed(Mode())
+  If $hToy Then $hToy.KeepOnScreen()
+
+End
+
+'' A toy's number now, -1: none yet
+Public Sub Count(sName As String) As Integer
+
+  Dim iCount As Integer = -1
+
+  If Shm.Exist(ShmName("count", sName)) Then Try iCount = Shm[ShmName("count", sName)]
+  Return iCount
+
+End
+
+'' The shared variable of a toy: desktoyplace_<toy>, desktoycount_<toy>
+Private Sub ShmName(sWhat As String, sName As String) As String
+
+  Return "desktoy" & sWhat & "_" & Replace(sName, "-", "_")
+
+End
+
+'' A toy has ended: its shared variables go
+Public Sub Forget(sName As String)
+
+  Dim sWhat As String
+
+  If Not Attach() Then Return
+  For Each sWhat In ["place", "count"]
+    If Shm.Exist(ShmName(sWhat, sName)) Then Try Shm.Free(ShmName(sWhat, sName))
   Next
-  $aDrop.Clear()
-  If Installed().Count = 0 Then
-    Finish()
-    Quit 0
-  Endif
 
 End
 
-'' Remove, in a toy's menu: as on the Settings page
+'' Remove, in the toy's menu: as on the Settings page
 Public Sub Uninstall(sName As String)
 
   Dim aNames As String[]
@@ -269,38 +404,21 @@ Public Sub Uninstall(sName As String)
   If aNames.Exist(sName) Then aNames.Remove(aNames.Find(sName))
   $hConf["Toys/Installed"] = aNames.Join(",")
   $hConf.Save()
-  Update()
+  SignalRunning("USR2")                                 ' desktoys ends us
 
 End
 
-'' The toy that was starting when the last desktoys ended without being stopped
-Private Sub LeaveOutCrashed()
+'' A toy's place and size (x,y,w,h) in the desktop's shared memory, for the others to keep clear of; "": none
+Public Sub TellPlace(sName As String, sAt As String)
 
-  Dim sName As String
+  Dim sVar As String = ShmName("place", sName)
 
-  If Not Exist($sStarting) Then Return
-  sName = Trim(File.Load($sStarting))
-  Try Kill $sStarting
-  If sName Then LeaveOut(sName, "it ended desktoys as it started")
-
-End
-
-Public Sub Settled_Timer()
-
-  $hSettled.Stop()
-  Try Kill $sStarting                                   ' it has run for a while
-
-End
-
-'' Every 3 seconds: another colour mode, toys left on a screen that is gone
-Public Sub Look_Timer()
-
-  Dim hToy As Toy
-
-  Themed(Mode())
-  For Each hToy In $aToys
-    hToy.KeepOnScreen()
-  Next
+  If Not Attach() Then Return
+  If sAt Then
+    Try Shm[sVar] = sAt
+  Else If Shm.Exist(sVar) Then
+    Try Shm.Free(sVar)
+  Endif
 
 End
 
@@ -359,19 +477,29 @@ Public Sub ToyTitle(sName As String) As String
 End
 
 '' A place for a new toy that covers no other: down from the primary screen's upper right corner, then further left
-Public Sub FreePlace(hFor As Object, iW As Integer, iH As Integer) As Integer[]
+Public Sub FreePlace(iW As Integer, iH As Integer) As Integer[]
 
-  Dim hToy, hUnder As Toy
+  Dim aOthers As New Object[]
+  Dim aAt, aUnder As Integer[]
+  Dim sVar As String
   Dim iX As Integer = Screens[0].X + Screens[0].Width - iW - 40
   Dim iY As Integer = Screens[0].Y + 60
 
-  While iX > Screens[0].X
-    hUnder = Null
-    For Each hToy In $aToys
-      If hToy <> hFor And If hToy.Covers(iX - 10, iY - 10, iW + 20, iH + 20) Then hUnder = hToy
+  If Attach() Then
+    For Each sVar In Shm.Variables("desktoyplace_*")
+      If sVar = ShmName("place", $sToy) Then Continue
+      aAt = Null
+      Try aAt = Split(Shm[sVar], ",")
+      If aAt And If aAt.Count = 4 Then aOthers.Add(aAt)
     Next
-    If Not hUnder Then Return [iX, iY]
-    iY = hUnder.Bottom() + 20
+  Endif
+  While iX > Screens[0].X
+    aUnder = Null
+    For Each aAt In aOthers
+      If iX - 10 < aAt[0] + aAt[2] And iX + iW + 10 > aAt[0] And iY - 10 < aAt[1] + aAt[3] And iY + iH + 10 > aAt[1] Then aUnder = aAt
+    Next
+    If Not aUnder Then Return [iX, iY]
+    iY = aUnder[1] + aUnder[3] + 20
     If iY + iH > Screens[0].Y + Screens[0].Height - 40 Then
       iY = Screens[0].Y + 60
       iX -= iW + 20
@@ -558,6 +686,13 @@ End
 Private Sub Themed(sMode As String)
 
   If Env["DESKTOYS_MODE"] = sMode Then Return
+  SetTheme(sMode)
+  Restart()
+
+End
+
+Private Sub SetTheme(sMode As String)
+
   Env["DESKTOYS_MODE"] = sMode
   Select Case sMode
     Case "dark"
@@ -567,35 +702,48 @@ Private Sub Themed(sMode As String)
     Case Else
       Env["GTK_THEME"] = Env["DESKTOYS_SYSTEM_THEME"]
   End Select
-  Restart()
+
+End
+
+'' Remove the Gambas temporary folders that Quit would have removed
+Private Sub ClearTemp()
+
+  Dim aDirs As String[] = [Application.TempDir]
+  Dim sDir As String
+
+  If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))
+  For Each sDir In aDirs
+    If sDir Ends "/" & CStr(Application.Id) Then Try Exec ["rm", "-rf", sDir] Wait
+  Next
 
 End
 
 '' exec in the same pid, with the new environment
 Private Sub Restart()
 
-  Dim aArgs, aDirs As String[]
-  Dim sDir As String
+  Dim aArgs As String[]
+
+  If $bAttached Then Shm.End(False)
+  ClearTemp()                                           ' exec keeps the pid: gb.jit fails with the old folders there
+  aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
+  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  Become("/proc/self/exe", aArgs)
+  Fail("cannot start again")
+
+End
+
+'' exec: this process goes on as another program
+Private Sub Become(sPath As String, aArgs As String[])
+
   Dim pArgv As Pointer
   Dim i As Integer
 
-  If $aToys.Count Then Try Kill $sStarting              ' (not a crash)
-  If $bAttached Then Shm.End(False)
-  ' exec keeps the pid: remove the Gambas temporary folders Quit would have removed, else gb.jit fails
-  aDirs = [Application.TempDir]
-  If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))
-  For Each sDir In aDirs
-    If sDir Ends "/" & CStr(Application.Id) Then Try Exec ["rm", "-rf", sDir] Wait
-  Next
-  aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
-  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
   pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
   For i = 0 To aArgs.Max
     Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
   Next
   Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
-  execv("/proc/self/exe", pArgv)
-  Fail("cannot start again")
+  execv(sPath, pArgv)
 
 End
 
@@ -606,7 +754,7 @@ Private Sub SignalRunning(sSignal As String) As Boolean
 
   If Not Exist($sPidFile) Then Return False
   sPid = Trim(File.Load($sPidFile))
-  If sPid = CStr(Application.Id) Then Return False      ' ourselves, started again with other colours
+  If sPid = CStr(Application.Id) Then Return False
   If Not Exist("/proc" &/ sPid) Then Return False
   If InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "desktoys") = 0 Then Return False
   If sSignal Then Exec ["kill", "-" & sSignal, sPid] Wait
@@ -618,29 +766,56 @@ Public Sub Application_Signal(iSignal As Integer)
 
   If iSignal = Signal.SIGUSR2 Then                      ' the settings file changed
     $hConf.Reload()
-    Update()
+    If Not $sToy Then
+      Update()
+    Else If $hToy Then
+      $hToy.Ask("Changed")
+    Endif
     Return
   Endif
-  Finish()
+  If $sToy Then
+    FinishToy()
+  Else
+    Finish()
+  Endif
   Quit 0
 
 End
 
+'' End desktoys itself: its toys first, a second for each to end by itself
 Private Sub Finish()
 
-  Dim hToy As Toy
+  Dim hRunner As Runner
+  Dim i As Integer
+  Dim bLeft As Boolean
 
   If $hLook Then $hLook.Stop()
-  For Each hToy In $aToys
-    hToy.Finish()
+  For Each hRunner In $aRunners
+    hRunner.Leave()
   Next
-  $aToys.Clear()
-  Try Kill $sStarting
+  For i = 1 To 10
+    bLeft = False
+    For Each hRunner In $aRunners
+      If hRunner.Alive() Then bLeft = True
+    Next
+    If Not bLeft Then Break
+    Sleep 0.1
+  Next
+  For Each hRunner In $aRunners
+    If hRunner.Alive() Then hRunner.Stop()
+    Forget(hRunner.Name)
+  Next
+  $aRunners.Clear()
   If Exist($sPidFile) And If Trim(File.Load($sPidFile)) = CStr(Application.Id) Then Try Kill $sPidFile
-  If $bAttached Then
-    $bAttached = False
-    Try Shm.End(False)
-  Endif
+  Detach()
+
+End
+
+Private Sub Detach()
+
+  If Not $bAttached Then Return
+  $bAttached = False
+  Try Shm.End(False)
 
 End
 
@@ -650,6 +825,114 @@ Private Sub Fail(sText As String)
   Quit 1
 
 End
+
+'' A toy's process, as desktoys sees it
+Class Runner
+
+  Public Name As String
+  Private $hProcess As Process
+  Private $bWell As Boolean                             ' it has said it is ready: its signals work
+  Private $bTell As Boolean                             ' its settings changed before that
+  Private $bLeave As Boolean                            ' it is asked to end
+  Private $iLast As Integer                             ' its number at the last look
+  Private $iSilent As Integer                           ' looks since that changed
+  Private $aCrash As New Float[]                        ' when it crashed, the last 2 minutes
+
+  Public Sub _new(sName As String)
+    Name = sName
+  End
+
+  Public Sub Go()
+    $bWell = False
+    $bTell = False
+    $bLeave = False
+    $iSilent = 0
+    $iLast = -1
+    $hProcess = Exec MMain.ToyCommand(Name) For Read As "Toy"
+  End
+
+  Public Sub Toy_Read()
+    Dim sWord As String
+    Try sWord = Read #Last, -256
+    $bWell = True
+    If $bTell Then Changed()
+  End
+
+  '' Its settings changed
+  Public Sub Changed()
+    $bTell = Not $bWell
+    If $bWell And If Not $bLeave Then Exec ["kill", "-USR2", CStr($hProcess.Id)] Wait
+  End
+
+  '' It was removed
+  Public Sub Leave()
+    If $bLeave Then Return
+    $bLeave = True
+    If Alive() Then Exec ["kill", "-TERM", CStr($hProcess.Id)] Wait
+  End
+
+  Public Sub Stop()
+    Try $hProcess.Kill()
+  End
+
+  '' It runs (one that has ended stays in /proc, as a zombie, until Gambas asks for its end)
+  Public Function Alive() As Boolean
+    Dim sStat As String
+    If Not $hProcess Then Return False
+    Try sStat = File.Load("/proc" &/ CStr($hProcess.Id) &/ "stat")
+    If Not sStat Then Return False
+    Return Mid(sStat, RInStr(sStat, ")") + 2, 1) <> "Z"
+  End
+
+  '' Its number stood still for 10 seconds: it hangs (5 minutes as it starts: a first start compiles)
+  Public Sub Watch()
+    Dim iCount As Integer = MMain.Count(Name)
+    Dim iMost As Integer = 5
+    If iCount <> $iLast Then
+      $iLast = iCount
+      $iSilent = 0
+      Return
+    Endif
+    Inc $iSilent
+    If iCount < 0 Then iMost = 150
+    If $bLeave Then iMost = 2
+    If $iSilent < iMost Then Return
+    If Not $bLeave Then MMain.Problem(Name & ": it hangs, stopped")
+    $iSilent = 0
+    Stop()
+  End
+
+  Public Sub Toy_Kill()
+    Dim iState As Integer = Last.State
+    Dim iCode As Integer = Last.Value
+    $hProcess = Null
+    If $bLeave Then
+      MMain.Ended(Me, False, True)                      ' (again, if it was installed again meanwhile)
+      Return
+    Endif
+    If iState <> Process.Crashed And iCode = 3 Then     ' its own error, it has said so
+      MMain.Ended(Me, True, False)
+      Return
+    Endif
+    If iState <> Process.Crashed And iCode = 0 Then     ' somebody ended it
+      MMain.Ended(Me, False, False)
+      Return
+    Endif
+    While $aCrash.Count
+      If $aCrash[0] > Timer - 120 Then Break
+      $aCrash.Remove(0)
+    Wend
+    $aCrash.Add(Timer)
+    If $aCrash.Count >= 4 Then
+      MMain.TakenOff(Name, "it crashed 4 times in 2 minutes")
+      MMain.Ended(Me, True, False)
+      Return
+    Endif
+    MMain.Problem(Name & ": it crashed (" & CStr(iCode) & "), started again")
+    MMain.Ended(Me, False, True)
+  End
+
+End Class
 
 '' One toy on the desktop: its window, and what the toy's script is given (hHost)
 Class Toy
@@ -667,6 +950,7 @@ Class Toy
   Private $hRun As Process                             ' the command it asked for, while it runs
   Private $sRun As String                              ' what that printed
   Private $bGrew As Boolean                             ' larger than when it was put in its place
+  Private $sAt As String                                ' its place and size as the others know them
   Private $bRoams As Boolean                            ' it moves itself (MoveTo)
 
   Public Sub _new(sName As String, hObject As Object, cOptions As Collection)
@@ -696,6 +980,7 @@ Class Toy
     Place()
     $hWin.Show()
     Place()
+    TellPlace()
     X11.Flush()
   End
 
@@ -721,8 +1006,7 @@ Class Toy
     End Select
   Catch
     $bFailed = True
-    MMain.LeaveOut(Name, Error.Text & " (" & Error.Where & ")")
-    MMain.Drop(Me)
+    MMain.Failed(Error.Text & " (" & Error.Where & ")")
   End
 
   Public Sub Finish()
@@ -732,6 +1016,17 @@ Class Toy
     $hWin = Null
     $hArea = Null
     If $hRun Then Try $hRun.Kill()
+    MMain.Forget(Name)
+  End
+
+  '' Where it is and how large, for the others to keep clear of (not one that moves about by itself)
+  Private Sub TellPlace()
+    Dim sAt As String
+    If Not $hWin Then Return
+    If Not $bRoams Then sAt = CStr($hWin.X) & "," & CStr($hWin.Y) & "," & CStr($hWin.Width) & "," & CStr($hWin.Height)
+    If sAt = $sAt Then Return
+    $sAt = sAt
+    MMain.TellPlace(Name, sAt)
   End
 
   ' -------- for the toy's script
@@ -782,17 +1077,6 @@ Class Toy
 
   Public Sub Redraw()
     If $hArea Then $hArea.Refresh()
-  End
-
-  '' It lies over a rectangle (one that moves about by itself does not count)
-  Public Function Covers(iX As Integer, iY As Integer, iW As Integer, iH As Integer) As Boolean
-    If $bRoams Or If Not $hWin Then Return False
-    Return iX < $hWin.X + $hWin.Width And iX + iW > $hWin.X And iY < $hWin.Y + $hWin.Height And iY + iH > $hWin.Y
-  End
-
-  '' How far down it reaches
-  Public Function Bottom() As Integer
-    Return $hWin.Y + $hWin.Height
   End
 
   Public Function X() As Integer
@@ -879,7 +1163,7 @@ Class Toy
         Return
       Endif
     Endif
-    aPlace = MMain.FreePlace(Me, $hWin.Width, $hWin.Height)
+    aPlace = MMain.FreePlace($hWin.Width, $hWin.Height)
     $hWin.Move(aPlace[0], aPlace[1])
     If IsNull(vPlace) Then Save("Place", CStr(aPlace[0]) & "," & CStr(aPlace[1]))
   End
@@ -902,8 +1186,8 @@ Class Toy
   '' Its screen is gone: to the corner; when the screen is back, back to its place
   Public Sub KeepOnScreen()
     If $aGrab Or If Not $hWin Then Return
-    If $bRoams And If OnScreen() Then Return
-    Place()
+    If Not $bRoams Or If Not OnScreen() Then Place()
+    TellPlace()
   End
 
   Public Sub Area_MouseDown()
@@ -929,6 +1213,7 @@ Class Toy
       If $bMoved And If OnScreen() Then Save("Place", CStr($hWin.X) & "," & CStr($hWin.Y))
       If $bMoved Then
         Place()
+        TellPlace()
       Else
         Ask("Click")
       Endif
