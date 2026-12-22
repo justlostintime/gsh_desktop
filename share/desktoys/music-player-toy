@@ -1,0 +1,520 @@
+'' music-player: a round dial for the music that plays: song, artist, how far it is, and buttons.
+''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock. It works with every
+''' player that has the desktop's media controls (MPRIS: Rhythmbox, Celluloid, VLC, Spotify, Firefox...): the one that
+''' plays, else the one that played last. Click the buttons for the song before, play or pause, and the next one. The
+''' ring is how far the song is. The album's cover is behind it when the player has it as a file; nothing is fetched
+''' from the Internet. The players are asked every 2 seconds, every 5 while nothing plays (busctl).
+'
+' toy-option: Size | number | 220 | Width | 140, 500, pixels
+' toy-option: Cover | tick | yes | The album's cover behind the song
+' toy-option: Time | tick | yes | The time, and how long the song is
+' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
+' toy-option: SeeThrough | number | 16 | Plate see-through | 0, 100, percent (100: no plate)
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3"
+
+Private Const PinkLine As Integer = &HE57FC0
+Private Const Player As String = "/org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player"
+
+Private $hHost As Object
+Private $iSee As Integer
+Private $bFaint As Boolean                              ' the plate so see-through that letters need an edge
+Private $bDark As Boolean
+Private $iInk As Integer
+Private $iPlate As Integer
+Private $iDim As Integer
+
+Private $sName As String                                ' the player shown, its name on the bus; "": none
+Private $sState As String                               ' Playing, Paused or Stopped
+Private $sSong As String                                 ' its title
+Private $sArtist As String
+Private $fLong As Float                                 ' seconds, 0: not known (a radio)
+Private $fAt As Float                                   ' how far, when it was asked
+Private $fAsked As Float
+Private $sCover As String                               ' the cover's file
+Private $hCover As Image                                ' that, as large as the plate
+Private $iCover As Integer                              ' the width it was made for
+
+Private $bBusy As Boolean                               ' the players are being asked
+Private $sDo As String                                  ' a button's method, for the moment that is over
+Private $iTicks As Integer
+
+Public Sub Start(hHost As Object)
+
+  $hHost = hHost
+  Changed()
+
+End
+
+Public Sub Changed()
+
+  Dim iSize As Integer = Max(140, Min(500, $hHost.Setting("Size")))
+
+  $iSee = Max(0, Min(100, $hHost.Setting("SeeThrough")))
+  $bFaint = $iSee >= 50
+  Select Case $hHost.Setting("Colours")
+    Case "dark"
+      $bDark = True
+    Case "light"
+      $bDark = False
+    Case Else
+      $bDark = $hHost.Dark()
+  End Select
+  If $bDark Then
+    $iInk = &HF0F0F0
+    $iPlate = &H242424
+  Else
+    $iInk = &H202020
+    $iPlate = &HF6F6F6
+  Endif
+  $iDim = Color.Merge($iInk, $iPlate, 0.3)
+  If $bFaint Then $iDim = $iInk
+  $iCover = 0
+  $hHost.Resize(iSize, iSize)
+  $hHost.Every(1000)
+  $hHost.Redraw()
+  $iTicks = 0
+  Tick()
+
+End
+
+' ---------------------------------------------------------------- the players
+
+'' Every second: the ring moves on; every second or fifth of them the players are asked
+Public Sub Tick()
+
+  Dim iEvery As Integer = 5
+
+  If $sState = "Playing" Then
+    iEvery = 2
+    $hHost.Redraw()
+  Endif
+  If $iTicks Mod iEvery = 0 Then AskPlayers()
+  Inc $iTicks
+
+End
+
+'' Ask every player for all it says of itself, and first tell the one shown what a button wants; without waiting, two
+'' seconds for each at most: one that hangs cannot stop us
+Private Sub AskPlayers()
+
+  Dim sTell As String
+
+  If $bBusy Then Return
+  $bBusy = True
+  If $sDo And If $sName Then sTell = "timeout 2 busctl --user call \"$1\" " & Player & " " & $sDo & "; sleep 0.2; "
+  $sDo = ""
+  $hHost.Run(["sh", "-c", sTell & "for n in $(busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ListNames | grep -o 'org\\.mpris\\.MediaPlayer2\\.[^\"]*'); do echo \"$n\"; timeout 2 busctl --user --json=short call \"$n\" /org/mpris/MediaPlayer2 org.freedesktop.DBus.Properties GetAll s org.mpris.MediaPlayer2.Player || echo; done", "sh", $sName])
+
+End
+
+'' What they said: a line with a player's name, then one with its properties
+Public Sub Answer(sAnswer As String)
+
+  Dim aLine As String[] = Split(sAnswer, "\n")
+  Dim i, iBest, iRank, iMost As Integer
+  Dim sState As String
+
+  $bBusy = False
+  iBest = -1
+  For i = 0 To aLine.Max - 1 Step 2
+    sState = Value(aLine[i + 1], "PlaybackStatus")
+    If Not sState Then Continue
+    iRank = 1                                           ' the one that plays, else the one shown, else one with a song
+    If sState = "Playing" Then
+      iRank = 6
+    Else If sState = "Paused" Then
+      iRank = 2
+    Endif
+    If aLine[i] = $sName Then iRank += 3
+    If iRank > iMost Then
+      iMost = iRank
+      iBest = i
+    Endif
+  Next
+  If iBest < 0 Then
+    $sName = ""
+    $sState = ""
+  Else
+    Understand(aLine[iBest], aLine[iBest + 1])
+  Endif
+  $hHost.Redraw()
+  If $sDo Then AskPlayers()
+
+End
+
+Private Sub Understand(sName As String, sAll As String)
+
+  Dim sCover As String = Value(sAll, "mpris:artUrl")
+  Dim iAt As Integer
+
+  $sName = sName
+  $sState = Value(sAll, "PlaybackStatus")
+  $sSong = Trim(Value(sAll, "xesam:title"))
+  $sArtist = Trim(Value(sAll, "xesam:artist"))
+  If Not $sSong Then $sSong = File.Name(FromUrl(Value(sAll, "xesam:url")))
+  If Not $sSong And If Not $sArtist Then                ' nothing in it: the player's own name
+    iAt = InStr(sName, ".instance")                     ' org.mpris.MediaPlayer2.vlc.instance123
+    If iAt Then sName = Left(sName, iAt - 1)
+    $sSong = Mid(sName, RInStr(sName, ".") + 1)
+    $sSong = UCase(Left($sSong)) & Mid($sSong, 2)
+    $sArtist = "nothing plays"
+  Endif
+  $fLong = 0
+  $fAt = 0
+  Try $fLong = CFloat(Value(sAll, "mpris:length")) / 1000000
+  Try $fAt = CFloat(Value(sAll, "Position")) / 1000000
+  $fAsked = Timer
+  If sCover Begins "file://" Then
+    sCover = FromUrl(Mid(sCover, 8))
+  Else
+    sCover = ""
+  Endif
+  If sCover <> $sCover Then
+    $sCover = sCover
+    $iCover = 0
+  Endif
+
+End
+
+'' The value of a key in busctl's JSON ("key":{"type":"s","data":value}); of a list the texts, with commas
+Private Sub Value(sAll As String, sKey As String) As String
+
+  Dim iAt, iEnd As Integer
+  Dim sChar As String
+  Dim aText As New String[]
+  Dim sText As String
+
+  iAt = InStr(sAll, "\"" & sKey & "\":{\"type\":")
+  If iAt = 0 Then Return ""
+  iAt = InStr(sAll, "\"data\":", iAt)
+  If iAt = 0 Then Return ""
+  iAt += 7
+  sChar = Mid(sAll, iAt, 1)
+  If sChar <> "\"" And If sChar <> "[" Then             ' a number
+    iEnd = InStr(sAll, "}", iAt)
+    Return Trim(Mid(sAll, iAt, iEnd - iAt))
+  Endif
+  If sChar = "[" Then Inc iAt
+  While Mid(sAll, iAt, 1) = "\""
+    iEnd = iAt + 1
+    While iEnd <= Len(sAll) And Mid(sAll, iEnd, 1) <> "\""
+      If Mid(sAll, iEnd, 1) = "\\" Then Inc iEnd
+      Inc iEnd
+    Wend
+    sText = Plain(Mid(sAll, iAt + 1, iEnd - iAt - 1))
+    If sText Then aText.Add(sText)
+    iAt = iEnd + 1
+    If sChar <> "[" Or Mid(sAll, iAt, 1) <> "," Then Break
+    Inc iAt
+  Wend
+  Return aText.Join(", ")
+
+End
+
+'' A JSON text without its backslashes
+Private Sub Plain(sText As String) As String
+
+  Dim sOut, sChar As String
+  Dim i As Integer = 1
+
+  If InStr(sText, "\\") = 0 Then Return sText
+  While i <= Len(sText)
+    sChar = Mid(sText, i, 1)
+    If sChar = "\\" Then
+      Inc i
+      sChar = Mid(sText, i, 1)
+      If sChar = "u" Then
+        sChar = " "
+        Try sChar = String.Chr(Val("&H" & Mid(sText, i + 1, 4) & "&"))
+        i += 4
+      Else If InStr("nrtbf", sChar) Then
+        sChar = " "
+      Endif
+    Endif
+    sOut &= sChar
+    Inc i
+  Wend
+  Return sOut
+
+End
+
+'' A file's name out of an address: %20 is a space...
+Private Sub FromUrl(sUrl As String) As String
+
+  Dim i As Integer = InStr(sUrl, "%")
+
+  While i
+    Try sUrl = Left(sUrl, i - 1) & Chr(Val("&H" & Mid(sUrl, i + 1, 2))) & Mid(sUrl, i + 3)
+    i = InStr(sUrl, "%", i + 1)
+  Wend
+  Return sUrl
+
+End
+
+'' A click on one of the three buttons (nothing else is a button)
+Public Sub Click()
+
+  Dim aPoint As Integer[] = $hHost.Pointer()
+  Dim fR As Float = Max(140, Min(500, $hHost.Setting("Size"))) / 2
+  Dim fX As Float = (aPoint[0] - $hHost.X()) / fR - 1   ' from the middle, the edge is 1
+  Dim fY As Float = (aPoint[1] - $hHost.Y()) / fR - 1
+
+  If Not $sName Or If Abs(fY - 0.36) > 0.18 Or If Abs(fX) > 0.52 Then Return
+  If fX < -0.18 Then
+    $sDo = "Previous"
+  Else If fX > 0.18 Then
+    $sDo = "Next"
+  Else
+    $sDo = "PlayPause"
+    $fAt = Place()                                      ' shown at once, the player says it a moment later
+    $fAsked = Timer
+    If $sState = "Playing" Then
+      $sState = "Paused"
+    Else
+      $sState = "Playing"
+    Endif
+  Endif
+  $hHost.Redraw()
+  AskPlayers()
+
+End
+
+'' How far the song is now, in seconds
+Private Sub Place() As Float
+
+  Dim fAt As Float = $fAt
+
+  If $sState = "Playing" Then fAt += Timer - $fAsked
+  If $fLong > 0 Then fAt = Min(fAt, $fLong)
+  Return Max(0, fAt)
+
+End
+
+' ---------------------------------------------------------------- drawing
+
+Public Sub Draw(iW As Integer, iH As Integer)
+
+  Dim fX As Float = iW / 2
+  Dim fY As Float = iH / 2
+  Dim fR As Float = iW / 2 * 0.96
+  Dim aTitle As String[]
+  Dim fTop As Float
+  Dim i, iDim As Integer
+  Dim sTime As String
+
+  Paint.Antialias = True
+  Plate(fX, fY, fR)
+  iDim = $iDim
+  If $sName And If $hHost.Setting("Cover") And If $sCover And If $iSee < 100 Then
+    If $iCover <> iW Then MakeCover(iW)
+    If $hCover Then
+      DrawCover(fX, fY, fR * 0.985)
+      iDim = Color.Merge($iInk, $iPlate, 0.12)
+    Endif
+  Endif
+  Arc(fX, fY, fR * 0.88, fR * 0.07, 1, Color.SetAlpha($iInk, 215))
+  If Not $sName Then
+    Words("♪", fX - fR * 0.5, fY - fR * 0.45, fR, fR * 0.5, $iDim, Align.Center, fR * 0.4)
+    Words("No music", fX - fR * 0.7, fY + fR * 0.1, fR * 1.4, fR * 0.25, $iDim, Align.Center, fR * 0.16)
+    Return
+  Endif
+  If $fLong > 0 Then Arc(fX, fY, fR * 0.88, fR * 0.07, Place() / $fLong, PinkLine)
+
+  aTitle = Lines($sSong, fR * 1.36, fR * 0.17)
+  fTop = fY - fR * 0.34
+  If aTitle.Count = 2 Then fTop = fY - fR * 0.52
+  For i = 0 To aTitle.Max
+    Words(aTitle[i], fX - fR * 0.68, fTop, fR * 1.36, fR * 0.21, $iInk, Align.Center, fR * 0.17)
+    fTop += fR * 0.21
+  Next
+  Words($sArtist, fX - fR * 0.72, fTop + fR * 0.02, fR * 1.44, fR * 0.19, iDim, Align.Center, fR * 0.135)
+
+  Skip(fX - fR * 0.36, fY + fR * 0.36, fR * 0.085, -1)
+  Skip(fX + fR * 0.36, fY + fR * 0.36, fR * 0.085, 1)
+  PlayButton(fX, fY + fR * 0.36, fR * 0.16)
+
+  If $hHost.Setting("Time") Then
+    sTime = Clock(Place())
+    If $fLong > 0 Then sTime &= " / " & Clock($fLong)
+    Words(sTime, fX - fR * 0.45, fY + fR * 0.63, fR * 0.9, fR * 0.2, iDim, Align.Center, fR * 0.125)
+  Endif
+
+End
+
+Private Sub Clock(fSeconds As Float) As String
+
+  Dim iAll As Integer = Int(fSeconds)
+
+  If iAll < 3600 Then Return CStr(iAll \ 60) & ":" & Format$(iAll Mod 60, "00")
+  Return CStr(iAll \ 3600) & ":" & Format$((iAll \ 60) Mod 60, "00") & ":" & Format$(iAll Mod 60, "00")
+
+End
+
+'' A title in one line, or in two when it is long
+Private Sub Lines(sText As String, fW As Float, fHigh As Float) As String[]
+
+  Dim hFont As Font = SizedFont(fHigh)
+  Dim aWord As String[]
+  Dim sFirst As String
+  Dim i As Integer
+
+  If hFont.TextWidth(sText) <= fW Then Return [sText]
+  aWord = Split(sText, " ")
+  For i = 0 To aWord.Max
+    If i And If hFont.TextWidth(sFirst & " " & aWord[i]) > fW Then Break
+    If i Then sFirst &= " "
+    sFirst &= aWord[i]
+  Next
+  If i > aWord.Max Then Return [sText]
+  Return [sFirst, Trim(String.Mid(sText, String.Len(sFirst) + 1))]
+
+End
+
+'' The round button in the middle: two bars while it plays, else a triangle
+Private Sub PlayButton(fX As Float, fY As Float, fR As Float)
+
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.Background = $iInk
+  Paint.Fill()
+  If $sState = "Playing" Then
+    Paint.Rectangle(fX - fR * 0.36, fY - fR * 0.42, fR * 0.24, fR * 0.84)
+    Paint.Rectangle(fX + fR * 0.12, fY - fR * 0.42, fR * 0.24, fR * 0.84)
+  Else
+    Paint.MoveTo(fX - fR * 0.28, fY - fR * 0.46)
+    Paint.LineTo(fX + fR * 0.5, fY)
+    Paint.LineTo(fX - fR * 0.28, fY + fR * 0.46)
+    Paint.ClosePath()
+  Endif
+  Paint.Background = $iPlate
+  Paint.Fill()
+
+End
+
+'' To the song before (-1) or the next (1): a triangle against a bar
+Private Sub Skip(fX As Float, fY As Float, fR As Float, iWay As Integer)
+
+  Paint.MoveTo(fX - iWay * fR * 0.8, fY - fR)
+  Paint.LineTo(fX + iWay * fR * 0.7, fY)
+  Paint.LineTo(fX - iWay * fR * 0.8, fY + fR)
+  Paint.ClosePath()
+  Paint.Background = $iInk
+  Paint.Fill()
+  Paint.Rectangle(fX + iWay * fR * 0.85 - fR * 0.15, fY - fR, fR * 0.3, fR * 2)
+  Paint.Fill()
+
+End
+
+'' The cover as wide as the plate, once for each cover and size
+Private Sub MakeCover(iW As Integer)
+
+  Dim hImage As Image
+  Dim iSide As Integer
+
+  $iCover = iW
+  $hCover = Null
+  hImage = Image.Load($sCover)
+  iSide = Min(hImage.Width, hImage.Height)
+  If iSide < 1 Then Return
+  hImage = hImage.Copy((hImage.Width - iSide) \ 2, (hImage.Height - iSide) \ 2, iSide, iSide)
+  $hCover = hImage.Stretch(iW, iW)
+
+Catch
+  $hCover = Null                                        ' not a picture, or gone: without
+
+End
+
+'' The cover in the plate's circle, under a veil of the plate's colour so that the words can be read
+Private Sub DrawCover(fX As Float, fY As Float, fR As Float)
+
+  Paint.Save()
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.Clip()
+  Paint.DrawImage($hCover, 0, 0, $iCover, $iCover)
+  Paint.Rectangle(0, 0, $iCover, $iCover)
+  Paint.Background = Color.SetAlpha($iPlate, 80)
+  Paint.Fill()
+  Paint.Restore()
+
+End
+
+'' The round plate with the clock's rim
+Private Sub Plate(fX As Float, fY As Float, fR As Float)
+
+  If $iSee >= 100 Then Return
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.Background = Color.SetAlpha($iPlate, $iSee * 255 \ 100)
+  Paint.Fill()
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.LineWidth = Max(1, fR * 0.03)
+  Paint.Background = Color.Merge($iInk, $iPlate, 0.4)
+  Paint.Stroke()
+
+End
+
+'' A part of the arc from the lower left over the top to the lower right
+Private Sub Arc(fX As Float, fY As Float, fR As Float, fWide As Float, fPart As Float, iColour As Integer)
+
+  Dim fAngle As Float
+  Dim i, iSteps As Integer
+
+  If fPart < 0.005 Then Return
+  iSteps = Max(2, CInt(fPart * 60))
+  For i = 0 To iSteps
+    fAngle = Pi * (0.75 + 1.5 * fPart * i / iSteps)
+    If i = 0 Then
+      Paint.MoveTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Else
+      Paint.LineTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Endif
+  Next
+  Paint.LineWidth = fWide
+  Paint.LineCap = Paint.LineCapRound
+  Paint.LineJoin = Paint.LineJoinRound
+  Paint.Background = iColour
+  Paint.Stroke()
+
+End
+
+'' A font whose letters are so many pixels high
+Private Sub SizedFont(fHigh As Float) As Font
+
+  Dim hFont As Font = Font["20"]
+
+  hFont.Size = Max(5, 20 * fHigh * 1.2 / hFont.TextHeight("Wg"))
+  Return hFont
+
+End
+
+'' Text in a box, so many pixels high; too long: cut off, or all of it smaller; with a faint plate an edge around the letters
+Private Sub Words(sText As String, fX As Float, fY As Float, fW As Float, fH As Float, iColour As Integer, iAlign As Integer, fHigh As Float, Optional bAll As Boolean)
+
+  Dim hFont As Font = SizedFont(fHigh)
+  Dim iX, iY As Integer
+
+  If bAll And If hFont.TextWidth(sText) > fW Then hFont.Size = Max(5, hFont.Size * fW / hFont.TextWidth(sText) - 0.2)
+  Paint.Font = hFont
+  If Not bAll And If hFont.TextWidth(sText) > fW Then
+    While Len(sText) > 1 And hFont.TextWidth(sText & "...") > fW
+      sText = String.Left(sText, String.Len(sText) - 1)
+    Wend
+    sText &= "..."
+  Endif
+  If $bFaint Then
+    Paint.Background = Color.SetAlpha($iPlate, 90)
+    For iX = -1 To 1
+      For iY = -1 To 1
+        If iX <> 0 Or iY <> 0 Then Paint.DrawText(sText, fX + iX, fY + iY, fW, fH, iAlign)
+      Next
+    Next
+  Endif
+  Paint.Background = iColour
+  Paint.DrawText(sText, fX, fY, fW, fH, iAlign)
+
+End
