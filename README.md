@@ -263,6 +263,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
     left out; the numbers come from `/proc`, nothing is written to a disk.
   - `network-info` - a round dial for each network connection: name, address, router, speed, data in and out (since
     the computer started, or now); with Wi-Fi the ring is the signal. NetworkManager is asked, nothing is sent out.
+  - `calendar` - the month, today marked, just its text or on a round plate whose ring is how far the month has
+    come; arrows show other months, a click on the month's name (or a minute without a click) this one again; the
+    week begins as in your language, or on the day you choose.
 
   A toy is a gsh script, `share/desktoys/<name>-toy` (installed to `gsh-desktop/desktoys`; your own go in
   `~/.gshdesktop/toys/`), compiled and loaded by gb.scripter; its header lists its settings (`' toy-option:` lines),

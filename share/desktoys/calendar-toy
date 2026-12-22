@@ -1,0 +1,274 @@
+'' calendar: the month with today marked; arrows show other months.
+''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), just its text on the desktop, or
+''' on a round plate with a ring, to go with the clock. A click on an arrow shows
+''' the month before or after, a click on the month's name this month again (so does a minute without a click). The ring
+''' around the plate is as long as the part of this month that has passed, today included.
+'
+' toy-option: Size | number | 260 | Width | 160, 500, pixels
+' toy-option: Frame | tick | no | Frame: a round plate with a ring
+' toy-option: First | choice | own | The week begins on | own=As in your language, mon=Monday, sun=Sunday, sat=Saturday
+' toy-option: Ring | tick | yes | Ring in the frame: how far the month has come
+' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
+' toy-option: SeeThrough | number | 16 | Plate see-through | 0, 100, percent (100: no plate)
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3"
+
+Private Const BlueLine As Integer = &H4AA3FF
+
+Private $hHost As Object
+Private $iSee As Integer
+Private $bFaint As Boolean                              ' the plate so see-through that letters need an edge
+Private $bFrame As Boolean
+Private $bDark As Boolean
+Private $iInk As Integer
+Private $iPlate As Integer
+Private $iDim As Integer
+Private $iFirst As Integer                              ' the week's first day, 0: Sunday
+Private $iOwn As Integer = 1                            ' the same as the user's language has it
+Private $iAway As Integer                               ' months from this one to the one shown
+Private $dClick As Date                                 ' the last click
+Private $dToday As Date                                 ' as it is drawn
+
+Public Sub Start(hHost As Object)
+
+  $hHost = hHost
+  Changed()
+  ' the first day of a week and how the days are counted, from the user's language (Run sets another one)
+  $hHost.Run(["env", "LC_ALL=" & Env["LC_ALL"], "locale", "first_weekday", "week-1stday"])
+
+End
+
+'' Which day a week begins on: "1" and "19971130" (a Sunday), counted from that day
+Public Sub Answer(sAnswer As String)
+
+  Dim aLine As String[] = Split(Trim(sAnswer), "\n")
+
+  If aLine.Count < 2 Or If Len(aLine[1]) <> 8 Then Return
+  $iOwn = (WeekDay(Date(CInt(Left(aLine[1], 4)), CInt(Mid(aLine[1], 5, 2)), CInt(Right(aLine[1], 2)))) + CInt(aLine[0]) - 1) Mod 7
+  Changed()
+
+End
+
+Public Sub Changed()
+
+  Dim iSize As Integer = Max(160, Min(500, $hHost.Setting("Size")))
+
+  $iSee = Max(0, Min(100, $hHost.Setting("SeeThrough")))
+  $bFrame = $hHost.Setting("Frame")
+  If Not $bFrame Then $iSee = 100
+  $bFaint = $iSee >= 50
+  Select Case $hHost.Setting("Colours")
+    Case "dark"
+      $bDark = True
+    Case "light"
+      $bDark = False
+    Case Else
+      $bDark = $hHost.Dark()
+  End Select
+  If $bDark Then
+    $iInk = &HF0F0F0
+    $iPlate = &H242424
+  Else
+    $iInk = &H202020
+    $iPlate = &HF6F6F6
+  Endif
+  $iDim = Color.Merge($iInk, $iPlate, 0.35)
+  If $bFaint Then $iDim = Color.Merge($iInk, $iPlate, 0.22)
+  Select Case $hHost.Setting("First")
+    Case "mon"
+      $iFirst = 1
+    Case "sun"
+      $iFirst = 0
+    Case "sat"
+      $iFirst = 6
+    Case Else
+      $iFirst = $iOwn
+  End Select
+  $hHost.Resize(iSize, iSize)
+  $hHost.Every(10000)
+  $hHost.Redraw()
+
+End
+
+'' Every 10 seconds: another day, or back to this month
+Public Sub Tick()
+
+  If $iAway And If DateDiff($dClick, Now, gb.Second) >= 60 Then
+    $iAway = 0
+  Else If Date(Now) = $dToday Then
+    Return
+  Endif
+  $hHost.Redraw()
+
+End
+
+'' What the drawing is measured in: the plate's radius; without a frame the text takes its room too
+Private Sub Radius(iW As Integer) As Float
+
+  If $bFrame Then Return iW / 2 * 0.96
+  Return iW / 2 * 1.28
+
+End
+
+'' A click: the arrows are left and right of the month's name
+Public Sub Click()
+
+  Dim aPoint As Integer[] = $hHost.Pointer()
+  Dim iSize As Integer = Max(160, Min(500, $hHost.Setting("Size")))
+  Dim fX As Float = (aPoint[0] - $hHost.X() - iSize / 2) / Radius(iSize)   ' from the middle, in the drawing's measure
+  Dim fY As Float = (aPoint[1] - $hHost.Y() - iSize / 2) / Radius(iSize)
+
+  If fY < -0.82 Or If fY > -0.5 Then Return
+  If Abs(fX) > 0.7 Then Return
+  If fX < -0.36 Then
+    Dec $iAway
+  Else If fX > 0.36 Then
+    Inc $iAway
+  Else
+    $iAway = 0
+  Endif
+  $dClick = Now
+  $hHost.Redraw()
+
+End
+
+Public Sub Draw(iW As Integer, iH As Integer)
+
+  Dim fR As Float = Radius(iW)
+  Dim fX As Float = iW / 2
+  Dim fY As Float = iH / 2
+  Dim fCell As Float = fR * 0.2
+  Dim fLine As Float = fR * 0.19
+  Dim dFirst, dDay As Date
+  Dim iDays, iBefore, iPlace, i, iColour As Integer
+  Dim fLeft, fTop As Float
+
+  $dToday = Date(Now)
+  dFirst = DateAdd(Date(Year($dToday), Month($dToday), 1), gb.Month, $iAway)
+  iDays = DateDiff(dFirst, DateAdd(dFirst, gb.Month, 1), gb.Day)
+  iBefore = (WeekDay(dFirst) - $iFirst + 7) Mod 7
+  If iBefore + iDays > 35 Then fLine = fR * 0.165       ' six weeks
+
+  Paint.Antialias = True
+  Plate(fX, fY, fR)
+  If $bFrame And If $hHost.Setting("Ring") Then
+    Ring(fX, fY, fR * 0.925, fR * 0.04, 1, Color.SetAlpha($iInk, 225))
+    If $iAway = 0 Then Ring(fX, fY, fR * 0.925, fR * 0.04, Day($dToday) / iDays, BlueLine)
+  Endif
+
+  Words(Capital(Format$(dFirst, "mmmm yyyy")), fX - fR * 0.4, fY - fR * 0.76, fR * 0.8, fR * 0.2, $iInk, Align.Center, fR * 0.145, True)
+  Arrow(fX - fR * 0.5, fY - fR * 0.66, fR * 0.05, -1)
+  Arrow(fX + fR * 0.5, fY - fR * 0.66, fR * 0.05, 1)
+
+  fLeft = fX - fCell * 3.5
+  For i = 0 To 6
+    dDay = Date(2023, 1, 1 + ($iFirst + i) Mod 7)       ' (1 January 2023 was a Sunday)
+    Words(Capital(String.Left(Format$(dDay, "ddd"), 2)), fLeft + i * fCell, fY - fR * 0.53, fCell, fR * 0.165, $iDim, Align.Center, fR * 0.095)
+  Next
+  For i = 1 To iDays
+    iPlace = iBefore + i - 1
+    fTop = fY - fR * 0.36 + (iPlace \ 7) * fLine
+    iColour = $iInk
+    dDay = DateAdd(dFirst, gb.Day, i - 1)
+    If WeekDay(dDay) = 0 Or If WeekDay(dDay) = 6 Then iColour = $iDim
+    If dDay = $dToday Then
+      Paint.Ellipse(fLeft + (iPlace Mod 7 + 0.5) * fCell - fLine * 0.54, fTop - fLine * 0.04, fLine * 1.08, fLine * 1.08)
+      Paint.Background = BlueLine
+      Paint.Fill()
+      iColour = &H101010
+    Endif
+    Words(CStr(i), fLeft + (iPlace Mod 7) * fCell, fTop, fCell, fLine, iColour, Align.Center, fR * 0.115, False, dDay = $dToday)
+  Next
+
+End
+
+Private Sub Capital(sText As String) As String
+
+  Return String.UCase(String.Left(sText, 1)) & String.Mid(sText, 2)
+
+End
+
+'' A small arrow head, to the left (-1) or the right (1)
+Private Sub Arrow(fX As Float, fY As Float, fSize As Float, iWay As Integer)
+
+  Paint.MoveTo(fX - iWay * fSize * 0.5, fY - fSize)
+  Paint.LineTo(fX + iWay * fSize * 0.5, fY)
+  Paint.LineTo(fX - iWay * fSize * 0.5, fY + fSize)
+  Paint.LineWidth = Max(1.5, fSize * 0.4)
+  Paint.LineCap = Paint.LineCapRound
+  Paint.LineJoin = Paint.LineJoinRound
+  Paint.Background = $iInk
+  Paint.Stroke()
+
+End
+
+'' A part of a ring, from the top as the clock's hands go
+Private Sub Ring(fX As Float, fY As Float, fR As Float, fWide As Float, fPart As Float, iColour As Integer)
+
+  Dim fAngle As Float
+  Dim i, iSteps As Integer
+
+  iSteps = Max(2, CInt(fPart * 90))
+  For i = 0 To iSteps
+    fAngle = Pi * (2 * fPart * i / iSteps - 0.5)
+    If i = 0 Then
+      Paint.MoveTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Else
+      Paint.LineTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Endif
+  Next
+  Paint.LineWidth = fWide
+  Paint.LineCap = Paint.LineCapRound
+  Paint.LineJoin = Paint.LineJoinRound
+  Paint.Background = iColour
+  Paint.Stroke()
+
+End
+
+'' The round plate with the clock's rim
+Private Sub Plate(fX As Float, fY As Float, fR As Float)
+
+  If $iSee >= 100 Then Return
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.Background = Color.SetAlpha($iPlate, $iSee * 255 \ 100)
+  Paint.Fill()
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.LineWidth = Max(1, fR * 0.03)
+  Paint.Background = Color.Merge($iInk, $iPlate, 0.4)
+  Paint.Stroke()
+
+End
+
+'' Text in a box, so many pixels high; too long: cut off, or all of it smaller; with a faint plate an edge around the letters
+Private Sub Words(sText As String, fX As Float, fY As Float, fW As Float, fH As Float, iColour As Integer, iAlign As Integer, fHigh As Float, Optional bAll As Boolean, bPlain As Boolean)
+
+  Dim hFont As Font = Font["20"]
+  Dim iX, iY As Integer
+
+  hFont.Size = Max(5, 20 * fHigh * 1.2 / hFont.TextHeight("Wg"))
+  If bAll And If hFont.TextWidth(sText) > fW Then hFont.Size = Max(5, hFont.Size * fW / hFont.TextWidth(sText) - 0.2)
+  Paint.Font = hFont
+  If Not bAll And If hFont.TextWidth(sText) > fW Then
+    While Len(sText) > 1 And hFont.TextWidth(sText & "...") > fW
+      sText = String.Left(sText, String.Len(sText) - 1)
+    Wend
+    sText &= "..."
+  Endif
+  If $bFaint And If Not bPlain Then
+    Paint.Background = Color.SetAlpha($iPlate, 90)
+    For iX = -1 To 1
+      For iY = -1 To 1
+        If iX <> 0 Or iY <> 0 Then Paint.DrawText(sText, fX + iX, fY + iY, fW, fH, iAlign)
+      Next
+    Next
+  Endif
+  Paint.Background = iColour
+  Paint.DrawText(sText, fX, fY, fW, fH, iAlign)
+
+End
