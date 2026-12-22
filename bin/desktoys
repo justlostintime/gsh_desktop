@@ -20,6 +20,7 @@
 '''   Public Sub Tick()                     called every so many milliseconds (hHost.Every)
 '''   Public Sub Changed()                  its settings changed
 '''   Public Sub Stop()                     it is taken off the desktop
+'''   Public Sub Click()                    it was clicked, not dragged
 '''
 ''' Its first line, '' <name>: <what it is>, is what the Settings page says of it. Its settings are lines in its header,
 ''' read as text (by this program and the Settings page), so nothing of a toy runs before it is installed:
@@ -28,7 +29,9 @@
 '''   ' toy-option: Key | number | default | Shown text | lowest, highest, unit
 '''
 ''' What a toy gets as hHost: Name, Setting(key) (its value, or the default of the toy-option line), Save(key, value),
-''' Resize(w, h), Redraw(), Every(ms), Dark() (the desktop's colour mode is not light), Problem(text) (the log).
+''' Resize(w, h), Redraw(), Every(ms), Dark() (the desktop's colour mode is not light), Problem(text) (the log). A toy that
+''' moves about by itself also has X, Y (its window's place), MoveTo(x, y), Room() (its screen without the panels: x, y, w,
+''' h), Pointer() (x, y), Dragged() (you hold it: it must not move). Its kept place is where you put it down last.
 '''
 ''' Settings, ~/.gshdesktop/config/desktoys.conf: Toys/Installed (the toys, with commas), <toy>/<key>, <toy>/Place (x, y).
 ''' It is read again at the signal USR2 (the Settings page sends it).
@@ -634,6 +637,7 @@ Class Toy
   Private $bFailed As Boolean
   Private $aGrab As Integer[]                           ' dragged: the pointer and the window when the button went down
   Private $bMoved As Boolean
+  Private $bRoams As Boolean                            ' it moves itself (MoveTo)
 
   Public Sub _new(sName As String, hObject As Object, cOptions As Collection)
     Name = sName
@@ -680,6 +684,8 @@ Class Toy
         $hObject.Changed()
       Case "Stop"
         $hObject.Stop()
+      Case "Click"
+        $hObject.Click()
     End Select
   Catch
     $bFailed = True
@@ -727,6 +733,36 @@ Class Toy
     If $hArea Then $hArea.Refresh()
   End
 
+  Public Function X() As Integer
+    Return $hWin.X
+  End
+
+  Public Function Y() As Integer
+    Return $hWin.Y
+  End
+
+  '' Move the toy, by itself
+  Public Sub MoveTo(iX As Integer, iY As Integer)
+    $bRoams = True
+    If $aGrab Then Return
+    If iX <> $hWin.X Or iY <> $hWin.Y Then $hWin.Move(iX, iY)
+  End
+
+  '' The screen its middle is on (else the primary one), without the panels: x, y, width, height
+  Public Function Room() As Integer[]
+    Dim hScreen As Screen = ItsScreen()
+    If Not hScreen Then hScreen = Screens[0]
+    Return [hScreen.AvailableX, hScreen.AvailableY, hScreen.AvailableWidth, hScreen.AvailableHeight]
+  End
+
+  Public Function Pointer() As Integer[]
+    Return [Mouse.ScreenX, Mouse.ScreenY]
+  End
+
+  Public Function Dragged() As Boolean
+    Return Not IsNull($aGrab)
+  End
+
   '' Call Tick every so many milliseconds, on the clock's own beat (every 1000: as each second begins); 0: no more
   Public Sub Every(iMs As Integer)
     $hTick.Stop()
@@ -772,20 +808,25 @@ Class Toy
     $hWin.Move(Screens[0].X + Screens[0].Width - $hWin.Width - 40, Screens[0].Y + 60)
   End
 
-  '' Its middle is on a screen
-  Private Function OnScreen() As Boolean
+  '' The screen its middle is on, Null when there is none
+  Private Function ItsScreen() As Screen
     Dim hScreen As Screen
     Dim iX As Integer = $hWin.X + $hWin.Width \ 2
     Dim iY As Integer = $hWin.Y + $hWin.Height \ 2
     For Each hScreen In Screens
-      If iX >= hScreen.X And iX < hScreen.X + hScreen.Width And iY >= hScreen.Y And iY < hScreen.Y + hScreen.Height Then Return True
+      If iX >= hScreen.X And iX < hScreen.X + hScreen.Width And iY >= hScreen.Y And iY < hScreen.Y + hScreen.Height Then Return hScreen
     Next
-    Return False
+    Return Null
+  End
+
+  Private Function OnScreen() As Boolean
+    Return Not IsNull(ItsScreen())
   End
 
   '' Its screen is gone: to the corner; when the screen is back, back to its place
   Public Sub KeepOnScreen()
     If $aGrab Or If Not $hWin Then Return
+    If $bRoams And If OnScreen() Then Return
     Place()
   End
 
@@ -809,7 +850,11 @@ Class Toy
     If $aGrab Then
       $aGrab = Null
       If $bMoved And If OnScreen() Then Save("Place", CStr($hWin.X) & "," & CStr($hWin.Y))
-      If $bMoved Then Place()
+      If $bMoved Then
+        Place()
+      Else
+        Ask("Click")
+      Endif
       Return
     Endif
     If Mouse.Right Then ShowMenu()

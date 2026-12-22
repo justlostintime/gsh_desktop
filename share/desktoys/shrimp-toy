@@ -1,0 +1,541 @@
+'' shrimp: a little blue shrimp that swims about your desktop and shoots away backwards when the pointer comes near.
+''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), after the shrimp of the gsh desktop's logo. It swims
+''' to one place after another, resting now and then. Real shrimps flee backwards with a stroke of the tail: so does it,
+''' from the pointer and when you click it. After three flights in a short time it is tired and rests for five seconds:
+''' then you can catch it, for its menu (a right click) or to drag it, to another screen too: it swims where you put it.
+'
+' toy-option: Size | number | 130 | Length | 60, 400, pixels
+' toy-option: Where | choice | bottom | Where it swims | bottom=Along the bottom, all=All over the desktop
+' toy-option: Speed | choice | normal | Speed | slow=Slow, normal=Normal, fast=Fast
+' toy-option: Dodge | tick | yes | Flee from the pointer
+' toy-option: Bubbles | tick | yes | Bubbles
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3"
+
+Private Const UnitW As Float = 200                      ' it is drawn in this box, facing right, then scaled
+Private Const UnitH As Float = 160
+Private Const SwimMs As Integer = 40
+Private Const RestMs As Integer = 120
+Private Const Blue As Integer = &H3C8CEB
+Private Const LightBlue As Integer = &H8CC4FA
+Private Const DeepBlue As Integer = &H2467C4
+Private Const Outline As Integer = &H173A7D
+
+Private $hHost As Object
+Private $iSize As Integer
+Private $sWhere As String
+Private $fCruise As Float                               ' pixels a second
+Private $bDodge As Boolean
+Private $bBubbles As Boolean
+
+Private $fX As Float                                    ' its window's place, kept in fractions of a pixel
+Private $fY As Float
+Private $fToX As Float                                  ' where it swims to
+Private $fToY As Float
+Private $fVX As Float
+Private $fVY As Float
+Private $iFacing As Integer = 1                         ' 1: right, -1: left
+Private $fPhase As Float                                ' of its paddling
+Private $fCurl As Float                                 ' 1: the tail struck under the body (fleeing), 0: stretched
+Private $fFlee As Float                                 ' seconds of fleeing left
+Private $aFlights As New Float[]                        ' when it fled last
+Private $fTired As Float                                ' too tired to flee until then
+Private $fRest As Float                                 ' seconds of resting left
+Private $fLast As Float
+Private $bHeld As Boolean
+Private $aBubbles As New Float[][]                      ' x, y, radius in the drawing's box
+
+Public Sub Start(hHost As Object)
+
+  $hHost = hHost
+  Randomize
+  $fLast = Timer
+  $fX = -1
+  Changed()
+  hHost.Every(SwimMs)
+
+End
+
+Public Sub Changed()
+
+  $iSize = Max(60, Min(400, $hHost.Setting("Size")))
+  $sWhere = $hHost.Setting("Where")
+  $bDodge = $hHost.Setting("Dodge")
+  $bBubbles = $hHost.Setting("Bubbles")
+  Select Case $hHost.Setting("Speed")
+    Case "slow"
+      $fCruise = 35
+    Case "fast"
+      $fCruise = 150
+    Case Else
+      $fCruise = 75
+  End Select
+  $hHost.Resize($iSize, High())
+  If $fX >= 0 Then NewPlace()
+  $hHost.Redraw()
+
+End
+
+Private Sub High() As Integer
+
+  Return CInt($iSize * UnitH / UnitW)
+
+End
+
+'' Another place to swim to
+Private Sub NewPlace()
+
+  Dim aRoom As Integer[] = $hHost.Room()
+  Dim fFree As Float = Max(1, aRoom[2] - $iSize)
+
+  $fToX = aRoom[0] + Rnd(0, fFree)
+  If Abs($fToX - $fX) < fFree / 5 Then $fToX = aRoom[0] + fFree - ($fToX - aRoom[0])   ' not too near
+  $fToY = aRoom[1] + Rnd(LowestTop(aRoom), Max(1, aRoom[3] - High()))
+
+End
+
+'' The highest it swims, from the top of its room
+Private Sub LowestTop(aRoom As Integer[]) As Float
+
+  If $sWhere = "all" Then Return 0
+  Return Max(0, aRoom[3] - High() * 1.6)
+
+End
+
+Public Sub Tick()
+
+  Dim fNow As Float = Timer
+  Dim fPast As Float = Min(0.15, fNow - $fLast)
+
+  $fLast = fNow
+  If $hHost.Dragged() Then                              ' held: it paddles, but stays in the hand
+    $bHeld = True
+    $fPhase += fPast * 14
+    $hHost.Redraw()
+    Return
+  Endif
+  If $bHeld Or $fX < 0 Then                             ' put down, or the first time: from here
+    $bHeld = False
+    $fX = $hHost.X()
+    $fY = $hHost.Y()
+    $fRest = 0
+    NewPlace()
+  Endif
+  If $bDodge And $fFlee <= 0 And fNow > $fTired Then LookAround()
+  If $fFlee > 0 Then
+    Flee(fPast)
+  Else If $fRest > 0 Then
+    Rest(fPast)
+  Else
+    Swim(fPast)
+  Endif
+  Bubble(fPast)
+  KeepIn()
+  $hHost.MoveTo(CInt($fX), CInt($fY))
+  $hHost.Redraw()
+
+End
+
+'' The pointer near: away from it
+Private Sub LookAround()
+
+  Dim aPointer As Integer[] = $hHost.Pointer()
+  Dim fDX As Float = $fX + $iSize / 2 - aPointer[0]
+  Dim fDY As Float = $fY + High() / 2 - aPointer[1]
+
+  If Sqr(fDX * fDX + fDY * fDY) < $iSize * 0.75 + 30 Then
+    RunFrom(fDX, fDY)
+    $aFlights.Add(Timer)
+    If $aFlights.Count > 3 Then $aFlights.Remove(0)
+    If $aFlights.Count = 3 And If Timer - $aFlights[0] < 8 Then
+      $fTired = Timer + 5.7                             ' this flight, then five seconds
+      $aFlights.Clear()
+    Endif
+  Endif
+
+End
+
+'' One stroke of the tail, backwards, away from what is fDX, fDY before it; along the wall it goes past
+Private Sub RunFrom(fDX As Float, fDY As Float)
+
+  Dim aRoom As Integer[] = $hHost.Room()
+  Dim iWay As Integer = 1
+  Dim fSpeed As Float = 500 + $iSize * 3
+
+  If fDX < 0 Then iWay = -1
+  If iWay > 0 And If aRoom[0] + aRoom[2] - $iSize - $fX < $iSize Then iWay = -1
+  If iWay < 0 And If $fX - aRoom[0] < $iSize Then iWay = 1
+  $iFacing = - iWay
+  $fVX = iWay * fSpeed
+  $fVY = Max(-1, Min(1, fDY / $iSize)) * fSpeed * 0.4
+  $fFlee = 0.7
+  $fCurl = 1
+  $fRest = 0
+  $hHost.Every(SwimMs)
+
+End
+
+Private Sub Flee(fPast As Float)
+
+  Dim fSlow As Float = Exp(-3.2 * fPast)
+
+  $fX += $fVX * fPast
+  $fY += $fVY * fPast
+  $fVX *= fSlow
+  $fVY *= fSlow
+  $fCurl = Max(0, $fCurl - fPast * 1.6)
+  $fPhase += fPast * 22
+  $fFlee -= fPast
+  If $fFlee > 0 Then Return
+  NewPlace()
+  If Timer < $fTired Then
+    $fRest = $fTired - Timer
+    $hHost.Every(RestMs)
+  Endif
+
+End
+
+Private Sub Rest(fPast As Float)
+
+  $fRest -= fPast
+  $fPhase += fPast * 2.5
+  $fVX *= Exp(-2 * fPast)
+  $fVY = Sin($fPhase * 0.6) * 4                         ' it bobs a little
+  $fX += $fVX * fPast
+  $fY += $fVY * fPast
+  $fCurl = Max(0, $fCurl - fPast)
+  If $fRest <= 0 Then
+    NewPlace()
+    $hHost.Every(SwimMs)
+  Endif
+
+End
+
+Private Sub Swim(fPast As Float)
+
+  Dim fDX As Float = $fToX - $fX
+  Dim fDY As Float = $fToY - $fY
+  Dim fFar As Float = Sqr(fDX * fDX + fDY * fDY)
+  Dim fEase As Float = Min(1, fPast * 2)
+  Dim fPull As Float
+
+  If fFar < 12 Then                                     ' there: a rest, or on at once
+    If Rnd() < 0.6 Then
+      $fRest = Rnd(2, 7)
+      $hHost.Every(RestMs)
+    Else
+      NewPlace()
+    Endif
+    Return
+  Endif
+  fPull = $fCruise * (0.8 + 0.35 * Sin($fPhase * 0.5))  ' by strokes, not evenly
+  $fVX += (fDX / fFar * fPull - $fVX) * fEase
+  $fVY += (fDY / fFar * fPull - $fVY) * fEase
+  If $fVX > 6 Then $iFacing = 1
+  If $fVX < -6 Then $iFacing = -1
+  $fX += $fVX * fPast
+  $fY += $fVY * fPast
+  $fPhase += fPast * (5 + $fCruise / 15)
+  $fCurl = Max(0, $fCurl - fPast * 1.6)
+
+End
+
+Private Sub KeepIn()
+
+  Dim aRoom As Integer[] = $hHost.Room()
+
+  $fX = Max(aRoom[0], Min($fX, aRoom[0] + aRoom[2] - $iSize))
+  $fY = Max(aRoom[1], Min($fY, aRoom[1] + aRoom[3] - High()))
+
+End
+
+'' The bubbles rise and stay behind as it swims on
+Private Sub Bubble(fPast As Float)
+
+  Dim i As Integer
+  Dim fBack As Float = $fVX * $iFacing * fPast * UnitW / $iSize
+
+  If Not $bBubbles Then
+    $aBubbles.Clear()
+    Return
+  Endif
+  For i = $aBubbles.Max DownTo 0
+    $aBubbles[i][1] -= (22 + $aBubbles[i][2] * 3) * fPast
+    $aBubbles[i][0] -= fBack
+    If $aBubbles[i][1] < 6 Or If $aBubbles[i][0] < 4 Or If $aBubbles[i][0] > UnitW - 4 Then $aBubbles.Remove(i)
+  Next
+  If $aBubbles.Count < 5 And If Rnd() < fPast * 0.8 Then $aBubbles.Add([172.0, 74.0, Rnd(2, 5)])
+
+End
+
+Public Sub Click()
+
+  RunFrom(- $iFacing, 0)
+
+End
+
+' ---------------------------------------------------------------- drawing
+
+Public Sub Draw(iW As Integer, iH As Integer)
+
+  Dim aX As New Float[]
+  Dim aY As New Float[]
+  Dim aA As New Float[]
+  Dim fA, fX, fY As Float
+  Dim i, iSide As Integer
+  Dim aB As Float[]
+
+  Paint.Antialias = True
+  Paint.LineCap = Paint.LineCapRound
+  Paint.LineJoin = Paint.LineJoinRound
+  Paint.Scale(iW / UnitW, iH / UnitH)
+  If $iFacing < 0 Then
+    Paint.Translate(UnitW, 0)
+    Paint.Scale(-1, 1)
+  Endif
+
+  ' the body's rings from the head back, each turned a little further down than the one before
+  fX = 122
+  fY = 84
+  fA = 200
+  For i = 0 To 6
+    aX.Add(fX)
+    aY.Add(fY)
+    aA.Add(fA)
+    fX += Cos(Rad(fA)) * (17 - i)
+    fY += Sin(Rad(fA)) * (17 - i)
+    fA -= 13 + 3.5 * Sin($fPhase * 0.5 - i * 0.6) + $fCurl * 24
+  Next
+
+  Feelers()
+  For i = 5 DownTo 1                                    ' the swimming legs, one stroke running along them
+    Leg(aX[i], aY[i] + Ring(i) * 0.7, 15 - i, 100 + 32 * Sin($fPhase - i * 0.8))
+  Next
+  For iSide = -1 To 1                                   ' the tail's fan
+    fA = aA[6] + iSide * (30 - $fCurl * 14)
+    Blob(aX[6] + Cos(Rad(fA)) * 13, aY[6] + Sin(Rad(fA)) * 13, 15, 6.5, fA, If(iSide = 0, LightBlue, Blue))
+  Next
+  For i = 6 DownTo 1
+    Blob(aX[i], aY[i], Ring(i) * 0.86, Ring(i), aA[i], If(i Mod 2 = 0, Blue, DeepBlue))
+    Shine(aX[i], aY[i], Ring(i), aA[i])
+  Next
+  Leg(128, 104, 17, 62 + 14 * Sin($fPhase * 0.7))       ' the walking legs
+  Leg(138, 104, 18, 50 + 14 * Sin($fPhase * 0.7 + 1))
+  Claw(148, 101, 22 + 6 * Sin($fPhase * 0.4))
+  Head()
+
+  For Each aB In $aBubbles
+    Paint.Ellipse(aB[0] - aB[2], aB[1] - aB[2], aB[2] * 2, aB[2] * 2)
+    Paint.Background = Color.SetAlpha(&HD8F4FF, 170)
+    Paint.Fill(True)
+    Paint.LineWidth = 1.2
+    Paint.Background = Color.SetAlpha(&HE8FAFF, 40)
+    Paint.Stroke()
+  Next
+
+End
+
+'' How thick the body is at a ring
+Private Sub Ring(i As Integer) As Float
+
+  Return 25 - i * 2.6
+
+End
+
+'' Its face, as in the logo: turned a little to you, so both eyes show, the far one at the edge of its brow
+Private Sub Head()
+
+  Dim bFlees As Boolean = $fFlee > 0
+  Dim bTired As Boolean = Not bFlees And Timer < $fTired
+  Dim fBrow As Float
+
+  Blob(134, 84, 32, 25, 6, Blue)
+  Paint.Background = Color.SetAlpha(LightBlue, 70)
+  Paint.Ellipse(116, 62, 34, 11)
+  Paint.Fill()
+  Horn()
+  Paint.Fill()
+  Horn()
+  Paint.LineWidth = 3
+  Paint.Background = Outline
+  Paint.Stroke()
+  Paint.Background = Color.SetAlpha(&HFF8FA8, 70)       ' its cheek
+  Paint.Ellipse(115, 87, 13, 8)
+  Paint.Fill()
+  Eye(131, 79, 7, bTired)
+  Eye(157, 74, 5.8, bTired)
+  If bFlees Then fBrow = -3                             ' raised in surprise
+  Brow(130, 67 + fBrow, 5)
+  Brow(157, 64 + fBrow, 4)
+  If bFlees Then                                        ' its mouth: a round O of surprise, or a smile
+    Paint.Ellipse(141, 90, 8, 10)
+    Paint.Background = Outline
+    Paint.Fill()
+    Return
+  Endif
+  Paint.MoveTo(134, 90)
+  If bTired Then
+    Paint.CurveTo(139, 95, 146, 95, 150, 92)
+    Paint.LineWidth = 2.5
+    Paint.Background = Outline
+    Paint.Stroke()
+    Return
+  Endif
+  Paint.CurveTo(139, 93, 146, 93.5, 151, 92)
+  Paint.CurveTo(150, 103, 138, 104, 134, 90)
+  Paint.ClosePath()
+  Paint.Background = Outline
+  Paint.Fill()
+  Paint.Background = &HF07878                           ' the tongue
+  Paint.Ellipse(138.5, 95.5, 7.5, 4.5)
+  Paint.Fill()
+
+End
+
+'' The horn on its brow, growing out of the face; the fill, then the edge, on the same path
+Private Sub Horn()
+
+  Paint.MoveTo(163, 74)
+  Paint.CurveTo(170, 81, 180, 78, 190, 72)
+  Paint.CurveTo(189, 84, 174, 93, 156, 92)
+  Paint.Background = Blue
+
+End
+
+Private Sub Eye(fX As Float, fY As Float, fR As Float, bTired As Boolean)
+
+  Paint.Ellipse(fX - fR + 1.5, fY - fR - 0.5, fR * 2, fR * 2 + 1)
+  Paint.Background = &HF4FAFF
+  Paint.Fill()
+  Paint.Ellipse(fX - fR, fY - fR, fR * 1.8, fR * 2)
+  Paint.Background = &H141E3C
+  Paint.Fill()
+  Paint.Ellipse(fX - fR * 0.1, fY - fR * 0.65, fR * 0.65, fR * 0.65)   ' the light in it
+  Paint.Background = &HFFFFFF
+  Paint.Fill()
+  If Not bTired Then Return
+  Paint.MoveTo(fX - fR - 1, fY)                         ' the lid half down
+  Paint.CurveTo(fX - fR - 1, fY - fR * 1.6, fX + fR + 2, fY - fR * 1.6, fX + fR + 2, fY)
+  Paint.ClosePath()
+  Paint.Background = Blue
+  Paint.Fill()
+  Paint.MoveTo(fX - fR - 0.5, fY)
+  Paint.LineTo(fX + fR + 1.5, fY)
+  Paint.LineWidth = 2
+  Paint.Background = Outline
+  Paint.Stroke()
+
+End
+
+Private Sub Brow(fX As Float, fY As Float, fHalf As Float)
+
+  Paint.MoveTo(fX - fHalf, fY + 1.5)
+  Paint.CurveTo(fX - fHalf * 0.4, fY - 2, fX + fHalf * 0.5, fY - 2, fX + fHalf, fY)
+  Paint.LineWidth = 2.4
+  Paint.Background = Outline
+  Paint.Stroke()
+
+End
+
+'' The two long feelers, swept back over it as it swims
+Private Sub Feelers()
+
+  Dim i As Integer
+  Dim fWave As Float
+  Dim fBack As Float = Min(40, Abs($fVX) * 0.25)
+
+  If $fFlee > 0 Then fBack = -45                        ' backwards: they trail in front
+  For i = 0 To 1
+    fWave = Sin($fPhase * 0.35 + i * 1.3) * 9
+    Paint.MoveTo(163, 70 + i * 4)
+    Paint.CurveTo(176 - i * 7, 28 + i * 10, 138 - fBack - i * 10, 14 + i * 12 + fWave, 100 - fBack - i * 14, 24 + i * 12 - fWave)
+    Paint.LineWidth = 3.4
+    Paint.Background = Outline
+    Paint.Stroke(True)
+    Paint.LineWidth = 1.5
+    Paint.Background = Blue
+    Paint.Stroke()
+  Next
+
+End
+
+'' A leg from a point, at an angle, bent at its end
+Private Sub Leg(fX As Float, fY As Float, fLong As Float, fAngle As Float)
+
+  Dim fKX As Float = fX + Cos(Rad(fAngle)) * fLong
+  Dim fKY As Float = fY + Sin(Rad(fAngle)) * fLong
+
+  Paint.MoveTo(fX, fY)
+  Paint.LineTo(fKX, fKY)
+  Paint.LineTo(fKX + Cos(Rad(fAngle + 38)) * fLong * 0.45, fKY + Sin(Rad(fAngle + 38)) * fLong * 0.45)
+  Paint.LineWidth = 6
+  Paint.Background = Outline
+  Paint.Stroke(True)
+  Paint.LineWidth = 2.8
+  Paint.Background = LightBlue
+  Paint.Stroke()
+
+End
+
+'' Its arm with the claw
+Private Sub Claw(fX As Float, fY As Float, fAngle As Float)
+
+  Dim fEX As Float = fX + Cos(Rad(fAngle)) * 18
+  Dim fEY As Float = fY + Sin(Rad(fAngle)) * 18
+
+  Leg(fX, fY, 14, fAngle)
+  Blob(fEX + 5, fEY - 4, 10, 4.5, fAngle - 35, Blue)
+  Blob(fEX + 6, fEY + 3, 10, 5, fAngle + 5, Blue)
+
+End
+
+'' The light on the back of a ring
+Private Sub Shine(fX As Float, fY As Float, fR As Float, fAngle As Float)
+
+  Dim fUp As Float = fAngle + 90                        ' (the body runs to the left: its back is this way)
+
+  Paint.Background = Color.SetAlpha(LightBlue, 80)
+  Paint.Ellipse(fX + Cos(Rad(fUp)) * fR * 0.5 - fR * 0.32, fY + Sin(Rad(fUp)) * fR * 0.5 - fR * 0.2, fR * 0.64, fR * 0.4)
+  Paint.Fill()
+
+End
+
+'' An ellipse turned by an angle, filled and outlined
+Private Sub Blob(fX As Float, fY As Float, fA As Float, fB As Float, fAngle As Float, iColour As Integer)
+
+  Dim fC As Float = Cos(Rad(fAngle))
+  Dim fS As Float = Sin(Rad(fAngle))
+  Dim aAt As Float[] = [1, 0, 1, 0.552, 0.552, 1, 0, 1, -0.552, 1, -1, 0.552, -1, 0, -1, -0.552, -0.552, -1, 0, -1, 0.552, -1, 1, -0.552, 1, 0]
+  Dim aX As New Float[]
+  Dim aY As New Float[]
+  Dim i As Integer
+
+  For i = 0 To aAt.Max Step 2
+    aX.Add(fX + aAt[i] * fA * fC - aAt[i + 1] * fB * fS)
+    aY.Add(fY + aAt[i] * fA * fS + aAt[i + 1] * fB * fC)
+  Next
+  Paint.MoveTo(aX[0], aY[0])
+  For i = 1 To 10 Step 3
+    Paint.CurveTo(aX[i], aY[i], aX[i + 1], aY[i + 1], aX[i + 2], aY[i + 2])
+  Next
+  Paint.ClosePath()
+  Finish(iColour)
+
+End
+
+'' Fill the path in a colour, its edge in the dark blue
+Private Sub Finish(iColour As Integer)
+
+  Paint.Background = iColour
+  Paint.Fill(True)
+  Paint.LineWidth = 3
+  Paint.Background = Outline
+  Paint.Stroke()
+
+End
