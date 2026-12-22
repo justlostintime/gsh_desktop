@@ -11,7 +11,8 @@
 ''' Icons sit on a grid, never under a panel: the space docks reserve (their struts) is left free, and an icon that ends
 ''' up under one (a panel moved, a screen gone) moves to the nearest free place. Clicks: a click selects an icon (Ctrl
 ''' adds or removes one), a drag on empty space selects those in the rectangle, a double click or Enter opens them, a
-''' drag moves them (onto Trash: to the trash; onto a folder: into it). Delete moves the selected ones to the trash, F2
+''' drag moves them (onto Trash: to the trash; onto a folder: into it; onto another program's window: the files are
+''' dropped there, and that program copies, moves or links them). Delete moves the selected ones to the trash, F2
 ''' renames, F5 refreshes, Ctrl+A selects all. A right click on an icon: open, rename, move to trash; on empty space:
 ''' new folder, new document, open the Desktop folder, a terminal there, arrange by name, refresh, the background
 ''' settings, the screens' layout (the gsh Settings window's Appearance and Displays pages).
@@ -53,6 +54,23 @@ Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
 
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 
+' Dragging icons to other programs. Gambas's own Drag offers a move only; a program that only copies refuses that, so
+' GTK is asked directly, with copy, move and link offered.
+Extern gdk_display_get_default() As Pointer In "libgdk-3:0"
+Extern gdk_x11_window_lookup_for_display(hDisplay As Pointer, iXid As Long) As Pointer In "libgdk-3:0"
+Extern gdk_window_get_user_data(hWindow As Pointer, pWidget As Pointer) In "libgdk-3:0"
+Extern gdk_atom_intern(sName As String, bExisting As Boolean) As Pointer In "libgdk-3:0"
+Extern gdk_pixbuf_new_from_file(sPath As String, pError As Pointer) As Pointer In "libgdk_pixbuf-2.0:0"
+Extern gtk_target_list_new(pTargets As Pointer, iCount As Integer) As Pointer In "libgtk-3:0"
+Extern gtk_target_list_add(hList As Pointer, hAtom As Pointer, iFlags As Integer, iInfo As Integer) In "libgtk-3:0"
+Extern gtk_target_list_unref(hList As Pointer) In "libgtk-3:0"
+Extern gtk_drag_begin_with_coordinates(hWidget As Pointer, hList As Pointer, iActions As Integer, iButton As Integer, pEvent As Pointer, iX As Integer, iY As Integer) As Pointer In "libgtk-3:0"
+Extern gtk_drag_set_icon_pixbuf(hContext As Pointer, hPixbuf As Pointer, iHotX As Integer, iHotY As Integer) In "libgtk-3:0"
+Extern gtk_selection_data_get_target(hData As Pointer) As Pointer In "libgtk-3:0"
+Extern gtk_selection_data_set(hData As Pointer, hType As Pointer, iFormat As Integer, sData As String, iLen As Integer) In "libgtk-3:0"
+Extern g_signal_connect_data(hObject As Pointer, sSignal As String, pHandler As Pointer, pData As Pointer, pDestroy As Pointer, iFlags As Integer) As Long In "libgobject-2.0:0"
+Extern g_object_unref(hObject As Pointer) In "libgobject-2.0:0"
+
 Private Const Modes As String = "dark,light,system"
 Private Const Sizes As String = "32,48,64,96"            ' the icon sizes offered: small, normal, large, extra large
 Private Const SizeNames As String = "Small,Normal,Large,Extra Large"
@@ -92,6 +110,9 @@ Private $iPressY As Integer
 Private $bDragging As Boolean
 Private $iDragX As Integer
 Private $iDragY As Integer
+Private $hDragWidget As Pointer                         ' the drawing area's GTK widget, once its drag signals are connected
+Private $sDragUris As String                            ' the files being dragged, as text/uri-list
+Private $bOwnDrag As Boolean                            ' our own icons are being dragged by GTK
 Private $bBand As Boolean
 Private $aBand As Integer[]
 
@@ -1245,6 +1266,7 @@ Public Sub Area_MouseMove()
   Endif
   If Not $hPress Then Return
   If Not $bDragging And If Abs(Mouse.X - $iPressX) + Abs(Mouse.Y - $iPressY) < 6 Then Return
+  If Not $bDragging And If StartDrag() Then Return      ' files: GTK does the rest, up to Area_Drop or the other program
   RefreshSelected($iDragX, $iDragY)
   $bDragging = True
   $iDragX = Mouse.X - $iPressX
@@ -1281,8 +1303,6 @@ End
 
 Public Sub Area_MouseUp()
 
-  Dim hItem As DeskItem
-
   If Mouse.Button = 3 Then
     $iMenuX = Mouse.X
     $iMenuY = Mouse.Y
@@ -1301,16 +1321,7 @@ Public Sub Area_MouseUp()
   If $bDragging Then
     $bDragging = False
     RefreshSelected($iDragX, $iDragY)
-    hItem = ItemAt(Mouse.X, Mouse.Y)
-    If hItem And If Not hItem.Selected And If hItem.Name = "::trash" Then
-      TrashSelected()
-    Else If hItem And If Not hItem.Selected And If hItem.IsDir And If Not hItem.IsSpecial Then
-      MoveSelectedInto(hItem.Path)
-    Else If hItem And If Not hItem.Selected And If hItem.Name = "::home" Then
-      MoveSelectedInto(User.Home)
-    Else
-      MoveSelected($iDragX, $iDragY)
-    Endif
+    DropSelected(Mouse.X, Mouse.Y)
     $iDragX = 0
     $iDragY = 0
     Return
@@ -1364,6 +1375,141 @@ Catch
 
 End
 
+'' Our own icons dropped on the desktop: to the trash, into a folder, or to another place
+Private Sub DropSelected(iX As Integer, iY As Integer)
+
+  Dim hItem As DeskItem = ItemAt(iX, iY)
+
+  If hItem And If Not hItem.Selected And If hItem.Name = "::trash" Then
+    TrashSelected()
+  Else If hItem And If Not hItem.Selected And If hItem.IsDir And If Not hItem.IsSpecial Then
+    MoveSelectedInto(hItem.Path)
+  Else If hItem And If Not hItem.Selected And If hItem.Name = "::home" Then
+    MoveSelectedInto(User.Home)
+  Else
+    MoveSelected(iX - $iPressX, iY - $iPressY)
+  Endif
+
+End
+
+'' Hands the selected files to GTK as a drag other programs can take. False: nothing there is a file (Computer, Home,
+'' Network, Trash) or GTK did not start it; the icons then move inside the desktop only
+Private Sub StartDrag() As Boolean
+
+  Dim hItem As DeskItem
+  Dim hList, hContext As Pointer
+
+  If $hPress.IsSpecial Then Return False
+  $sDragUris = ""
+  For Each hItem In Selected()
+    If Not hItem.IsSpecial Then $sDragUris &= "file://" & FileToUrl(hItem.Path) & "\r\n"
+  Next
+  If Not $sDragUris Then Return False
+  If Not DragWidget() Then Return False
+  hList = gtk_target_list_new(Null, 0)
+  gtk_target_list_add(hList, gdk_atom_intern("text/uri-list", False), 0, 0)
+  hContext = gtk_drag_begin_with_coordinates($hDragWidget, hList, 2 + 4 + 8, 1, Null, $iPressX, $iPressY)   ' copy, move, link
+  gtk_target_list_unref(hList)
+  If hContext = Null Then Return False
+  $bOwnDrag = True
+  DragPicture(hContext)
+  Return True
+
+End
+
+'' A path as a URL's path: every byte but the plain ones as %XX
+Private Sub FileToUrl(sPath As String) As String
+
+  Dim sUrl, sChar As String
+  Dim i As Integer
+
+  For i = 1 To Len(sPath)
+    sChar = Mid$(sPath, i, 1)
+    If InStr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-._~", sChar) Then
+      sUrl &= sChar
+    Else
+      sUrl &= "%" & Hex$(Asc(sChar), 2)
+    Endif
+  Next
+  Return sUrl
+
+End
+
+'' The drawing area's GTK widget, its drag signals connected the first time
+Private Sub DragWidget() As Boolean
+
+  Dim hWindow, pBox As Pointer
+
+  If $hDragWidget <> Null Then Return True
+  hWindow = gdk_x11_window_lookup_for_display(gdk_display_get_default(), $hArea.Handle)
+  If hWindow = Null Then Return False
+  pBox = Alloc(8)
+  Pointer@(pBox) = Null
+  gdk_window_get_user_data(hWindow, pBox)
+  $hDragWidget = Pointer@(pBox)
+  Free(pBox)
+  If $hDragWidget = Null Then Return False
+  g_signal_connect_data($hDragWidget, "drag-data-get", DragDataGet, Null, Null, 0)
+  g_signal_connect_data($hDragWidget, "drag-end", DragEnded, Null, Null, 0)
+  Return True
+
+End
+
+'' GTK calls this when a program asks for the dragged files
+Public Sub DragDataGet(hWidget As Pointer, hContext As Pointer, hData As Pointer, iInfo As Integer, iTime As Integer, pUser As Pointer)
+
+  gtk_selection_data_set(hData, gtk_selection_data_get_target(hData), 8, $sDragUris, Len($sDragUris))
+
+End
+
+'' GTK calls this when the drag is over, dropped or not
+Public Sub DragEnded(hWidget As Pointer, hContext As Pointer, pUser As Pointer)
+
+  $bOwnDrag = False
+  $hPress = Null
+
+End
+
+'' The picture under the pointer: the dragged icons near the one pressed (the far ones would make it as big as the desktop)
+Private Sub DragPicture(hContext As Pointer)
+
+  Dim hItem As DeskItem
+  Dim aNear As New DeskItem[]
+  Dim iX1, iY1, iX2, iY2 As Integer
+  Dim hImage As Image
+  Dim hPixbuf As Pointer
+  Dim sFile As String = Temp$("drag") & ".png"
+
+  iX1 = $hPress.X
+  iY1 = $hPress.Y
+  iX2 = iX1
+  iY2 = iY1
+  For Each hItem In Selected()
+    If Abs(hItem.X - $hPress.X) > 3 * $iCellW Or If Abs(hItem.Y - $hPress.Y) > 3 * $iCellH Then Continue
+    aNear.Add(hItem)
+    iX1 = Min(iX1, hItem.X)
+    iY1 = Min(iY1, hItem.Y)
+    iX2 = Max(iX2, hItem.X)
+    iY2 = Max(iY2, hItem.Y)
+  Next
+  hImage = New Image(iX2 - iX1 + $iCellW, iY2 - iY1 + $iCellH, Color.Transparent)
+  Paint.Begin(hImage)
+  Paint.Font = $hArea.Font
+  For Each hItem In aNear
+    DrawItem(hItem, hItem.X - iX1, hItem.Y - iY1, 0.7)
+  Next
+  Paint.End()
+  hImage.Save(sFile)
+  hPixbuf = gdk_pixbuf_new_from_file(sFile, Null)
+  Kill sFile
+  If hPixbuf = Null Then Return
+  gtk_drag_set_icon_pixbuf(hContext, hPixbuf, $iPressX - iX1, $iPressY - iY1)
+  g_object_unref(hPixbuf)
+Catch
+  Error "deskicons: drag picture: "; Error.Text         ' GTK's own picture then
+
+End
+
 '' The dragged icons go to the cells nearest where they were dropped; an icon already there moves aside
 Private Sub MoveSelected(iDX As Integer, iDY As Integer)
 
@@ -1414,6 +1560,10 @@ Public Sub Area_Drop()
   Dim aCmd As String[]
   Dim sOut As String
 
+  If $bOwnDrag Then                                     ' our own icons, back on the desktop
+    DropSelected(Drag.X, Drag.Y)
+    Return
+  Endif
   Try sData = Drag.Paste("text/uri-list")
   For Each sLine In Split(Replace(sData, "\r", ""), "\n", "", True)
     sLine = Trim(sLine)
