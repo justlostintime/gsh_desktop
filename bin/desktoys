@@ -40,7 +40,7 @@
 ''' What a toy gets as hHost: Name, Setting(key) (its value, or the default of the toy-option line), Save(key, value),
 ''' Resize(w, h), Redraw(), Every(ms), Dark() (the desktop's colour mode is not light), Problem(text) (the log),
 ''' Run(command) (a String[]: runs it, one at a time, without waiting; Answer gets what it prints).
-''' Folder() is where its script is, for files beside it; OpenSettings() opens its settings window.
+''' Folder() is where its script is, for files beside it.
 ''' OnDesktop(window) puts a window of the toy's own on the desktop like its first one (call it before it is shown).
 ''' A toy that moves about by itself also has X, Y (its
 ''' window's place), MoveTo(x, y), Room() (its screen without the panels: x, y, w, h), Pointer() (x, y), Dragged() (you
@@ -1102,11 +1102,6 @@ Class Toy
   '' The folder the toy's script is in, for other files beside it
   Public Function Folder() As String
     Return File.Dir(MMain.ToyPath(Name))
-  End
-
-  '' Its settings window, as in its menu
-  Public Sub OpenSettings()
-    MMain.OpenSettings(Name)
   End
 
   Public Sub Redraw()

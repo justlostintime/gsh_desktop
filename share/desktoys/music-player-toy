@@ -70,6 +70,9 @@ Private $hTyped As TextBox
 Private $hList As GridView
 Private $hSays As Label
 Private $hMix As Button
+Private $hWhere As Window                               ' its folders
+Private $hFolders As ListBox
+Private $hOut As Button
 Private $hSoon As Timer                                 ' a moment after the last letter
 Private $hReader As Process                             ' music-index
 Private $sRead As String
@@ -702,6 +705,7 @@ End
 
 Public Sub Find_Close()
 
+  If $hWhere Then $hWhere.Close()
   If $hReader Then Try $hReader.Kill()
   $hReader = Null
   $hFind = Null
@@ -727,9 +731,107 @@ Public Sub Mix_Click()
 
 End
 
+'' Folders...: the list of them, in a window of its own
 Public Sub Where_Click()
 
-  $hHost.OpenSettings()
+  Dim hColumn, hRow, hSpring As Panel
+  Dim hButton As Button
+
+  If $hWhere Then
+    $hWhere.Activate()
+    Return
+  Endif
+  $hWhere = New Window As "WhereWin"
+  $hWhere.Title = "Music Folders"
+  $hWhere.Arrangement = Arrange.Fill
+  $hWhere.SkipTaskbar = True
+  $hWhere.Stacking = Window.Above
+  $hWhere.Resize(520, 300)
+  hColumn = New Panel($hWhere)
+  hColumn.Arrangement = Arrange.Vertical
+  hColumn.Padding = 12
+  hColumn.Margin = True
+  hColumn.Spacing = True
+  $hFolders = New ListBox(hColumn) As "FolderList"
+  $hFolders.Expand = True
+  hRow = New Panel(hColumn)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 32
+  hButton = New Button(hRow) As "FolderAdd"
+  hButton.Text = "Add a Folder..."
+  hButton.Width = 140
+  hButton.Foreground = Color.ButtonForeground
+  $hOut = New Button(hRow) As "FolderOut"
+  $hOut.Text = "Remove"
+  $hOut.Width = 110
+  $hOut.Foreground = Color.ButtonForeground
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  hButton = New Button(hRow) As "WhereClose"
+  hButton.Text = "Close"
+  hButton.Width = 110
+  hButton.Foreground = Color.ButtonForeground
+  hButton.Cancel = True                                 ' Escape
+  ListFolders(0)
+  $hWhere.Move($hFind.X + 40, $hFind.Y + 60)
+  $hWhere.Show()
+  $hWhere.Activate()
+
+End
+
+Public Sub WhereClose_Click()
+
+  $hWhere.Close()
+
+End
+
+Public Sub WhereWin_Close()
+
+  $hWhere = Null
+
+End
+
+Private Sub ListFolders(iChosen As Integer)
+
+  $hFolders.List = Folders()
+  $hFolders.Index = Min(iChosen, $hFolders.Count - 1)
+  $hOut.Visible = $hFolders.Count > 1                   ' (one there must be)
+
+End
+
+Public Sub FolderAdd_Click()
+
+  Dim aFolders As String[] = Folders()
+  Dim sPath As String
+
+  Dialog.Title = "Add a folder"
+  Dialog.Path = File.Dir(aFolders[aFolders.Max])
+  If Dialog.SelectDirectory() Then Return               ' (True: cancelled)
+  sPath = Dialog.Path
+  If sPath <> "/" And If sPath Ends "/" Then sPath = Left(sPath, -1)
+  If aFolders.Exist(sPath) Then Return
+  aFolders.Add(sPath)
+  KeepFolders(aFolders, aFolders.Max)
+
+End
+
+Public Sub FolderOut_Click()
+
+  Dim aFolders As String[] = Folders()
+  Dim iAt As Integer = $hFolders.Index
+
+  If iAt < 0 Or If aFolders.Count < 2 Then Return
+  aFolders.Remove(iAt)
+  KeepFolders(aFolders, iAt)
+
+End
+
+Private Sub KeepFolders(aFolders As String[], iChosen As Integer)
+
+  $hHost.Save("Folders", aFolders.Join("|"))
+  If $hWhere Then ListFolders(iChosen)
+  If $hFind Then ReadFolders()
 
 End
 
@@ -960,7 +1062,7 @@ Private Sub Say()
       sText &= ", looking for new ones..."
     Endif
   Else If $aSongs.Count = 0 Then
-    sText = "No songs in your music folders. Folders... has them."
+    sText = "No songs found. Add a folder with Folders..."
   Else If $aRows.Count = 0 Then
     sText = "Nothing found in " & sText
   Endif
