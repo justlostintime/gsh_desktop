@@ -33,6 +33,7 @@
 '''   ' toy-option: Key | tick | yes | Shown text
 '''   ' toy-option: Key | choice | default | Shown text | value=Shown, value=Shown...
 '''   ' toy-option: Key | number | default | Shown text | lowest, highest, unit
+'''   ' toy-option: Key | text | default | Shown text | an example, shown while it is empty
 '''
 ''' What a toy gets as hHost: Name, Setting(key) (its value, or the default of the toy-option line), Save(key, value),
 ''' Resize(w, h), Redraw(), Every(ms), Dark() (the desktop's colour mode is not light), Problem(text) (the log),

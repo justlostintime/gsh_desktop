@@ -17,6 +17,7 @@ Private Const LabelWidth As Integer = 180
 Private $hHost As Object
 Private $cToys As Collection                            ' the toys there are: name -> file
 Private $hBox As Window                                 ' a toy's settings, while they show
+Private $aTexts As New TextBox[]                        ' its settings that are typed; Tag: the key
 Private $hFront As Timer                                ' brings them to the front, after the main window came there
 
 Public Sub PageName() As String
@@ -176,12 +177,14 @@ End
 
 Public Sub Box_Close()
 
+  KeepAllTyped()
   $hBox = Null
 
 End
 
 Private Sub CloseBox()
 
+  KeepAllTyped()
   If $hBox Then $hBox.Close()
   $hBox = Null
 
@@ -191,6 +194,7 @@ End
 Private Sub BuildOption(hParent As Panel, sName As String, aField As String[])
 
   Dim hRow As Panel
+  Dim hText As TextBox
   Dim sKey, sKind, sDefault, sText, sItem As String
   Dim aMore As New String[]
   Dim aValues As New String[]
@@ -221,7 +225,51 @@ Private Sub BuildOption(hParent As Panel, sName As String, aField As String[])
       Next
       hRow = $hHost.Row(hParent, sText, LabelWidth)
       $hHost.Combo(hRow, aShown.Join(","), aValues.Join(","), "conf", "desktoys", sKey, "s", sDefault)
+    Case "text"
+      hRow = $hHost.Row(hParent, sText, LabelWidth)
+      hText = New TextBox(hRow) As "Typed"
+      hText.Expand = True
+      hText.Tag = sKey
+      hText.Text = $hHost.Conf("desktoys")[sKey, sDefault]
+      If aMore.Count Then hText.Placeholder = aField[4]
+      $aTexts.Add(hText)
   End Select
+
+End
+
+'' A typed setting counts once it is finished: at Enter, when another control gets the keys, when the window closes
+Public Sub Typed_Activate()
+
+  KeepTyped(Last)
+
+End
+
+Public Sub Typed_LostFocus()
+
+  KeepTyped(Last)
+
+End
+
+Private Sub KeepTyped(hText As TextBox)
+
+  Dim hConf As Settings = $hHost.Conf("desktoys")
+  Dim sText As String = Trim(hText.Text)
+
+  If sText = hConf[hText.Tag, ""] Then Return
+  hConf[hText.Tag] = sText
+  hConf.Save()
+  $hHost.Tell("desktoys", "USR2")
+
+End
+
+Private Sub KeepAllTyped()
+
+  Dim hText As TextBox
+
+  For Each hText In $aTexts
+    Try KeepTyped(hText)
+  Next
+  $aTexts.Clear()
 
 End
 

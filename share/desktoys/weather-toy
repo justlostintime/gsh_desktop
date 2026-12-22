@@ -1,0 +1,609 @@
+'' weather: a round dial with the weather of a town you choose, a click shows the next days (data by Open-Meteo.com).
+''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock. Nothing is asked of the
+''' Internet before you type a town. Then Open-Meteo (open-meteo.com, free, no account; its data is CC BY 4.0) is asked
+''' where that is, and for its weather every half hour: it learns your computer's address and the town, nothing else.
+''' When there are several towns of a name, add the state or the country after a comma: Paris, Texas. The ring is how
+''' far it is from the day's lowest temperature to its highest. A click shows the next four days, another today again.
+'
+' toy-option: Town | text | | Town | Paris   or   Paris, Texas
+' toy-option: Size | number | 220 | Width | 140, 500, pixels
+' toy-option: Units | choice | own | Units | own=As in your country, c=Celsius and km/h, f=Fahrenheit and mph
+' toy-option: More | tick | yes | What it feels like, and the wind
+' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
+' toy-option: SeeThrough | number | 16 | Plate see-through | 0, 100, percent (100: no plate)
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3"
+
+Private Const OrangeLine As Integer = &HF09A3E
+Private Const BlueLine As Integer = &H4AA3FF
+Private Const SunColour As Integer = &HFFC83D
+Private Const MoonColour As Integer = &HE8E4C8
+
+Private $hHost As Object
+Private $iSee As Integer
+Private $bFaint As Boolean                              ' the plate so see-through that letters need an edge
+Private $bDark As Boolean
+Private $iInk As Integer
+Private $iPlate As Integer
+Private $iDim As Integer
+
+Private $sTown As String                                ' as it was typed
+Private $sUnits As String                               ' c or f; "": the country's not known yet
+Private $sPlace As String                               ' the town's own name, once it is found
+Private $sWhere As String                               ' its latitude and longitude, for the question
+Private $sNote As String                                ' instead of the weather
+Private $sAsked As String                               ' what is asked now: units, place, weather; "": nothing
+Private $sFor As String                                 ' the town and units it is asked for
+Private $dNext As Date                                  ' when to ask again
+
+Private $dGot As Date                                   ' when the weather came
+Private $fNow As Float
+Private $fFeels As Float
+Private $fWind As Float
+Private $iCode As Integer                               ' the sky, a WMO number
+Private $bDay As Boolean
+Private $aCode As String[]                              ' for today and the next days
+Private $aLow As String[]
+Private $aHigh As String[]
+Private $aRain As String[]
+Private $aDate As String[]
+Private $bNext As Boolean                               ' the next days are shown
+Private $dClick As Date
+
+Public Sub Start(hHost As Object)
+
+  $hHost = hHost
+  Changed()
+
+End
+
+Public Sub Changed()
+
+  Dim iSize As Integer = Max(140, Min(500, $hHost.Setting("Size")))
+  Dim sTown As String = Trim($hHost.Setting("Town"))
+  Dim sUnits As String = $hHost.Setting("Units")
+
+  $iSee = Max(0, Min(100, $hHost.Setting("SeeThrough")))
+  $bFaint = $iSee >= 50
+  Select Case $hHost.Setting("Colours")
+    Case "dark"
+      $bDark = True
+    Case "light"
+      $bDark = False
+    Case Else
+      $bDark = $hHost.Dark()
+  End Select
+  If $bDark Then
+    $iInk = &HF0F0F0
+    $iPlate = &H242424
+  Else
+    $iInk = &H202020
+    $iPlate = &HF6F6F6
+  Endif
+  $iDim = Color.Merge($iInk, $iPlate, 0.3)
+  If $bFaint Then $iDim = $iInk
+  If sTown <> $sTown Then
+    $sTown = sTown
+    $sPlace = ""
+    $sWhere = ""
+    $dGot = Null
+    $dNext = Null
+  Endif
+  If sUnits = "own" Then sUnits = Mid($sUnits, 2)
+  If $hHost.Setting("Units") = "own" Then sUnits = "o" & sUnits   ' "oc", "of": found out; "o": to be asked
+  If sUnits <> $sUnits And If Left(sUnits) <> "o" Or Left($sUnits) <> "o" Then
+    $sUnits = sUnits
+    If Left(sUnits) = "o" Then $sUnits = "o"
+    $dGot = Null
+    $dNext = Null
+  Endif
+  $hHost.Resize(iSize, iSize)
+  $hHost.Every(10000)
+  $hHost.Redraw()
+  AskNext()
+
+End
+
+'' Every 10 seconds: time to ask again; back from the next days after a minute
+Public Sub Tick()
+
+  If $bNext And If DateDiff($dClick, Now, gb.Second) >= 60 Then
+    $bNext = False
+    $hHost.Redraw()
+  Endif
+  AskNext()
+
+End
+
+Public Sub Click()
+
+  If IsNull($dGot) Then Return
+  $bNext = Not $bNext
+  $dClick = Now
+  $hHost.Redraw()
+
+End
+
+' ---------------------------------------------------------------- asking
+
+'' Ask what is missing: the country's units, where the town is, the weather
+Private Sub AskNext()
+
+  Dim sUrl As String
+
+  If Not $sTown Then
+    $sNote = "Set a town in|its Settings"
+    Return
+  Endif
+  If $sAsked Then Return
+  If Not IsNull($dNext) And If Now < $dNext Then Return
+  $sFor = $sTown & "|" & $sUnits
+  If $sUnits = "o" Then
+    $sAsked = "units"
+    $hHost.Run(["env", "LC_ALL=" & Env["LC_ALL"], "locale", "measurement"])
+    Return
+  Endif
+  If Not $sWhere Then
+    $sNote = "Looking for|" & $sTown
+    $sAsked = "place"
+    $hHost.Run(["curl", "-fsS", "--max-time", "15", "-G", "https://geocoding-api.open-meteo.com/v1/search", "--data-urlencode", "name=" & Trim(Split($sTown & ",", ",")[0]), "-d", "count=50", "-d", "language=en"])
+    Return
+  Endif
+  sUrl = "https://api.open-meteo.com/v1/forecast?" & $sWhere & "&current=temperature_2m,apparent_temperature,is_day,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=5&timezone=auto"
+  If Right($sUnits) = "f" Then sUrl &= "&temperature_unit=fahrenheit&wind_speed_unit=mph"
+  $sAsked = "weather"
+  $hHost.Run(["curl", "-fsS", "--max-time", "15", sUrl])
+
+End
+
+Public Sub Answer(sAnswer As String)
+
+  Dim sAsked As String = $sAsked
+
+  $sAsked = ""
+  If $sFor <> $sTown & "|" & $sUnits Then               ' another town meanwhile
+    AskNext()
+    Return
+  Endif
+  Select Case sAsked
+    Case "units"                                        ' 2: the United States' measures
+      $sUnits = "oc"
+      If Trim(sAnswer) = "2" Then $sUnits = "of"
+      AskNext()
+    Case "place"
+      If Not (sAnswer Begins "{") Then
+        NoAnswer()
+      Else If FindPlace(sAnswer) Then
+        AskNext()
+      Else
+        $sNote = $sTown & "|was not found"
+        $dNext = DateAdd(Now, gb.Day, 1)
+      Endif
+    Case "weather"
+      If sAnswer Begins "{" And If InStr(sAnswer, "\"current\":{") Then
+        Understand(sAnswer)
+        $dNext = DateAdd(Now, gb.Minute, 30)
+      Else
+        NoAnswer()
+      Endif
+  End Select
+  $hHost.Redraw()
+
+End
+
+Private Sub NoAnswer()
+
+  $sNote = "The weather service|does not answer"
+  $dNext = DateAdd(Now, gb.Minute, 2)
+
+End
+
+'' The first place of the answer, or the first in the state or country after the comma
+Private Sub FindPlace(sAnswer As String) As Boolean
+
+  Dim aPart As String[] = Split(sAnswer, "{")
+  Dim aTown As String[] = Split($sTown, ",")
+  Dim sIn, sPart, sKey As String
+  Dim bFits As Boolean
+
+  If aTown.Count > 1 Then sIn = String.LCase(Trim(aTown[1]))
+  For Each sPart In aPart
+    If InStr(sPart, "\"latitude\":") = 0 Then Continue
+    bFits = Not sIn
+    For Each sKey In ["country_code", "country", "admin1", "admin2"]
+      If sIn And If String.LCase(Field(sPart, sKey)) Begins sIn Then bFits = True
+    Next
+    If Not bFits Then Continue
+    $sPlace = Field(sPart, "name")
+    $sWhere = "latitude=" & Field(sPart, "latitude") & "&longitude=" & Field(sPart, "longitude")
+    Return True
+  Next
+  Return False
+
+End
+
+Private Sub Understand(sAnswer As String)
+
+  Dim sNow As String = Mid(sAnswer, InStr(sAnswer, "\"current\":{"))
+  Dim sDays As String = Mid(sAnswer, InStr(sAnswer, "\"daily\":{"))
+
+  $fNow = Number(Field(sNow, "temperature_2m"))
+  $fFeels = Number(Field(sNow, "apparent_temperature"))
+  $fWind = Number(Field(sNow, "wind_speed_10m"))
+  $iCode = Number(Field(sNow, "weather_code"))
+  $bDay = Field(sNow, "is_day") <> "0"
+  $aDate = List(sDays, "time")
+  $aCode = List(sDays, "weather_code")
+  $aLow = List(sDays, "temperature_2m_min")
+  $aHigh = List(sDays, "temperature_2m_max")
+  $aRain = List(sDays, "precipitation_probability_max")
+  $dGot = Now
+
+End
+
+'' The value of a key in JSON, a text or a number
+Private Sub Field(sAll As String, sKey As String) As String
+
+  Dim iAt As Integer = InStr(sAll, "\"" & sKey & "\":")
+  Dim iEnd As Integer
+
+  If iAt = 0 Then Return ""
+  iAt += Len(sKey) + 3
+  If Mid(sAll, iAt, 1) = "\"" Then
+    iEnd = InStr(sAll, "\"", iAt + 1)
+    Return Mid(sAll, iAt + 1, iEnd - iAt - 1)
+  Endif
+  iEnd = iAt
+  While iEnd <= Len(sAll) And InStr(",}]", Mid(sAll, iEnd, 1)) = 0
+    Inc iEnd
+  Wend
+  Return Trim(Mid(sAll, iAt, iEnd - iAt))
+
+End
+
+'' The values of a list in JSON
+Private Sub List(sAll As String, sKey As String) As String[]
+
+  Dim iAt As Integer = InStr(sAll, "\"" & sKey & "\":[")
+  Dim iEnd As Integer
+
+  If iAt = 0 Then Return New String[]
+  iAt += Len(sKey) + 4
+  iEnd = InStr(sAll, "]", iAt)
+  Return Split(Replace(Mid(sAll, iAt, iEnd - iAt), "\"", ""), ",")
+
+End
+
+'' A number of the answer ("null", nothing: 0)
+Private Sub Number(sText As String) As Float
+
+  Dim fValue As Float
+
+  Try fValue = CFloat(sText)
+  Return fValue
+
+End
+
+' ---------------------------------------------------------------- drawing
+
+Public Sub Draw(iW As Integer, iH As Integer)
+
+  Dim fX As Float = iW / 2
+  Dim fY As Float = iH / 2
+  Dim fR As Float = iW / 2 * 0.96
+  Dim aNote As String[]
+  Dim fLow, fHigh, fPart As Float
+  Dim sMore As String
+
+  Paint.Antialias = True
+  Plate(fX, fY, fR)
+  Arc(fX, fY, fR * 0.88, fR * 0.07, 1, Color.SetAlpha($iInk, 225))
+  If IsNull($dGot) Then
+    aNote = Split($sNote & "|", "|")
+    Sky(2, True, fX, fY - fR * 0.25, fR * 0.28)
+    Words(aNote[0], fX - fR * 0.72, fY + fR * 0.12, fR * 1.44, fR * 0.2, $iDim, Align.Center, fR * 0.135, True)
+    Words(aNote[1], fX - fR * 0.72, fY + fR * 0.32, fR * 1.44, fR * 0.2, $iDim, Align.Center, fR * 0.135, True)
+    Return
+  Endif
+  If $bNext Then
+    NextDays(fX, fY, fR)
+    Return
+  Endif
+
+  If $aLow.Count And If $aHigh.Count Then
+    fLow = Number($aLow[0])
+    fHigh = Number($aHigh[0])
+    fPart = 0.5
+    If fHigh > fLow Then fPart = Max(0.02, Min(1, ($fNow - fLow) / (fHigh - fLow)))
+    Arc(fX, fY, fR * 0.88, fR * 0.07, fPart, OrangeLine)
+    Words(Degrees(fLow) & " to " & Degrees(fHigh), fX - fR * 0.45, fY + fR * 0.63, fR * 0.9, fR * 0.2, $iDim, Align.Center, fR * 0.135)
+  Endif
+  Words($sPlace, fX - fR * 0.55, fY - fR * 0.66, fR * 1.1, fR * 0.2, $iDim, Align.Center, fR * 0.14)
+  Sky($iCode, $bDay, fX - fR * 0.34, fY - fR * 0.13, fR * 0.28)
+  Words(Degrees($fNow), fX - fR * 0.02, fY - fR * 0.36, fR * 0.74, fR * 0.44, $iInk, Align.Center, fR * 0.36, True)
+  Words(SkyName($iCode), fX - fR * 0.72, fY + fR * 0.17, fR * 1.44, fR * 0.21, $iInk, Align.Center, fR * 0.155, True)
+  sMore = ""
+  If DateDiff($dGot, Now, gb.Minute) > 120 Then
+    sMore = "from " & Format$($dGot, gb.ShortTime)      ' the service has not answered for long
+  Else If $hHost.Setting("More") Then
+    sMore = "feels " & Degrees($fFeels) & "   wind " & CStr(CInt($fWind)) & " " & SpeedUnit()
+  Endif
+  Words(sMore, fX - fR * 0.62, fY + fR * 0.38, fR * 1.24, fR * 0.19, $iDim, Align.Center, fR * 0.12, True)
+
+End
+
+'' The next four days, a line each: the day, its sky, lowest and highest, the chance of rain
+Private Sub NextDays(fX As Float, fY As Float, fR As Float)
+
+  Dim i As Integer
+  Dim fTop As Float
+  Dim aDate As String[]
+
+  For i = 1 To Min(4, $aDate.Max)
+    fTop = fY - fR * 0.6 + (i - 1) * fR * 0.28
+    aDate = Split($aDate[i], "-")
+    Words(Format$(Date(CInt(aDate[0]), CInt(aDate[1]), CInt(aDate[2])), "ddd"), fX - fR * 0.62, fTop, fR * 0.32, fR * 0.24, $iInk, Align.Left, fR * 0.14, True)
+    Sky(Number($aCode[i]), True, fX - fR * 0.22, fTop + fR * 0.12, fR * 0.115)
+    Words(Degrees(Number($aLow[i])), fX - fR * 0.09, fTop, fR * 0.22, fR * 0.24, $iDim, Align.Right, fR * 0.13, True)
+    Words(Degrees(Number($aHigh[i])), fX + fR * 0.16, fTop, fR * 0.22, fR * 0.24, $iInk, Align.Right, fR * 0.13, True)
+    If $aRain.Count > i And If Number($aRain[i]) >= 5 Then Words(CStr(CInt(Number($aRain[i]))) & "%", fX + fR * 0.41, fTop, fR * 0.25, fR * 0.24, Shade(BlueLine), Align.Right, fR * 0.115, True)
+  Next
+  Words($sPlace, fX - fR * 0.45, fY + fR * 0.63, fR * 0.9, fR * 0.2, $iDim, Align.Center, fR * 0.135)
+
+End
+
+Private Sub Degrees(fValue As Float) As String
+
+  Return CStr(CInt(Round(fValue))) & "°"
+
+End
+
+Private Sub SpeedUnit() As String
+
+  If Right($sUnits) = "f" Then Return "mph"
+  Return "km/h"
+
+End
+
+'' The sky in words, from its WMO number
+Private Sub SkyName(iCode As Integer) As String
+
+  Select Case iCode
+    Case 0
+      Return "Clear"
+    Case 1
+      Return "Mostly clear"
+    Case 2
+      Return "Partly cloudy"
+    Case 3
+      Return "Cloudy"
+    Case 45, 48
+      Return "Fog"
+    Case 51, 53, 55
+      Return "Drizzle"
+    Case 56, 57, 66, 67
+      Return "Freezing rain"
+    Case 61
+      Return "Light rain"
+    Case 63
+      Return "Rain"
+    Case 65
+      Return "Heavy rain"
+    Case 71
+      Return "Light snow"
+    Case 73, 77
+      Return "Snow"
+    Case 75
+      Return "Heavy snow"
+    Case 80, 81, 82
+      Return "Showers"
+    Case 85, 86
+      Return "Snow showers"
+    Case 95
+      Return "Thunderstorm"
+    Case 96, 99
+      Return "Thunder and hail"
+  End Select
+  Return ""
+
+End
+
+'' The sky as a picture around a point: sun or moon, cloud, and what falls from it
+Private Sub Sky(iCode As Integer, bDay As Boolean, fX As Float, fY As Float, fR As Float)
+
+  Dim iCloud As Integer = Color.Merge($iInk, $iPlate, 0.2)
+  Dim i As Integer
+  Dim fAt As Float
+
+  If iCode <= 1 Then
+    Light(bDay, fX, fY, fR * 0.62)
+    Return
+  Endif
+  If iCode = 2 Or If iCode >= 80 And iCode <= 86 Then Light(bDay, fX + fR * 0.42, fY - fR * 0.42, fR * 0.42)
+  If iCode = 45 Or If iCode = 48 Then                   ' fog: lines
+    For i = 0 To 3
+      fAt = 0.85
+      If i Mod 2 Then fAt = 0.6
+      Stroke(fX - fR * fAt, fY + fR * (i * 0.36 - 0.54), fX + fR * fAt, fY + fR * (i * 0.36 - 0.54), fR * 0.14, iCloud)
+    Next
+    Return
+  Endif
+  If iCode <= 3 Then
+    Cloud(fX, fY + fR * 0.12, fR, iCloud)
+    Return
+  Endif
+  Cloud(fX, fY - fR * 0.15, fR * 0.92, iCloud)
+  For i = -1 To 1
+    fAt = fX + i * fR * 0.42
+    If iCode >= 71 And iCode <= 77 Or iCode = 85 Or iCode = 86 Then
+      Flake(fAt, fY + fR * (0.68 + 0.1 * Abs(i)), fR * 0.15)
+    Else If iCode >= 95 And i = 0 Then
+      Bolt(fX, fY + fR * 0.62, fR * 0.4)
+    Else
+      Stroke(fAt + fR * 0.07, fY + fR * 0.5, fAt - fR * 0.07, fY + fR * 0.82, fR * 0.12, BlueLine)
+    Endif
+  Next
+
+End
+
+'' The sun with its rays, or the moon
+Private Sub Light(bDay As Boolean, fX As Float, fY As Float, fR As Float)
+
+  Dim i As Integer
+  Dim fAngle As Float
+
+  If bDay Then
+    Paint.Ellipse(fX - fR * 0.72, fY - fR * 0.72, fR * 1.44, fR * 1.44)
+    Paint.Background = SunColour
+    Paint.Fill()
+    For i = 0 To 7
+      fAngle = Pi * i / 4
+      Stroke(fX + Cos(fAngle) * fR * 1.02, fY + Sin(fAngle) * fR * 1.02, fX + Cos(fAngle) * fR * 1.36, fY + Sin(fAngle) * fR * 1.36, fR * 0.18, SunColour)
+    Next
+    Return
+  Endif
+  For i = 0 To 24                                       ' the outer edge, then back along the inner one
+    fAngle = Pi * (-0.35 + 1.35 * i / 24) + Pi * 0.1
+    If i = 0 Then
+      Paint.MoveTo(fX + Cos(fAngle) * fR, fY + Sin(fAngle) * fR)
+    Else
+      Paint.LineTo(fX + Cos(fAngle) * fR, fY + Sin(fAngle) * fR)
+    Endif
+  Next
+  Paint.CurveTo(fX - fR * 0.5, fY + fR * 0.35, fX + fR * 0.62, fY + fR * 0.3, fX + Cos(Pi * -0.25) * fR, fY + Sin(Pi * -0.25) * fR)
+  Paint.ClosePath()
+  Paint.Background = Shade(MoonColour)
+  Paint.Fill()
+
+End
+
+Private Sub Cloud(fX As Float, fY As Float, fR As Float, iColour As Integer)
+
+  Paint.Background = iColour
+  Paint.Ellipse(fX - fR, fY - fR * 0.12, fR * 0.76, fR * 0.7)
+  Paint.Fill()
+  Paint.Ellipse(fX - fR * 0.62, fY - fR * 0.62, fR * 0.98, fR * 0.98)
+  Paint.Fill()
+  Paint.Ellipse(fX + fR * 0.08, fY - fR * 0.32, fR * 0.9, fR * 0.9)
+  Paint.Fill()
+  Paint.Rectangle(fX - fR * 0.62, fY + fR * 0.1, fR * 1.15, fR * 0.48)
+  Paint.Fill()
+
+End
+
+Private Sub Flake(fX As Float, fY As Float, fR As Float)
+
+  Dim i As Integer
+  Dim fAngle As Float
+
+  For i = 0 To 2
+    fAngle = Pi * (i / 3 + 0.5)
+    Stroke(fX - Cos(fAngle) * fR, fY - Sin(fAngle) * fR, fX + Cos(fAngle) * fR, fY + Sin(fAngle) * fR, fR * 0.35, $iInk)
+  Next
+
+End
+
+Private Sub Bolt(fX As Float, fY As Float, fR As Float)
+
+  Paint.MoveTo(fX + fR * 0.25, fY - fR)
+  Paint.LineTo(fX - fR * 0.45, fY + fR * 0.15)
+  Paint.LineTo(fX - fR * 0.02, fY + fR * 0.15)
+  Paint.LineTo(fX - fR * 0.25, fY + fR)
+  Paint.LineTo(fX + fR * 0.5, fY - fR * 0.2)
+  Paint.LineTo(fX + fR * 0.06, fY - fR * 0.2)
+  Paint.ClosePath()
+  Paint.Background = SunColour
+  Paint.Fill()
+
+End
+
+Private Sub Stroke(fX As Float, fY As Float, fX2 As Float, fY2 As Float, fWide As Float, iColour As Integer)
+
+  Paint.MoveTo(fX, fY)
+  Paint.LineTo(fX2, fY2)
+  Paint.LineWidth = fWide
+  Paint.LineCap = Paint.LineCapRound
+  Paint.Background = iColour
+  Paint.Stroke()
+
+End
+
+'' A colour for letters: darker on a light plate
+Private Sub Shade(iColour As Integer) As Integer
+
+  If $bDark Then Return iColour
+  Return Color.Merge(iColour, 0, 0.35)
+
+End
+
+'' The round plate with the clock's rim
+Private Sub Plate(fX As Float, fY As Float, fR As Float)
+
+  If $iSee >= 100 Then Return
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.Background = Color.SetAlpha($iPlate, $iSee * 255 \ 100)
+  Paint.Fill()
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.LineWidth = Max(1, fR * 0.03)
+  Paint.Background = Color.Merge($iInk, $iPlate, 0.4)
+  Paint.Stroke()
+
+End
+
+'' A part of the arc from the lower left over the top to the lower right
+Private Sub Arc(fX As Float, fY As Float, fR As Float, fWide As Float, fPart As Float, iColour As Integer)
+
+  Dim fAngle As Float
+  Dim i, iSteps As Integer
+
+  If fPart < 0.005 Then Return
+  iSteps = Max(2, CInt(fPart * 60))
+  For i = 0 To iSteps
+    fAngle = Pi * (0.75 + 1.5 * fPart * i / iSteps)
+    If i = 0 Then
+      Paint.MoveTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Else
+      Paint.LineTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Endif
+  Next
+  Paint.LineWidth = fWide
+  Paint.LineCap = Paint.LineCapRound
+  Paint.LineJoin = Paint.LineJoinRound
+  Paint.Background = iColour
+  Paint.Stroke()
+
+End
+
+'' Text in a box, so many pixels high; too long: cut off, or all of it smaller; with a faint plate an edge around the letters
+Private Sub Words(sText As String, fX As Float, fY As Float, fW As Float, fH As Float, iColour As Integer, iAlign As Integer, fHigh As Float, Optional bAll As Boolean)
+
+  Dim hFont As Font = Font["20"]
+  Dim iX, iY As Integer
+
+  hFont.Size = Max(5, 20 * fHigh * 1.2 / hFont.TextHeight("Wg"))
+  If bAll And If hFont.TextWidth(sText) > fW Then hFont.Size = Max(5, hFont.Size * fW / hFont.TextWidth(sText) - 0.2)
+  Paint.Font = hFont
+  If Not bAll And If hFont.TextWidth(sText) > fW Then
+    While Len(sText) > 1 And hFont.TextWidth(sText & "...") > fW
+      sText = String.Left(sText, String.Len(sText) - 1)
+    Wend
+    sText &= "..."
+  Endif
+  If $bFaint Then
+    Paint.Background = Color.SetAlpha($iPlate, 90)
+    For iX = -1 To 1
+      For iY = -1 To 1
+        If iX <> 0 Or iY <> 0 Then Paint.DrawText(sText, fX + iX, fY + iY, fW, fH, iAlign)
+      Next
+    Next
+  Endif
+  Paint.Background = iColour
+  Paint.DrawText(sText, fX, fY, fW, fH, iAlign)
+
+End

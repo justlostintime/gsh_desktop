@@ -269,6 +269,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   - `music-player` - a round dial for the music that plays, in any player with the desktop's media controls (MPRIS):
     song, artist, time, the ring how far the song is, buttons for previous, play or pause, and next, and the album's
     cover behind it when the player has it as a file.
+  - `weather` - the weather of a town you type in its settings: sky, temperature, the day's lowest and highest; a click
+    shows the next four days. Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0, free, no account).
+    Nothing is sent before you set a town; then the service learns your computer's address and the town.
 
   A toy is a gsh script, `share/desktoys/<name>-toy` (installed to `gsh-desktop/desktoys`; your own go in
   `~/.gshdesktop/toys/`), compiled and loaded by gb.scripter; its header lists its settings (`' toy-option:` lines),
