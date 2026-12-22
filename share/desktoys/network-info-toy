@@ -1,14 +1,16 @@
-'' network-info: round dials with your network connections: address, name, router and speed or signal.
+'' network-info: round dials with your network connections: address, name, router, speed or signal, data in and out.
 ''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock. A dial for each
 ''' connection: the ring is full with a cable, with Wi-Fi it is as long as the signal is strong (orange when weak, red
 ''' when very weak). NetworkManager is asked for it all (nmcli) every ten seconds; nothing is sent out, so the address is
-''' this computer's own on its network, not the one the Internet sees.
+''' this computer's own on its network, not the one the Internet sees. The data in (down) and out (up) are the kernel's
+''' counters: they begin again when the computer starts, or when the card is taken out.
 '
 ' toy-option: Size | number | 200 | Width of a dial | 120, 400, pixels
 ' toy-option: Name | tick | yes | Name of the connection
 ' toy-option: Router | tick | yes | Address of the router
 ' toy-option: Dns | tick | no | Address of the name server (DNS)
 ' toy-option: Speed | tick | yes | Speed, and the signal with Wi-Fi
+' toy-option: Data | choice | total | Data in and out | total=Since the computer started, rate=Now (a second), no=Not shown
 ' toy-option: Virtual | tick | no | VPNs, bridges and other virtual ones too
 ' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
 ' toy-option: SeeThrough | number | 16 | Plate see-through | 0, 100, percent (100: no plate)
@@ -22,6 +24,8 @@
 Use "gb.gtk3"
 
 Private Const GreenLine As Integer = &H4CBF73
+Private Const BlueLine As Integer = &H4AA3FF
+Private Const PinkLine As Integer = &HE57FC0
 Private Const OrangeLine As Integer = &HF09A3E
 Private Const RedLine As Integer = &HE8606A
 
@@ -30,9 +34,12 @@ Private $iSee As Integer
 Private $bFaint As Boolean                              ' the plate so see-through that letters need an edge
 Private $iInk As Integer
 Private $iPlate As Integer
+Private $bDark As Boolean
 Private $iDim As Integer
 
 Private $sBefore As String                              ' nmcli's last answer: drawn again only when another comes
+Private $iTicks As Integer                              ' looks at the counters since nmcli was asked
+Private $fLast As Float                                 ' when they were looked at last
 Private $aLinks As New Collection[]                     ' the connections shown: device, type, name, address, router...
 Private $sNote As String = "Looking..."                 ' instead of connections
 
@@ -45,19 +52,17 @@ End
 
 Public Sub Changed()
 
-  Dim bDark As Boolean
-
   $iSee = Max(0, Min(100, $hHost.Setting("SeeThrough")))
   $bFaint = $iSee >= 50
   Select Case $hHost.Setting("Colours")
     Case "dark"
-      bDark = True
+      $bDark = True
     Case "light"
-      bDark = False
+      $bDark = False
     Case Else
-      bDark = $hHost.Dark()
+      $bDark = $hHost.Dark()
   End Select
-  If bDark Then
+  If $bDark Then
     $iInk = &HF0F0F0
     $iPlate = &H242424
   Else
@@ -68,7 +73,8 @@ Public Sub Changed()
   If $bFaint Then $iDim = $iInk
   $sBefore = "?"                                        ' which are shown may be another choice now
   Fit()
-  $hHost.Every(10000)
+  $hHost.Every(2000)
+  $iTicks = 0
   $hHost.Redraw()
   Tick()
 
@@ -93,10 +99,52 @@ End
 
 ' ---------------------------------------------------------------- the connections
 
-'' Ask NetworkManager, without waiting for it: other toys go on moving
+'' The counters every two seconds; NetworkManager is asked every ten, without waiting for it
 Public Sub Tick()
 
+  If $hHost.Setting("Data") <> "no" And If $aLinks.Count Then
+    Count()
+    $hHost.Redraw()
+  Endif
+  Inc $iTicks
+  If $iTicks Mod 5 <> 1 Then Return
   $hHost.Run(["sh", "-c", "nmcli -t -e no -f GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show; nmcli -t -e no -f ACTIVE,DEVICE,SIGNAL,RATE device wifi list --rescan no"])
+
+End
+
+'' What each connection's card took in and gave out: all of it, and a second since the last look
+Private Sub Count()
+
+  Dim cLink As Collection
+  Dim sWay As String
+  Dim fBytes As Float
+  Dim fNow As Float = Timer
+  Dim fPast As Float = fNow - $fLast
+
+  $fLast = fNow
+  For Each cLink In $aLinks
+    For Each sWay In ["rx", "tx"]
+      fBytes = 0
+      Try fBytes = CFloat(Trim(File.Load("/sys/class/net" &/ cLink["device"] &/ "statistics" &/ sWay & "_bytes")))
+      cLink[sWay & "rate"] = 0.0
+      If cLink.Exist(sWay) And If fPast > 0 And fBytes > cLink[sWay] Then cLink[sWay & "rate"] = (fBytes - cLink[sWay]) / fPast
+      cLink[sWay] = fBytes
+    Next
+  Next
+
+End
+
+'' Bytes in words, three figures at most
+Private Sub Amount(fBytes As Float) As String
+
+  Dim sUnit As String
+
+  For Each sUnit In ["B", "KB", "MB", "GB", "TB"]
+    If fBytes < 1000 Or sUnit = "TB" Then Break
+    fBytes /= 1024
+  Next
+  If sUnit = "B" Or fBytes >= 10 Then Return CStr(CInt(fBytes)) & " " & sUnit
+  Return Format$(fBytes, "0.0") & " " & sUnit
 
 End
 
@@ -106,6 +154,7 @@ Public Sub Answer(sAnswer As String)
   If sAnswer = $sBefore Then Return
   $sBefore = sAnswer
   Understand(sAnswer)
+  Count()
   Fit()
   $hHost.Redraw()
 
@@ -228,8 +277,10 @@ Private Sub Dial(cLink As Collection, fX As Float, fY As Float, fR As Float)
   Dim sKind As String = Kind(cLink["type"])
   Dim fPart As Float = 1
   Dim iColour As Integer = GreenLine
-  Dim fTop As Float
+  Dim fTop, fStep As Float
   Dim i, iAddress As Integer
+  Dim sData As String = $hHost.Setting("Data")
+  Dim aData As String[]
 
   If cLink["signal"] Then
     fPart = CInt(cLink["signal"]) / 100
@@ -256,17 +307,36 @@ Private Sub Dial(cLink As Collection, fX As Float, fY As Float, fR As Float)
   If $hHost.Setting("Router") And If cLink["router"] Then aText.Add("router " & cLink["router"])
   If $hHost.Setting("Dns") And If cLink["dns"] Then aText.Add("dns " & cLink["dns"])
   If $hHost.Setting("Speed") And If Trim(sSpeed) Then aText.Add(sSpeed)
-  fTop = fY - fR * (0.03 + 0.11 * aText.Count)
+  If sData = "total" Then
+    aData = ["↓ " & Amount(cLink["rx"]), "↑ " & Amount(cLink["tx"])]
+  Else If sData = "rate" Then
+    aData = ["↓ " & Amount(cLink["rxrate"]) & "/s", "↑ " & Amount(cLink["txrate"]) & "/s"]
+  Endif
+  If aData Then aText.Add("")
+  fStep = fR * 0.21
+  If aText.Count > 5 Then fStep = fR * 0.185
+  fTop = fY - fR * 0.05 - fStep * aText.Count / 2
   For i = 0 To aText.Max
     If i = iAddress Then
       Words(aText[i], fX - fR * 0.72, fTop, fR * 1.44, fR * 0.24, $iInk, Align.Center, fR * 0.2, True)
-      fTop += fR * 0.26
+      fTop += fStep + fR * 0.05
+    Else If aData And If i = aText.Max Then
+      Words(aData[0], fX - fR * 0.68, fTop, fR * 0.65, fR * 0.2, Shade(BlueLine), Align.Right, fR * 0.135, True)
+      Words(aData[1], fX + fR * 0.03, fTop, fR * 0.65, fR * 0.2, Shade(PinkLine), Align.Left, fR * 0.135, True)
     Else
       Words(aText[i], fX - fR * 0.68, fTop, fR * 1.36, fR * 0.2, $iDim, Align.Center, fR * 0.135, aText[i] Begins "router " Or aText[i] Begins "dns ")
-      fTop += fR * 0.21
+      fTop += fStep
     Endif
   Next
   Words(sKind, fX - fR * 0.5, fY + fR * 0.6, fR, fR * 0.2, $iDim, Align.Center, fR * 0.15)
+
+End
+
+'' A colour for letters: darker on a light plate
+Private Sub Shade(iColour As Integer) As Integer
+
+  If $bDark Then Return iColour
+  Return Color.Merge(iColour, 0, 0.35)
 
 End
 
