@@ -60,6 +60,8 @@ Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 ' GTK is asked directly, with copy, move and link offered.
 Extern gdk_display_get_default() As Pointer In "libgdk-3:0"
 Extern gdk_x11_window_lookup_for_display(hDisplay As Pointer, iXid As Long) As Pointer In "libgdk-3:0"
+Extern gdk_keymap_get_for_display(hDisplay As Pointer) As Pointer In "libgdk-3:0"
+Extern gdk_keymap_get_modifier_state(hKeymap As Pointer) As Integer In "libgdk-3:0"
 Extern gdk_window_get_user_data(hWindow As Pointer, pWidget As Pointer) In "libgdk-3:0"
 Extern gdk_atom_intern(sName As String, bExisting As Boolean) As Pointer In "libgdk-3:0"
 Extern gdk_pixbuf_new_from_file(sPath As String, pError As Pointer) As Pointer In "libgdk_pixbuf-2.0:0"
@@ -1558,7 +1560,7 @@ Public Sub Area_DragMove()
 End
 
 '' Files dropped: onto Trash to the trash, onto a folder (or Home) into it, else into the Desktop folder where they
-'' were dropped. Moved or copied as Drop/Action says (move, the default, or copy); linked with Ctrl+Shift
+'' were dropped. Moved, copied or linked as KeysAction says
 Public Sub Area_Drop()
 
   Dim sPath, sDir As String
@@ -1598,13 +1600,24 @@ Public Sub Area_Drop()
     If Not IsDir(sDir) Then Try Mkdir sDir
     aCell = Snap(Drag.X - $iCellW \ 2, Drag.Y - $iCellH \ 2)
   Endif
-  If Drag.Action = Drag.Link Then
-    PutLater(aPaths, sDir, "link", aCell)
-  Else
-    PutLater(aPaths, sDir, DropAction(), aCell)
-  Endif
+  PutLater(aPaths, sDir, KeysAction(), aCell)
 Catch
   Error "deskicons: drop: "; Error.Text
+
+End
+
+'' What a drop does by the keys held, as in Dolphin: Ctrl copies, Shift moves, Ctrl+Shift links; none: as Drop/Action
+'' says. Read here: Gambas's Drag.Action links with Shift and does not know Ctrl+Shift
+Private Sub KeysAction() As String
+
+  Dim iKeys As Integer = gdk_keymap_get_modifier_state(gdk_keymap_get_for_display(gdk_display_get_default()))
+  Dim bShift As Boolean = (iKeys And 1) <> 0
+  Dim bControl As Boolean = (iKeys And 4) <> 0
+
+  If bControl And bShift Then Return "link"
+  If bControl Then Return "copy"
+  If bShift Then Return "move"
+  Return DropAction()
 
 End
 

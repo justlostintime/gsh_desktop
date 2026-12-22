@@ -267,7 +267,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   the trash; onto a folder: into it; onto another program's window: the files are dropped there, and that program
   copies, moves or links them); Delete, F2 (rename) and Ctrl+A work. Files dropped from other programs (caja...)
   are moved or copied there, as the right click menu's Drop Files Action says (`Drop/Action`, move by default),
-  linked with Ctrl+Shift; onto Trash or a folder the same way. A file dropped where one of that name is already: a box
+  or by the keys held: Ctrl copies, Shift moves, Ctrl+Shift links; onto Trash or a folder the same way. A file dropped where one of that name is already: a box
   offers Keep Both (the new one as `name (2)`), Replace (the old one goes to the trash) or Skip. Right click on an icon: open, edit launcher (MATE's launcher editor, in the colour mode), rename,
   move to trash, empty trash; on empty space: new folder, new document, new launcher, the Desktop folder, a terminal there,
   arrange by name, icon size (small, normal, large, extra large; Ctrl+wheel on the desktop too), Change the
