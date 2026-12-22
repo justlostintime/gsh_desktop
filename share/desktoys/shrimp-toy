@@ -359,9 +359,9 @@ Private Sub Head()
   Paint.Background = Color.SetAlpha(LightBlue, 70)
   Paint.Ellipse(116, 62, 34, 11)
   Paint.Fill()
-  Horn()
+  Nose()
   Paint.Fill()
-  Horn()
+  Nose()
   Paint.LineWidth = 3
   Paint.Background = Outline
   Paint.Stroke()
@@ -398,8 +398,8 @@ Private Sub Head()
 
 End
 
-'' The horn on its brow, growing out of the face; the fill, then the edge, on the same path
-Private Sub Horn()
+'' Its long nose, growing out of the face; the fill, then the edge, on the same path
+Private Sub Nose()
 
   Paint.MoveTo(163, 74)
   Paint.CurveTo(170, 81, 180, 78, 190, 72)

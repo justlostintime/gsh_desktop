@@ -254,8 +254,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `deskpolkit --process PID` is the agent of that one process only, for tests. When another agent has the session
   it says so and ends. Log: `~/.gshdesktop/deskpolkit.log` (each request's action and program, how it ended).
 - `bin/desktoys` - the desktop toys: small things that live on the desktop, just above its icons and below every
-  window, on every workspace, Show Desktop too. The Desktop Toys page of gsh Settings installs and removes them and has
-  their settings; drag one to move it, a right click has Settings and Remove. With none installed desktoys does not run.
+  window, on every workspace, Show Desktop too. The Desktop Toys page of gsh Settings installs and removes them; each has
+  its settings in a small window of its own (Settings there, or in its menu); drag one to move it, a right click has Settings and Remove. With none installed desktoys does not run.
   - `clock` - hands or digits, seconds, date, 12 or 24 hours, dark or light, its plate as see-through as you like.
   - `shrimp` - the logo's shrimp swims along the bottom or all over the desktop, blows bubbles and shoots away backwards
     from the pointer; after three flights it is tired for five seconds and can be caught (its menu, dragging).

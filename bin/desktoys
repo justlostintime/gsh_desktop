@@ -443,13 +443,14 @@ Public Sub SaveSetting(sKey As String, vValue As Variant)
 
 End
 
-'' The Desktop Toys page of gsh Settings
-Public Sub OpenSettings()
+'' A toy's settings window, on the Desktop Toys page of gsh Settings (the page finds the toy's name in the file)
+Public Sub OpenSettings(sName As String)
 
   Dim aCmd As String[] = ["setsid", "-f", "env", "-C", User.Home, "-u", "DESKTOYS_MODE", "-u", "DESKTOYS_SYSTEM_THEME", "-u", "GTK_THEME"]
 
   If Env["DESKTOYS_SYSTEM_THEME"] Then aCmd.Add("GTK_THEME=" & Env["DESKTOYS_SYSTEM_THEME"])
   aCmd.Insert(["deskprefs", "--page", "toys", $sSegment])
+  Try File.Save(RunPath("desktoys-" & $sSegment & ".settings"), sName)
   Try Exec aCmd
   If Error Then Problem("cannot open gsh Settings: " & Error.Text)
 
@@ -871,7 +872,7 @@ Class Toy
   End
 
   Public Sub ToySettings_Click()
-    MMain.OpenSettings()
+    MMain.OpenSettings(Name)
   End
 
   Public Sub ToyRemove_Click()

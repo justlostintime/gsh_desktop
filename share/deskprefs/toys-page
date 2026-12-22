@@ -1,4 +1,5 @@
-'' toys: a page of the gsh Settings window (deskprefs): the desktop toys (desktoys): installed, removed, and their settings.
+'' toys: a page of the gsh Settings window (deskprefs): the desktop toys (desktoys): install, remove, and each one's settings.
+''' A row for each toy; its Settings button opens a small window with its settings (so does Settings in the toy's own menu).
 ''' The toys come with the gsh desktop, switched off; Install shows one on your desktop, for you alone. Your own go in
 ''' ~/.gshdesktop/toys. What each is and its settings are read from its file's header (see desktoys), so nothing of a toy
 ''' runs here. The settings are in ~/.gshdesktop/config/desktoys.conf; desktoys is told of each change (USR2).
@@ -14,6 +15,9 @@ Use "gb.gtk3", "gb.settings"
 Private Const LabelWidth As Integer = 180
 
 Private $hHost As Object
+Private $cToys As Collection                            ' the toys there are: name -> file
+Private $hBox As Window                                 ' a toy's settings, while they show
+Private $hFront As Timer                                ' brings them to the front, after the main window came there
 
 Public Sub PageName() As String
 
@@ -23,20 +27,41 @@ End
 
 Public Sub Build(hHost As Object)
 
-  Dim cToys As Collection = Toys()
   Dim aNames As New String[]
-  Dim sName As String
+  Dim sName, sAsk As String
 
   $hHost = hHost
-  hHost.Heading("Desktop Toys", "Small things that live on your desktop, above its icons and below your windows. Drag one to move it; a right click on it has its settings and Remove.")
-  For Each cToys
-    aNames.Add(cToys.Key)
+  $cToys = Toys()
+  hHost.Heading("Desktop Toys", "Small things that live on your desktop, above its icons and below your windows. Drag one to move it; a right click on it has its Settings and Remove.")
+  For Each $cToys
+    aNames.Add($cToys.Key)
   Next
   aNames.Sort()
   For Each sName In aNames
-    BuildToy(sName, cToys[sName])
+    BuildToy(sName, $cToys[sName])
   Next
   If aNames.Count = 0 Then hHost.Note(hHost.Page, "No toys were found.")
+  sAsk = AskFile()                                      ' Settings in a toy's menu: that toy's window at once
+  If Not Exist(sAsk) Then Return
+  sName = Trim(File.Load(sAsk))
+  Try Kill sAsk
+  If $cToys.Exist(sName) And If Installed().Exist(sName) Then ShowSettings(sName)
+
+End
+
+Public Sub PageLeave()
+
+  CloseBox()
+
+End
+
+'' Where desktoys leaves the name of the toy whose settings are asked for
+Private Sub AskFile() As String
+
+  Dim sDir As String = Env["XDG_RUNTIME_DIR"]
+
+  If Not sDir Then sDir = "/tmp"
+  Return sDir &/ "desktoys-" & $hHost.Segment() & ".settings"
 
 End
 
@@ -57,25 +82,113 @@ Private Sub BuildToy(sName As String, sPath As String)
   Next
   hRow = $hHost.Row($hHost.Page, "", 0, 34)
   hLabel = New Label(hRow)
-  hLabel.Text = UCase(Left(sName)) & Replace(Mid(sName, 2), "-", " ")
+  hLabel.Text = ToyTitle(sName)
   hLabel.Font = Font["+1,Bold"]
   hLabel.Expand = True
+  If bInstalled And If InStr(File.Load(sPath), "\n' toy-option:") Then
+    hButton = New Button(hRow) As "ToySet"
+    hButton.Text = "Settings"
+    hButton.Width = 110
+    hButton.Foreground = Color.ButtonForeground         ' gb.gtk3 draws a button's own text dark under the pointer
+    hButton.Tag = sName
+  Endif
   hButton = New Button(hRow) As "Toy"
   hButton.Text = "Install"
   If bInstalled Then hButton.Text = "Remove"
   hButton.Width = 110
-  hButton.Foreground = Color.ButtonForeground           ' gb.gtk3 draws a button's own text dark under the pointer
+  hButton.Foreground = Color.ButtonForeground
   hButton.Tag = sName
   $hHost.Note($hHost.Page, UCase(Left(sAbout)) & Mid(sAbout, 2))
-  If Not bInstalled Then Return
-  For Each sLine In aLines
-    If sLine Begins "' toy-option:" Then BuildOption(sName, Split(Mid(sLine, 14), "|"))
+
+End
+
+'' A toy's name as shown: its file name, as words
+Private Sub ToyTitle(sName As String) As String
+
+  Return UCase(Left(sName)) & Replace(Mid(sName, 2), "-", " ")
+
+End
+
+Public Sub ToySet_Click()
+
+  ShowSettings(Last.Tag)
+
+End
+
+'' A toy's settings, in a window of their own; each change takes effect at once
+Private Sub ShowSettings(sName As String)
+
+  Dim sLine As String
+  Dim hColumn, hRow, hSpring As Panel
+  Dim hButton As Button
+  Dim hChild As Control
+  Dim iHeight As Integer
+
+  CloseBox()
+  $hBox = New Window As "Box"
+  $hBox.Title = ToyTitle(sName) & " - Desktop Toys"
+  $hBox.Arrangement = Arrange.Fill
+  $hBox.SkipTaskbar = True
+  $hBox.Stacking = Window.Above
+  $hBox.Resize(520, 400)
+  hColumn = New Panel($hBox)
+  hColumn.Arrangement = Arrange.Vertical
+  hColumn.Padding = 14
+  hColumn.Margin = True
+  hColumn.Spacing = True
+  For Each sLine In Split(File.Load($cToys[sName]), "\n")
+    If sLine Begins "' toy-option:" Then BuildOption(hColumn, sName, Split(Mid(sLine, 14), "|"))
   Next
+  hRow = $hHost.Row(hColumn, "", 0, 32)
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  hButton = New Button(hRow) As "BoxClose"
+  hButton.Text = "Close"
+  hButton.Width = 110
+  hButton.Foreground = Color.ButtonForeground
+  hButton.Cancel = True                                 ' Escape
+  iHeight = 14
+  For Each hChild In hColumn.Children
+    iHeight += hChild.Height + 14
+  Next
+  $hBox.Resize(520, iHeight)
+  $hBox.Center()
+  $hBox.Show()
+  $hBox.Activate()
+  $hFront = New Timer As "Front"
+  $hFront.Delay = 300
+  $hFront.Start()
+
+End
+
+Public Sub Front_Timer()
+
+  $hFront.Stop()
+  If $hBox Then $hBox.Activate()
+
+End
+
+Public Sub BoxClose_Click()
+
+  CloseBox()
+
+End
+
+Public Sub Box_Close()
+
+  $hBox = Null
+
+End
+
+Private Sub CloseBox()
+
+  If $hBox Then $hBox.Close()
+  $hBox = Null
 
 End
 
 '' A setting's row, from its toy-option line: key | kind | default | shown text | more
-Private Sub BuildOption(sName As String, aField As String[])
+Private Sub BuildOption(hParent As Panel, sName As String, aField As String[])
 
   Dim hRow As Panel
   Dim sKey, sKind, sDefault, sText, sItem As String
@@ -95,18 +208,18 @@ Private Sub BuildOption(sName As String, aField As String[])
   Endif
   Select Case sKind
     Case "tick"
-      $hHost.Check($hHost.Page, sText, "conf", "desktoys", sKey, sDefault = "yes")
+      $hHost.Check(hParent, sText, "conf", "desktoys", sKey, sDefault = "yes")
     Case "number"
       If aMore.Count < 2 Then Return
       If aMore.Count < 3 Then aMore.Add("")
-      hRow = $hHost.Row($hHost.Page, sText, LabelWidth)
+      hRow = $hHost.Row(hParent, sText, LabelWidth)
       $hHost.Spin(hRow, CInt(aMore[0]), CInt(aMore[1]), "conf", "desktoys", sKey, "i", aMore[2], CInt(sDefault))
     Case "choice"
       For Each sItem In aMore
         aValues.Add(Split(sItem, "=")[0])
         aShown.Add(Split(sItem, "=")[1])
       Next
-      hRow = $hHost.Row($hHost.Page, sText, LabelWidth)
+      hRow = $hHost.Row(hParent, sText, LabelWidth)
       $hHost.Combo(hRow, aShown.Join(","), aValues.Join(","), "conf", "desktoys", sKey, "s", sDefault)
   End Select
 
