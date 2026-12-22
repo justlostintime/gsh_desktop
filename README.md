@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.13). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.14). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
@@ -264,9 +264,11 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `show-desktop-icons`). Icons sit on a grid and never under a panel: the space docks reserve is kept free, and an icon that
   ends up there (a panel moved, a screen gone) moves to the nearest free place. A click selects (Ctrl adds), a
   drag on empty space selects a rectangle, a double click or Enter opens, a drag moves the icons (onto Trash: to
-  the trash; onto a folder: into it); Delete, F2 (rename) and Ctrl+A work. Files dropped from other programs (caja...)
+  the trash; onto a folder: into it; onto another program's window: the files are dropped there, and that program
+  copies, moves or links them); Delete, F2 (rename) and Ctrl+A work. Files dropped from other programs (caja...)
   are moved or copied there, as the right click menu's Drop Files Action says (`Drop/Action`, move by default),
-  linked with Ctrl+Shift; onto Trash or a folder the same way. Right click on an icon: open, edit launcher (MATE's launcher editor, in the colour mode), rename,
+  linked with Ctrl+Shift; onto Trash or a folder the same way. A file dropped where one of that name is already: a box
+  offers Keep Both (the new one as `name (2)`), Replace (the old one goes to the trash) or Skip. Right click on an icon: open, edit launcher (MATE's launcher editor, in the colour mode), rename,
   move to trash, empty trash; on empty space: new folder, new document, new launcher, the Desktop folder, a terminal there,
   arrange by name, icon size (small, normal, large, extra large; Ctrl+wheel on the desktop too), Change the
   Background and Displays (the gsh Settings window's Appearance and Displays pages). Places, size and the drop action in `config/deskicons.conf`; the first time it takes caja's.
