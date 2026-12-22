@@ -37,6 +37,8 @@ Private $aGrab As Integer[]                             ' dragged: the pointer, 
 Private $bSizing As Boolean
 Private $bMoved As Boolean
 
+Private $sDrop As String                                ' the note to delete
+Private $hDrop As Timer
 Private $sWriting As String                             ' the note that is written on
 Private $hPaper As Window                               ' over it, an ordinary window, which gets the keys
 Private $hText As TextArea
@@ -63,6 +65,8 @@ Public Sub Start(hHost As Object)
   $hFront.Delay = 250
   $hKeep = New Timer As "Keep"
   $hKeep.Delay = 1000
+  $hDrop = New Timer As "Drop"
+  $hDrop.Delay = 50
   $hDone = New Timer As "Done"
   $hDone.Delay = 200
   Look()
@@ -367,11 +371,20 @@ Public Sub NoteColour_Click()
 
 End
 
+'' Delete Note: a moment later, the menu that was clicked belongs to a window that goes
 Public Sub NoteDelete_Click()
 
-  Dim sName As String = Last.Tag
+  $sDrop = Last.Tag
+  $hDrop.Start()
+
+End
+
+Public Sub Drop_Timer()
+
+  Dim sName As String = $sDrop
   Dim sPath As String = $sDir &/ sName & ".txt"
 
+  $hDrop.Stop()
   If $sWriting = sName Then EndWriting()
   If Exist(sPath) Then Exec ["gio", "trash", sPath] Wait
   If Exist(sPath) Then
@@ -445,6 +458,59 @@ Public Sub Text_Change()
   If Not $hText Then Return
   $hKeep.Stop()
   $hKeep.Start()
+
+End
+
+'' The menu while writing, in place of the text box's own, whose Delete (greyed) looks like the note's
+Public Sub Text_Menu()
+
+  Dim hMenu, hItem As Menu
+
+  Stop Event
+  hMenu = New Menu($hPaper)
+  If $hText.Selection.Length Then
+    hItem = New Menu(hMenu) As "TextCut"
+    hItem.Text = "Cut"
+    hItem = New Menu(hMenu) As "TextCopy"
+    hItem.Text = "Copy"
+  Endif
+  If Clipboard.Type = Clipboard.Text Then
+    hItem = New Menu(hMenu) As "TextPaste"
+    hItem.Text = "Paste"
+  Endif
+  If $hText.Text Then
+    hItem = New Menu(hMenu) As "TextAll"
+    hItem.Text = "Select All"
+  Endif
+  If hMenu.Children.Count Then hItem = New Menu(hMenu)
+  hItem = New Menu(hMenu) As "NoteDelete"
+  hItem.Text = "Delete Note"
+  hItem.Tag = $sWriting
+  hMenu.Popup()
+
+End
+
+Public Sub TextCut_Click()
+
+  If $hText Then $hText.Cut()
+
+End
+
+Public Sub TextCopy_Click()
+
+  If $hText Then $hText.Copy()
+
+End
+
+Public Sub TextPaste_Click()
+
+  If $hText Then $hText.Paste()
+
+End
+
+Public Sub TextAll_Click()
+
+  If $hText Then $hText.SelectAll()
 
 End
 
