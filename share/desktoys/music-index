@@ -1,0 +1,580 @@
+#!/usr/bin/env -S gsh -u --
+'' music-index: the list of songs the music-player toy searches.
+''' The music-player toy starts it when its search window opens; it is no toy itself.
+'''
+'''   music-index INDEX FOLDER...     look through the folders, write the list of their songs into the file INDEX
+'''   music-index --cover SONG FILE   write the picture in a song, or the one beside it, into FILE
+'''
+''' It prints how far it is, "read of all", while it reads. A song is read again only when its file changed, so
+''' after the first time it is quick, and INDEX is written only when something is different. The title, artist and
+''' album are read from MP3, M4A, FLAC, Ogg and Opus files; the others, and songs without them, go by their file and
+''' folder names. A folder that cannot be reached now (a network drive that is off) keeps the songs it had. No song
+''' is changed.
+'''
+''' INDEX has a line for each song, in the order artist, album, track: file, date and size, title, artist, album,
+''' the album's artist, track, and the letters to search in, with tabs between them.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Private Const Kinds As String = "mp3,m4a,m4b,mp4a,aac,flac,ogg,oga,opus,wav,aif,aiff,wma,ape,wv,mpc"
+
+Private $cTag As Collection                             ' of the song being read: title, artist, album, by, track, disc
+Private $bPicture As Boolean                            ' its picture is wanted
+Private $sPicture As String
+
+Public Sub Main()
+
+  Dim aFolders As New String[]
+  Dim i As Integer
+
+  If Args.Count = 4 And If Args[1] = "--cover" Then
+    Cover(Args[2], Args[3])
+    Return
+  Endif
+  If Args.Count < 3 Then
+    Print "music-index INDEX FOLDER..."
+    Print "music-index --cover SONG FILE"
+    Quit 1
+  Endif
+  For i = 2 To Args.Count - 1
+    aFolders.Add(Args[i])
+  Next
+  Index(Args[1], aFolders)
+
+End
+
+Private Sub Index(sIndex As String, aFolders As String[])
+
+  Dim cOld As New Collection                            ' file -> its line
+  Dim cNew As New Collection
+  Dim aNew As New String[]                              ' files to read, with their stamps
+  Dim aStamp As New String[]
+  Dim aLine As String[]
+  Dim sOld, sLine, sFolder, sPath, sStamp As String
+  Dim i As Integer
+  Dim fTold As Float
+
+  If Exist(sIndex) Then sOld = File.Load(sIndex)
+  For Each sLine In Split(sOld, "\n", "", True)
+    cOld[Left(sLine, InStr(sLine, "\t") - 1)] = sLine
+  Next
+  For Each sFolder In aFolders
+    If sFolder <> "/" And If sFolder Ends "/" Then sFolder = Left(sFolder, -1)
+    If Not IsDir(sFolder) Then
+      For Each sLine In cOld
+        If cOld.Key Begins sFolder & "/" Then cNew[cOld.Key] = sLine
+      Next
+      Continue
+    Endif
+    For Each sLine In Split(Found(sFolder), "\n", "", True)
+      i = InStr(sLine, "\t")
+      If i = 0 Then Continue                            ' (the rest of a name with a line break in it)
+      sStamp = Left(sLine, i - 1)
+      sPath = Mid(sLine, i + 1)
+      If InStr(sPath, "\t") Or If cNew.Exist(sPath) Or If sPath Not Begins "/" Then Continue
+      sLine = cOld[sPath]
+      If sLine And If Split(sLine, "\t")[1] = sStamp Then
+        cNew[sPath] = sLine
+      Else
+        cNew[sPath] = Named(sPath, "", sFolder)         ' by its name, until it is read
+        aNew.Add(sPath)
+        aStamp.Add(sStamp & "\t" & sFolder)
+      Endif
+    Next
+  Next
+  If aNew.Count > 100 Then Write(sIndex, cNew, sOld)    ' so that there is something to find meanwhile
+
+  fTold = Timer
+  For i = 0 To aNew.Max
+    If Timer - fTold > 0.5 Then
+      Print CStr(i); " of "; CStr(aNew.Count)
+      Flush
+      fTold = Timer
+    Endif
+    aLine = Split(aStamp[i], "\t")
+    ReadSong(aNew[i])
+    cNew[aNew[i]] = Named(aNew[i], aLine[0], aLine[1])
+  Next
+  Write(sIndex, cNew, sOld)
+
+End
+
+'' The songs below a folder: date-size, tab, file
+Private Sub Found(sFolder As String) As String
+
+  Dim aCmd As String[] = ["find", "-L", sFolder, "-type", "f", "("]
+  Dim sKind, sText As String
+
+  For Each sKind In Split(Kinds)
+    If aCmd.Count > 6 Then aCmd.Add("-o")
+    aCmd.Insert(["-iname", "*." & sKind])
+  Next
+  aCmd.Insert([")", "-printf", "%Ts-%s\t%p\n"])
+  Exec aCmd To sText                                    ' (what cannot be opened is left out)
+  Return sText
+
+End
+
+'' A song's line, from what was read of it; what is missing from its name: .../Artist/Album/03 - Title.mp3
+Private Sub Named(sPath As String, sStamp As String, sFolder As String) As String
+
+  Dim cTag As Collection = $cTag
+  Dim aDir As String[] = Split(Mid(File.Dir(sPath), Len(sFolder) + 2), "/", "", True)
+  Dim sTitle, sArtist, sAlbum, sBy, sTrack As String
+  Dim i As Integer
+
+  If Not sStamp Or If Not cTag Then cTag = New Collection
+  sTitle = Clean(cTag["title"])
+  sArtist = Clean(cTag["artist"])
+  sAlbum = Clean(cTag["album"])
+  sBy = Clean(cTag["by"])
+  sTrack = Format$(Number(cTag["disc"]), "00") & Format$(Number(cTag["track"]), "000")
+  If Not sTitle Then
+    sTitle = Clean(File.BaseName(sPath))
+    i = 1
+    While i < Len(sTitle) And IsDigit(Mid(sTitle, i, 1))
+      Inc i
+    Wend
+    If i > 1 And If i < 5 And If InStr(" -._", Mid(sTitle, i, 1)) Then
+      If Number(cTag["track"]) = 0 Then sTrack = "00" & Format$(CInt(Left(sTitle, i - 1)), "000")
+      While i < Len(sTitle) And InStr(" -._", Mid(sTitle, i, 1))
+        Inc i
+      Wend
+      sTitle = Mid(sTitle, i)
+    Endif
+  Endif
+  If Not sAlbum And If aDir.Count Then sAlbum = Clean(aDir[aDir.Max])
+  If Not sArtist And If sBy Then sArtist = sBy
+  If Not sArtist And If aDir.Count > 1 Then sArtist = Clean(aDir[aDir.Max - 1])
+  Return [sPath, sStamp, sTitle, sArtist, sAlbum, sBy, sTrack, Plain(sTitle & " " & sArtist & " " & sAlbum & " " & sBy & " " & File.BaseName(sPath))].Join("\t")
+
+End
+
+'' "3" or "3/12"
+Private Sub Number(sText As String) As Integer
+
+  Dim i As Integer
+
+  sText = Trim(Split(sText & "/", "/")[0])
+  Try i = CInt(sText)
+  Return Max(0, Min(999, i))
+
+End
+
+Private Sub Clean(sText As String) As String
+
+  Return Trim(Replace(Replace(Replace(Replace(sText, "\t", " "), "\n", " "), "\r", " "), Chr$(0), ""))
+
+End
+
+'' Small letters without accents and apostrophes (the toy does the same with what is typed)
+Private Sub Plain(sText As String) As String
+
+  Dim sPair As String
+
+  sText = Replace(String.LCase(sText), "'", "")
+  If String.Len(sText) = Len(sText) Then Return sText
+  sText = Replace(sText, "’", "")
+  For Each sPair In ["aàáâãäåā", "cçćč", "eèéêëēę", "iìíîïī", "nñńň", "oòóôõöøō", "uùúûüū", "yýÿ", "sśš", "zźżž", "lł"]
+    sText = Swapped(sText, Left(sPair), String.Mid(sPair, 2))
+  Next
+  Return sText
+
+End
+
+Private Sub Swapped(sText As String, sTo As String, sFrom As String) As String
+
+  Dim i As Integer
+
+  For i = 1 To String.Len(sFrom)
+    sText = Replace(sText, String.Mid(sFrom, i, 1), sTo)
+  Next
+  Return sText
+
+End
+
+'' The list, sorted by artist, album and track; only when it is another one
+Private Sub Write(sIndex As String, cSongs As Collection, ByRef sOld As String)
+
+  Dim aAll As New String[]
+  Dim cBy As New Collection
+  Dim aField As String[]
+  Dim sLine, sBy, sNew As String
+  Dim i As Integer
+
+  For Each sLine In cSongs                              ' an album's artist, said by some of its songs, counts for all
+    aField = Split(sLine, "\t")
+    If aField[4] And If aField[5] Then cBy[File.Dir(aField[0]) & "\x01" & aField[4]] = aField[5]
+  Next
+  For Each sLine In cSongs
+    aField = Split(sLine, "\t")
+    If Not aField[5] And If aField[4] Then
+      aField[5] = cBy[File.Dir(aField[0]) & "\x01" & aField[4]]
+      sLine = aField.Join("\t")
+    Endif
+    sBy = aField[5]
+    If Not sBy Then sBy = aField[3]
+    aAll.Add(Plain(sBy) & "\x01" & Plain(aField[4]) & "\x01" & aField[6] & "\x01" & aField[0] & "\x02" & sLine)
+  Next
+  aAll.Sort()
+  For i = 0 To aAll.Max
+    aAll[i] = Mid(aAll[i], InStr(aAll[i], "\x02") + 1)
+  Next
+  sNew = aAll.Join("\n")
+  If sNew = sOld And If Exist(sIndex) Then Return
+  Exec ["mkdir", "-p", File.Dir(sIndex)] Wait
+  File.Save(sIndex & ".new", sNew)
+  Try Kill sIndex
+  Move sIndex & ".new" To sIndex
+  sOld = sNew
+
+End
+
+' ---------------------------------------------------------------- what a song says of itself
+
+Private Sub ReadSong(sPath As String)
+
+  Dim hFile As File
+  Dim sHead As String
+
+  $cTag = New Collection
+  $sPicture = ""
+  hFile = Open sPath For Read
+  sHead = Read #hFile, -12
+  If sHead Begins "ID3" Then
+    ReadId3(hFile, sHead)
+  Else If sHead Begins "fLaC" Then
+    ReadFlac(hFile)
+  Else If sHead Begins "OggS" Then
+    ReadOgg(hFile)
+  Else If Mid(sHead, 5, 4) = "ftyp" Then
+    ReadAtoms(hFile, 0, Lof(hFile), "")
+  Endif
+  If Not $cTag["title"] And If Lower(File.Ext(sPath)) = "mp3" Then ReadId3Old(hFile)
+  Close #hFile
+
+Catch                                                   ' unreadable or broken: what was found so far, else its name
+  Try Close #hFile
+
+End
+
+Private Sub Keep(sKey As String, sText As String)
+
+  If Trim(sText) And If Not $cTag[sKey] Then $cTag[sKey] = sText
+
+End
+
+'' A number from its bytes, the largest first; iBits 7: ID3's way
+Private Sub Big(sBytes As String, Optional iBits As Integer = 8) As Integer
+
+  Dim i, iAll As Integer
+
+  For i = 1 To Len(sBytes)
+    iAll = Shl(iAll, iBits) + Asc(sBytes, i)
+  Next
+  Return iAll
+
+End
+
+'' ... the smallest first
+Private Sub Small(sBytes As String) As Integer
+
+  Return Asc(sBytes, 1) + Shl(Asc(sBytes, 2), 8) + Shl(Asc(sBytes, 3), 16) + Shl(Asc(sBytes, 4), 24)
+
+End
+
+Private Sub ReadId3(hFile As File, sHead As String)
+
+  Dim iVersion As Integer = Asc(sHead, 4)
+  Dim iAt As Integer = 10
+  Dim iEnd As Integer = 10 + Big(Mid(sHead, 7, 4), 7)
+  Dim iSize, iHead As Integer
+  Dim sFrame, sName, sKey As String
+
+  If iVersion > 2 And If Asc(sHead, 6) And 64 Then      ' an extended header
+    Seek #hFile, 10
+    sFrame = Read #hFile, 4
+    If iVersion = 3 Then
+      iAt += 4 + Big(sFrame)
+    Else
+      iAt += Big(sFrame, 7)
+    Endif
+  Endif
+  iHead = 10
+  If iVersion = 2 Then iHead = 6
+  While iAt + iHead < iEnd
+    Seek #hFile, iAt
+    sFrame = Read #hFile, iHead
+    If Asc(sFrame) = 0 Then Break
+    If iVersion = 2 Then
+      sName = Left(sFrame, 3)
+      iSize = Big(Mid(sFrame, 4, 3))
+    Else If iVersion = 3 Then
+      sName = Left(sFrame, 4)
+      iSize = Big(Mid(sFrame, 5, 4))
+    Else
+      sName = Left(sFrame, 4)
+      iSize = Big(Mid(sFrame, 5, 4), 7)
+    Endif
+    If iSize < 0 Or If iAt + iHead + iSize > iEnd Then Break
+    sKey = ""
+    Select Case sName
+      Case "TIT2", "TT2"
+        sKey = "title"
+      Case "TPE1", "TP1"
+        sKey = "artist"
+      Case "TPE2", "TP2"
+        sKey = "by"
+      Case "TALB", "TAL"
+        sKey = "album"
+      Case "TRCK", "TRK"
+        sKey = "track"
+      Case "TPOS", "TPA"
+        sKey = "disc"
+      Case "APIC", "PIC"
+        If $bPicture And If Not $sPicture And If iSize > 20 Then
+          sFrame = Read #hFile, iSize
+          $sPicture = Id3Picture(sFrame, sName = "PIC")
+        Endif
+    End Select
+    If sKey And If iSize > 1 And If iSize < 5000 Then
+      sFrame = Read #hFile, iSize
+      Keep(sKey, Id3Text(sFrame))
+    Endif
+    iAt += iHead + iSize
+  Wend
+
+End
+
+'' A text of ID3: its first byte says how it is written
+Private Sub Id3Text(sText As String) As String
+
+  Dim iKind As Integer = Asc(sText)
+
+  sText = Mid(sText, 2)
+  Select Case iKind
+    Case 1, 2
+      If sText Begins Chr$(255) & Chr$(254) Then
+        sText = Conv$(Mid(sText, 3), "UTF-16LE", "UTF-8")
+      Else If sText Begins Chr$(254) & Chr$(255) Then
+        sText = Conv$(Mid(sText, 3), "UTF-16BE", "UTF-8")
+      Else If iKind = 2 Then
+        sText = Conv$(sText, "UTF-16BE", "UTF-8")
+      Else
+        sText = Conv$(sText, "UTF-16LE", "UTF-8")
+      Endif
+    Case 0
+      sText = Conv$(sText, "ISO-8859-1", "UTF-8")
+  End Select
+  While sText Ends Chr$(0)
+    sText = Left(sText, -1)
+  Wend
+  Return Replace(sText, Chr$(0), ", ")                  ' more than one artist
+
+Catch
+  Return ""
+
+End
+
+Private Sub Id3Picture(sFrame As String, bOld As Boolean) As String
+
+  Dim iAt As Integer
+
+  If bOld Then
+    iAt = 6                                             ' (after: how it is written, JPG or PNG, what it shows)
+  Else
+    iAt = InStr(sFrame, Chr$(0), 2) + 2
+  Endif
+  If Asc(sFrame) = 1 Or If Asc(sFrame) = 2 Then         ' its description, two bytes a letter
+    While iAt < Len(sFrame) And (Asc(sFrame, iAt) <> 0 Or Asc(sFrame, iAt + 1) <> 0)
+      iAt += 2
+    Wend
+    Return Mid(sFrame, iAt + 2)
+  Endif
+  Return Mid(sFrame, InStr(sFrame, Chr$(0), iAt) + 1)
+
+End
+
+'' The old ID3 at the very end of the file: 30 letters each
+Private Sub ReadId3Old(hFile As File)
+
+  Dim sTag As String
+
+  If Lof(hFile) < 128 Then Return
+  Seek #hFile, Lof(hFile) - 128
+  sTag = Read #hFile, 128
+  If sTag Not Begins "TAG" Then Return
+  Keep("title", Id3Text(Chr$(0) & RTrim(Split(Mid(sTag, 4, 30), Chr$(0))[0])))
+  Keep("artist", Id3Text(Chr$(0) & RTrim(Split(Mid(sTag, 34, 30), Chr$(0))[0])))
+  Keep("album", Id3Text(Chr$(0) & RTrim(Split(Mid(sTag, 64, 30), Chr$(0))[0])))
+  If Asc(sTag, 126) = 0 And If Asc(sTag, 127) Then Keep("track", CStr(Asc(sTag, 127)))
+
+End
+
+Private Sub ReadFlac(hFile As File)
+
+  Dim iAt As Integer = 4
+  Dim iKind, iSize, i As Integer
+  Dim sHead, sBlock As String
+
+  Do
+    Seek #hFile, iAt
+    sHead = Read #hFile, 4
+    iKind = Asc(sHead)
+    iSize = Big(Mid(sHead, 2, 3))
+    If (iKind And 127) = 4 Then
+      sBlock = Read #hFile, iSize
+      Comments(sBlock, 1)
+    Else If (iKind And 127) = 6 And If $bPicture And If Not $sPicture Then
+      sBlock = Read #hFile, iSize
+      i = 5
+      i += 4 + Big(Mid(sBlock, i, 4))                   ' its kind of file
+      i += 4 + Big(Mid(sBlock, i, 4))                   ' its description
+      $sPicture = Mid(sBlock, i + 20)
+    Endif
+    iAt += 4 + iSize
+  Loop Until iKind And 128
+
+End
+
+'' Ogg Vorbis and Opus: the comments are near the beginning
+Private Sub ReadOgg(hFile As File)
+
+  Dim sText As String
+  Dim iAt As Integer
+
+  Seek #hFile, 0
+  sText = Read #hFile, -65536
+  iAt = InStr(sText, Chr$(3) & "vorbis")
+  If iAt Then
+    Comments(sText, iAt + 7)
+    Return
+  Endif
+  iAt = InStr(sText, "OpusTags")
+  If iAt Then Comments(sText, iAt + 8)
+
+End
+
+'' NAME=value, each with its length before it
+Private Sub Comments(sText As String, iAt As Integer)
+
+  Dim i, iMany, iSize, iIs As Integer
+  Dim sOne As String
+
+  iAt += 4 + Small(Mid(sText, iAt, 4))
+  iMany = Small(Mid(sText, iAt, 4))
+  iAt += 4
+  For i = 1 To iMany
+    If iAt + 4 > Len(sText) Then Break
+    iSize = Small(Mid(sText, iAt, 4))
+    If iSize < 0 Then Break
+    If iSize < 5000 Then
+      sOne = Mid(sText, iAt + 4, iSize)
+      iIs = InStr(sOne, "=")
+      Select Case Upper(Left(sOne, Max(0, iIs - 1)))
+        Case "TITLE"
+          Keep("title", Mid(sOne, iIs + 1))
+        Case "ARTIST"
+          Keep("artist", Mid(sOne, iIs + 1))
+        Case "ALBUM"
+          Keep("album", Mid(sOne, iIs + 1))
+        Case "ALBUMARTIST"
+          Keep("by", Mid(sOne, iIs + 1))
+        Case "TRACKNUMBER"
+          Keep("track", Mid(sOne, iIs + 1))
+        Case "DISCNUMBER"
+          Keep("disc", Mid(sOne, iIs + 1))
+      End Select
+    Endif
+    iAt += 4 + iSize
+  Next
+
+End
+
+'' M4A: boxes in boxes; the ones on the way to the texts are looked into
+Private Sub ReadAtoms(hFile As File, fAt As Long, fEnd As Long, sIn As String)
+
+  Dim sHead, sName, sData As String
+  Dim iSize As Long
+  Dim iHead As Integer
+
+  While fAt + 8 <= fEnd
+    Seek #hFile, fAt
+    sHead = Read #hFile, 8
+    sName = Mid(sHead, 5, 4)
+    iSize = CLong(Asc(sHead, 1)) * 16777216 + Big(Mid(sHead, 2, 3))
+    iHead = 8
+    If iSize = 1 Then                                   ' a very large one: its size follows
+      sHead = Read #hFile, 8
+      iSize = CLong(Big(Mid(sHead, 2, 3))) * 4294967296 + CLong(Asc(sHead, 5)) * 16777216 + Big(Mid(sHead, 6, 3))
+      iHead = 16
+    Else If iSize = 0 Then
+      iSize = fEnd - fAt
+    Endif
+    If iSize < iHead Then Return
+    If sIn = "ilst" Then
+      If sName <> "covr" Or If $bPicture Then
+        If iSize < 5000 Or If sName = "covr" Then
+          sData = Read #hFile, -(iSize - iHead)
+          sData = Mid(sData, 17, Big(Mid(sData, 2, 3)) - 16)   ' (its box data: size, name, kind, language)
+          Select Case sName
+            Case Chr$(169) & "nam"
+              Keep("title", sData)
+            Case Chr$(169) & "ART"
+              Keep("artist", sData)
+            Case "aART"
+              Keep("by", sData)
+            Case Chr$(169) & "alb"
+              Keep("album", sData)
+            Case "trkn"
+              Keep("track", CStr(Big(Mid(sData, 3, 2))))
+            Case "disk"
+              Keep("disc", CStr(Big(Mid(sData, 3, 2))))
+            Case "covr"
+              If Not $sPicture Then $sPicture = sData
+          End Select
+        Endif
+      Endif
+    Else If sName = "moov" Or sName = "udta" Or sName = "ilst" Then
+      ReadAtoms(hFile, fAt + iHead, fAt + iSize, sName)
+    Else If sName = "meta" Then
+      ReadAtoms(hFile, fAt + iHead + 4, fAt + iSize, sName)
+    Endif
+    fAt += iSize
+  Wend
+
+End
+
+' ---------------------------------------------------------------- the picture
+
+Private Sub Cover(sSong As String, sTo As String)
+
+  Dim sFile, sName, sBest As String
+  Dim iRank, iBest As Integer
+
+  $bPicture = True
+  ReadSong(sSong)
+  If Len($sPicture) > 100 Then
+    File.Save(sTo, $sPicture)
+    Return
+  Endif
+  For Each sFile In Dir(File.Dir(sSong), "*", gb.File)
+    sName = Lower(sFile)
+    If Not ["jpg", "jpeg", "png"].Exist(File.Ext(sName)) Then Continue
+    iRank = 0
+    If sName Begins "cover" Then iRank = 4
+    If sName Begins "folder" Then iRank = 3
+    If sName Begins "front" Then iRank = 2
+    If sName Begins "album" Then iRank = 1
+    If iRank > iBest Then
+      iBest = iRank
+      sBest = sFile
+    Endif
+  Next
+  If sBest Then Copy File.Dir(sSong) &/ sBest To sTo
+
+End

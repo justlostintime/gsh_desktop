@@ -24,7 +24,7 @@
 ''' and may have:
 '''   Public Sub Tick()                     called every so many milliseconds (hHost.Every)
 '''   Public Sub Changed()                  its settings changed
-'''   Public Sub Stop()                     it is taken off the desktop
+'''   Public Sub Stop()                     it is taken off the desktop, or starts again (another colour mode)
 '''   Public Sub Click()                    it was clicked, not dragged
 '''   Public Sub Answer(sText As String)    what a command it asked for said (hHost.Run)
 '''
@@ -34,10 +34,13 @@
 '''   ' toy-option: Key | choice | default | Shown text | value=Shown, value=Shown...
 '''   ' toy-option: Key | number | default | Shown text | lowest, highest, unit
 '''   ' toy-option: Key | text | default | Shown text | an example, shown while it is empty
+'''   ' toy-option: Key | folders | music | Shown text      folders to add and remove, kept with | between them; the
+'''                                     value is "music", the user's own music folder, until they are changed
 '''
 ''' What a toy gets as hHost: Name, Setting(key) (its value, or the default of the toy-option line), Save(key, value),
 ''' Resize(w, h), Redraw(), Every(ms), Dark() (the desktop's colour mode is not light), Problem(text) (the log),
 ''' Run(command) (a String[]: runs it, one at a time, without waiting; Answer gets what it prints).
+''' Folder() is where its script is, for files beside it; OpenSettings() opens its settings window.
 ''' OnDesktop(window) puts a window of the toy's own on the desktop like its first one (call it before it is shown).
 ''' A toy that moves about by itself also has X, Y (its
 ''' window's place), MoveTo(x, y), Room() (its screen without the panels: x, y, w, h), Pointer() (x, y), Dragged() (you
@@ -60,6 +63,8 @@ Use ":westwood/gb.scripter:", "gb.highlight", "gb.gtk3", "gb.form", "gb.desktop"
 
 Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
 Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+Extern open_(sPath As String, iFlags As Integer) As Integer In "libc:6" Exec "open"
+Extern dup2(iFrom As Integer, iTo As Integer) As Integer In "libc:6"
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 
 Extern gdk_display_get_default() As Pointer In "libgdk-3:0"
@@ -287,6 +292,7 @@ End
 '' Be a toy: load its script, show it, and count
 Private Sub BeToy()
 
+  Dim iNull As Integer
   Dim sPath As String = ToyPath($sToy)
   Dim hObject, hError As Object
   Dim sWhy As String
@@ -315,6 +321,11 @@ Private Sub BeToy()
   $hLook.Start()
   Try Print "ready"                                     ' its signals work now
   Try Flush
+  iNull = open_("/dev/null", 1)                         ' desktoys reads no more: what a library says there later would fail
+  If iNull >= 0 Then
+    dup2(iNull, 1)
+    dup2(iNull, 2)
+  Endif
 
 End
 
@@ -444,7 +455,7 @@ Private Sub ToyDirs() As String[]
 
 End
 
-Private Sub ToyPath(sName As String) As String
+Public Sub ToyPath(sName As String) As String
 
   Dim sDir As String
 
@@ -688,6 +699,7 @@ End
 Private Sub Themed(sMode As String)
 
   If Env["DESKTOYS_MODE"] = sMode Then Return
+  If $hToy Then $hToy.Ask("Stop")
   SetTheme(sMode)
   Restart()
 
@@ -1085,6 +1097,16 @@ Class Toy
     hWindow.SkipTaskbar = True
     hWindow.Stacking = Window.Below
     MMain.MakeDock(hWindow.Handle)
+  End
+
+  '' The folder the toy's script is in, for other files beside it
+  Public Function Folder() As String
+    Return File.Dir(MMain.ToyPath(Name))
+  End
+
+  '' Its settings window, as in its menu
+  Public Sub OpenSettings()
+    MMain.OpenSettings(Name)
   End
 
   Public Sub Redraw()

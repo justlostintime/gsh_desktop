@@ -18,6 +18,9 @@ gambas3-gb-util-web (>= 3.22)
 gambas3-gb-inotify (>= 3.22)
 gambas3-gb-pcre (>= 3.22)
 gambas3-gb-highlight (>= 3.22)
+gambas3-gb-media (>= 3.22)
+gstreamer1.0-plugins-good
+gstreamer1.0-libav
 x11-xserver-utils
 xinput
 mesa-utils

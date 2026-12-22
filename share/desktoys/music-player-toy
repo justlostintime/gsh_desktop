@@ -1,11 +1,22 @@
-'' music-player: a round dial for the music that plays: song, artist, how far it is, and buttons.
-''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock. It works with every
-''' player that has the desktop's media controls (MPRIS: Rhythmbox, Celluloid, VLC, Spotify, Firefox...): the one that
-''' plays, else the one that played last. Click the buttons for the song before, play or pause, and the next one. The
-''' ring is how far the song is. The album's cover is behind it when the player has it as a file; nothing is fetched
-''' from the Internet. The players are asked every 2 seconds, every 5 while nothing plays (busctl).
+'' music-player: finds and plays your music; a round dial with the song, artist, how far it is, and buttons.
+''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock. A click on the
+''' magnifying glass (or anywhere on the dial while there is no music) opens Find Music: type a part of a song, an
+''' artist or an album. A click on a song plays it and then the rest of its album; a click on an album or an artist
+''' plays all of it; Shuffle plays all that is found, or everything when nothing is typed, in random order. The toy
+''' plays it itself (gb.media); the music ends when the toy is removed. It looks in your Music folder, or in the
+''' folders chosen in its settings, as many as you like, and in the folders in them. The list of songs is kept in
+''' ~/.cache/gsh-desktop/music-index (made by the script music-index beside this file).
+'''
+''' It also shows and steers every player with the desktop's media controls (MPRIS: Rhythmbox, Celluloid, VLC,
+''' Spotify, Firefox...): the one that plays, else the one that played last. Only one plays at a time: a song from
+''' here pauses the other player, and this one pauses when another begins. Click the buttons for the song before,
+''' play or pause, and the next one. The ring is how far the song is; a click on it goes there (in the toy's own
+''' songs). The album's cover is behind it when there is one in the song, beside it, or from the player as a file;
+''' nothing is fetched from the Internet. The players are asked every 2 seconds, every 5 while nothing plays
+''' (busctl).
 '
 ' toy-option: Size | number | 220 | Width | 140, 500, pixels
+' toy-option: Folders | folders | music | Music folders
 ' toy-option: Cover | tick | yes | The album's cover behind the song
 ' toy-option: Time | tick | yes | The time, and how long the song is
 ' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
@@ -41,6 +52,34 @@ Private $sCover As String                               ' the cover's file
 Private $hCover As Image                                ' that, as large as the plate
 Private $iCover As Integer                              ' the width it was made for
 
+Private $bOwn As Boolean                                ' the toy's own song is shown, not a player's
+Private $hSong As Object                                ' it plays that: a MediaPlayer
+Private $aQueue As New String[]                         ' its songs, lines of the index
+Private $iAt As Integer                                 ' the one now
+Private $iFailed As Integer                             ' so many could not be played, one after the other
+Private $fGoTo As Float                                 ' begin the song so far in (after a new start of the toy)
+Private $hNext As Timer                                 ' the next song, once the event that asked for it is over
+Private $iStep As Integer                               ' how many songs on
+Private $aPlaying As New String[]                       ' the players that played when they were asked last
+Private $hArt As Process                                ' finds the song's cover
+Private $sArt As String                                 ' the file it writes
+Private $iArt As Integer
+
+Private $hFind As Window                                ' Find Music
+Private $hTyped As TextBox
+Private $hList As GridView
+Private $hSays As Label
+Private $hMix As Button
+Private $hSoon As Timer                                 ' a moment after the last letter
+Private $hReader As Process                             ' music-index
+Private $sRead As String
+Private $sFolders As String                             ' the folders it was started for
+Private $aSongs As New String[]                         ' the index
+Private $aRows As New Object[]                          ' what is found, each: kind, text, more, still more, numbers of its songs
+Private $aHits As New Integer[]                         ' all the songs found, for Shuffle
+Private $fChosen As Float                               ' when a row was chosen last, and which
+Private $iChosen As Integer
+
 Private $bBusy As Boolean                               ' the players are being asked
 Private $sDo As String                                  ' a button's method, for the moment that is over
 Private $iTicks As Integer
@@ -49,6 +88,17 @@ Public Sub Start(hHost As Object)
 
   $hHost = hHost
   Changed()
+  GoOn()
+
+End
+
+'' Taken off the desktop, or started again for another colour mode: then the song goes on
+Public Sub Stop()
+
+  If $hFind Then $hFind.Close()
+  If Not $hSong Then Return
+  If $sState = "Playing" And If $bOwn Then File.Save(KeptPath(), CStr(CFloat(Now)) & "\n" & CStr($iAt) & "\n" & CStr(OwnPlace()) & "\n" & $aQueue.Join("\n"))
+  EndSong()
 
 End
 
@@ -81,6 +131,7 @@ Public Sub Changed()
   $hHost.Redraw()
   $iTicks = 0
   Tick()
+  If $hFind And If Folders().Join("|") <> $sFolders Then ReadFolders()
 
 End
 
@@ -91,6 +142,7 @@ Public Sub Tick()
 
   Dim iEvery As Integer = 5
 
+  If $bOwn Then LookAtSong()
   If $sState = "Playing" Then
     iEvery = 2
     $hHost.Redraw()
@@ -108,7 +160,7 @@ Private Sub AskPlayers()
 
   If $bBusy Then Return
   $bBusy = True
-  If $sDo And If $sName Then sTell = "timeout 2 busctl --user call \"$1\" " & Player & " " & $sDo & "; sleep 0.2; "
+  If $sDo And If $sName And If Not $bOwn Then sTell = "timeout 2 busctl --user call \"$1\" " & Player & " " & $sDo & "; sleep 0.2; "
   $sDo = ""
   $hHost.Run(["sh", "-c", sTell & "for n in $(busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ListNames | grep -o 'org\\.mpris\\.MediaPlayer2\\.[^\"]*'); do echo \"$n\"; timeout 2 busctl --user --json=short call \"$n\" /org/mpris/MediaPlayer2 org.freedesktop.DBus.Properties GetAll s org.mpris.MediaPlayer2.Player || echo; done", "sh", $sName])
 
@@ -120,6 +172,8 @@ Public Sub Answer(sAnswer As String)
   Dim aLine As String[] = Split(sAnswer, "\n")
   Dim i, iBest, iRank, iMost As Integer
   Dim sState As String
+  Dim aPlaying As New String[]
+  Dim bAnother As Boolean
 
   $bBusy = False
   iBest = -1
@@ -129,6 +183,8 @@ Public Sub Answer(sAnswer As String)
     iRank = 1                                           ' the one that plays, else the one shown, else one with a song
     If sState = "Playing" Then
       iRank = 6
+      aPlaying.Add(aLine[i])
+      If Not $aPlaying.Exist(aLine[i]) Then bAnother = True
     Else If sState = "Paused" Then
       iRank = 2
     Endif
@@ -138,7 +194,15 @@ Public Sub Answer(sAnswer As String)
       iBest = i
     Endif
   Next
-  If iBest < 0 Then
+  $aPlaying = aPlaying
+  If bAnother And If $bOwn Then                         ' another player began: this one makes room
+    If $sState = "Playing" Then $hSong.Pause()
+    $bOwn = False
+  Endif
+  If iBest < 0 And If $aQueue.Count Then $bOwn = True   ' that one is gone: back to our song
+  If $bOwn Then
+    LookAtSong()
+  Else If iBest < 0 Then
     $sName = ""
     $sState = ""
   Else
@@ -266,7 +330,41 @@ Public Sub Click()
   Dim fX As Float = (aPoint[0] - $hHost.X()) / fR - 1   ' from the middle, the edge is 1
   Dim fY As Float = (aPoint[1] - $hHost.Y()) / fR - 1
 
-  If Not $sName Or If Abs(fY - 0.36) > 0.18 Or If Abs(fX) > 0.52 Then Return
+  Dim fPart As Float
+
+  If Not $sName Then
+    If Hyp(fX, fY) < 1 Then FindMusic()
+    Return
+  Endif
+  If $bOwn And If Hyp(fX, fY) > 0.77 And If Hyp(fX, fY) < 0.97 Then   ' on the ring: to that part of the song
+    fPart = Atan2(fY, fX) / Pi - 0.75                   ' from the lower left, over the top
+    If fPart < -0.25 Then fPart += 2
+    If fPart <= 1.5 And If $fLong > 0 Then
+      $hSong.Position = $fLong * Max(0, fPart) / 1.5
+      LookAtSong()
+      $hHost.Redraw()
+    Endif
+    Return
+  Endif
+  If Abs(fY - 0.36) > 0.18 Then Return
+  If fX > 0.5 And If fX < 0.77 Then FindMusic()
+  If Abs(fX) > 0.5 Then Return
+  If $bOwn Then
+    If fX < -0.18 Then
+      StepBy(-1)
+    Else If fX > 0.18 Then
+      StepBy(1)
+    Else If $sState = "Playing" Then
+      $hSong.Pause()
+      $sState = "Paused"
+    Else
+      QuietOthers()
+      $hSong.Play()
+      $sState = "Playing"
+    Endif
+    $hHost.Redraw()
+    Return
+  Endif
   If fX < -0.18 Then
     $sDo = "Previous"
   Else If fX > 0.18 Then
@@ -285,6 +383,664 @@ Public Sub Click()
   AskPlayers()
 
 End
+
+' ---------------------------------------------------------------- the toy's own songs
+
+'' Play these songs (lines of the index), from this one on
+Private Sub PlaySongs(aSongs As String[], iAt As Integer)
+
+  $aQueue = aSongs
+  $iAt = iAt
+  $iFailed = 0
+  $bOwn = True
+  QuietOthers()
+  PlayIt()
+
+End
+
+Private Sub PlayIt()
+
+  EndSong()
+  If Not Component.IsLoaded("gb.media") Then
+    Try Component.Load("gb.media")
+    If Error Then
+      $aQueue.Clear()
+      $bOwn = False
+      $sName = ""
+      Exec ["notify-send", "-i", "dialog-error", "The song cannot be played", "The package gambas3-gb-media is missing. Install it, then remove the Music player toy and install it again."]
+      Return
+    Endif
+  Endif
+  ShowSong()
+  $hSong = Object.New("MediaPlayer")
+  Object.Attach($hSong, Me, "Song")
+  $hSong.URL = "file://" & ToUrl(Split($aQueue[$iAt], "\t")[0])
+  $hSong.Play()
+  FindCover()
+
+Catch
+  NotPlayed(Error.Text)
+
+End
+
+'' Its title and artist on the dial
+Private Sub ShowSong()
+
+  Dim aField As String[] = Split($aQueue[$iAt], "\t")
+
+  $sName = "own"
+  $sState = "Playing"
+  $sSong = aField[2]
+  $sArtist = aField[3]
+  If Not $sArtist Then $sArtist = aField[4]
+  $fLong = 0
+  $fAt = 0
+  $fAsked = Timer
+  $sCover = ""
+  $iCover = 0
+  $hHost.Redraw()
+
+End
+
+Private Sub EndSong()
+
+  If Not $hSong Then Return
+  Object.Detach($hSong)
+  Try $hSong.Close()
+  $hSong = Null
+
+End
+
+'' How far it is, from the player
+Private Sub LookAtSong()
+
+  If Not $hSong Then Return
+  $sName = "own"
+  $sSong = Split($aQueue[$iAt], "\t")[2]
+  $sArtist = Split($aQueue[$iAt], "\t")[3]
+  If Not $sArtist Then $sArtist = Split($aQueue[$iAt], "\t")[4]
+  If $hSong.State = 4 Then                              ' Media.Playing
+    $sState = "Playing"
+  Else If $hSong.State = 3 Then
+    $sState = "Paused"
+  Else If $sState = "Playing" And If Not $hNext Then     ' it broke off
+    NotPlayed("it broke off")
+    Return
+  Endif
+  $fLong = $hSong.Duration
+  $fAt = $hSong.Position
+  $fAsked = Timer
+  If $fLong > 0 Then
+    $iFailed = 0                                        ' it does play
+    If $fGoTo > 0 Then
+      $hSong.Position = Min($fGoTo, $fLong)
+      $fAt = $fGoTo
+      $fGoTo = 0
+    Endif
+  Endif
+  If $sArt And If Exist($sArt) And If Not $hArt And If $sCover <> $sArt Then
+    $sCover = $sArt
+    $iCover = 0
+  Endif
+
+End
+
+Private Sub OwnPlace() As Float
+
+  Dim fAt As Float
+
+  Try fAt = $hSong.Position
+  Return fAt
+
+End
+
+Public Sub Song_End()
+
+  StepBy(1)
+
+End
+
+'' On to the next; none of them plays: say so
+Private Sub NotPlayed(sWhy As String)
+
+  $hHost.Problem("cannot play " & Split($aQueue[$iAt], "\t")[0] & ": " & sWhy)
+  Inc $iFailed
+  If $iFailed >= Min(5, $aQueue.Count) Then
+    Exec ["notify-send", "-i", "dialog-error", "The song cannot be played", File.Name(Split($aQueue[$iAt], "\t")[0])]
+    $iStep = $aQueue.Count
+  Else
+    $iStep = 1
+  Endif
+  NextSoon()
+
+End
+
+'' So many songs on; back: first to the song's own beginning
+Private Sub StepBy(iStep As Integer)
+
+  If iStep < 0 And If $hSong And If OwnPlace() > 4 Or $iAt = 0 Then
+    $hSong.Position = 0
+    LookAtSong()
+    Return
+  Endif
+  $iStep = iStep
+  NextSoon()
+
+End
+
+Private Sub NextSoon()
+
+  $hNext = New Timer As "Next"
+  $hNext.Delay = 20
+  $hNext.Start()
+
+End
+
+Public Sub Next_Timer()
+
+  $hNext.Stop()
+  $hNext = Null
+  $iAt += $iStep
+  If $iAt >= 0 And If $iAt <= $aQueue.Max Then
+    PlayIt()
+    Return
+  Endif
+  EndSong()                                             ' that was the last one
+  $aQueue.Clear()
+  $bOwn = False
+  $sName = ""
+  $sState = ""
+  $hHost.Redraw()
+
+End
+
+'' Pause every other player that plays
+Private Sub QuietOthers()
+
+  Exec ["sh", "-c", "for n in $(busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ListNames | grep -o 'org\\.mpris\\.MediaPlayer2\\.[^\"]*'); do timeout 2 busctl --user get-property $n " & Player & " PlaybackStatus | grep -q Playing && timeout 2 busctl --user call $n " & Player & " Pause; done > /dev/null 2>&1"]
+
+End
+
+Private Sub RunPath(sName As String) As String
+
+  If Env["XDG_RUNTIME_DIR"] Then Return Env["XDG_RUNTIME_DIR"] &/ sName
+  Return "/tmp" &/ User.Name & "-" & sName
+
+End
+
+Private Sub KeptPath() As String
+
+  Return RunPath("desktoys-music-player.kept")
+
+End
+
+'' The toy was started again a moment ago while it played: on with the song
+Private Sub GoOn()
+
+  Dim aLine As String[]
+  Dim fWhen As Float
+
+  If Not Exist(KeptPath()) Then Return
+  aLine = Split(File.Load(KeptPath()), "\n")
+  Kill KeptPath()
+  If aLine.Count < 4 Then Return
+  fWhen = CFloat(aLine[0])
+  If Abs(CFloat(Now) - fWhen) * 86400 > 20 Then Return
+  $fGoTo = CFloat(aLine[2])
+  PlaySongs(aLine.Copy(3), CInt(aLine[1]))
+
+End
+
+Private Sub FindCover()
+
+  If $hArt Then Try $hArt.Kill()
+  Try Kill $sArt
+  Inc $iArt
+  $sArt = RunPath("desktoys-music-player.cover" & CStr($iArt Mod 10))
+  Try Kill $sArt
+  $hArt = Exec ["gsh", "-u", "--", $hHost.Folder() &/ "music-index", "--cover", Split($aQueue[$iAt], "\t")[0], $sArt] As "Art"
+
+End
+
+Public Sub Art_Kill()
+
+  If Last = $hArt Then $hArt = Null
+
+End
+
+'' A file's name as an address
+Private Sub ToUrl(sPath As String) As String
+
+  Dim i As Integer
+  Dim sOne, sAll As String
+
+  For i = 1 To Len(sPath)
+    sOne = Mid(sPath, i, 1)
+    If InStr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_./", sOne) Then
+      sAll &= sOne
+    Else
+      sAll &= "%" & Hex$(Asc(sOne), 2)
+    Endif
+  Next
+  Return sAll
+
+End
+
+' ---------------------------------------------------------------- Find Music
+
+Private Sub FindMusic()
+
+  Dim aRoom As Integer[] = $hHost.Room()
+  Dim hColumn, hRow As Panel
+  Dim hButton As Button
+  Dim iX, iY As Integer
+
+  If $hFind Then
+    $hFind.Activate()
+    $hTyped.SetFocus()
+    Return
+  Endif
+  $hFind = New Window As "Find"
+  $hFind.Title = "Find Music"
+  $hFind.Arrangement = Arrange.Fill
+  $hFind.Resize(600, 480)
+  hColumn = New Panel($hFind)
+  hColumn.Arrangement = Arrange.Vertical
+  hColumn.Padding = 12
+  hColumn.Margin = True
+  hColumn.Spacing = True
+  $hTyped = New TextBox(hColumn) As "Typed"
+  $hTyped.Height = 32
+  $hTyped.Placeholder = "A song, an artist or an album"
+  $hList = New GridView(hColumn) As "Found"
+  $hList.Expand = True
+  $hList.Mode = Select.Single
+  $hList.Header = GridView.None
+  $hList.Grid = False
+  $hList.ScrollBar = Scroll.Vertical
+  $hList.Columns.Count = 3
+  $hList.Columns[0].Width = 260
+  $hList.Columns[1].Width = 150
+  $hList.Columns[2].Expand = True
+  hRow = New Panel(hColumn)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 32
+  $hSays = New Label(hRow)
+  $hSays.Expand = True
+  $hMix = New Button(hRow) As "Mix"
+  $hMix.Text = "Shuffle"
+  $hMix.Tooltip = "Play what is found in random order; with nothing typed, all your songs"
+  $hMix.Width = 110
+  $hMix.Foreground = Color.ButtonForeground
+  hButton = New Button(hRow) As "Where"
+  hButton.Text = "Folders..."
+  hButton.Width = 110
+  hButton.Foreground = Color.ButtonForeground
+  hButton = New Button(hRow) As "FindClose"
+  hButton.Text = "Close"
+  hButton.Width = 110
+  hButton.Foreground = Color.ButtonForeground
+  hButton.Cancel = True                                 ' Escape
+  iX = Max(aRoom[0], Min($hHost.X() - 620, aRoom[0] + aRoom[2] - 600))
+  If $hHost.X() - 620 < aRoom[0] Then iX = Min($hHost.X() + CInt($hHost.Setting("Size")) + 20, aRoom[0] + aRoom[2] - 600)
+  iY = Max(aRoom[1] + 30, Min($hHost.Y(), aRoom[1] + aRoom[3] - 490))
+  $hFind.Move(iX, iY)
+  LoadIndex()
+  $hFind.Show()
+  $hFind.Activate()
+  $hTyped.SetFocus()
+  ReadFolders()
+
+End
+
+Public Sub FindClose_Click()
+
+  $hFind.Close()
+
+End
+
+Public Sub Find_Close()
+
+  If $hReader Then Try $hReader.Kill()
+  $hReader = Null
+  $hFind = Null
+  $aSongs = New String[]
+  $aRows = New Object[]
+
+End
+
+'' Shuffle: everything found, in random order
+Public Sub Mix_Click()
+
+  Dim aPlay As New String[]
+  Dim i As Integer
+
+  Search()                                              ' (the last letters may be younger than the list)
+  If $aHits.Count = 0 Then Return
+  For Each i In $aHits
+    aPlay.Add($aSongs[i])
+  Next
+  Randomize
+  aPlay.Shuffle()
+  PlaySongs(aPlay, 0)
+
+End
+
+Public Sub Where_Click()
+
+  $hHost.OpenSettings()
+
+End
+
+'' The folders to look in
+Private Sub Folders() As String[]
+
+  Dim sSet As String = $hHost.Setting("Folders")
+  Dim sLine As String
+
+  If sSet <> "music" Then Return Split(sSet, "|", "", True)
+  Try sLine = File.Load(User.Home &/ ".config/user-dirs.dirs")
+  For Each sLine In Split(sLine, "\n")
+    If sLine Begins "XDG_MUSIC_DIR=" Then Return [Replace(Replace(Mid(sLine, 15), "\"", ""), "$HOME", User.Home)]
+  Next
+  Return [User.Home &/ "Music"]
+
+End
+
+Private Sub IndexPath() As String
+
+  Return User.Home &/ ".cache/gsh-desktop/music-index"
+
+End
+
+'' Look through the folders again, beside; what was known is there to search meanwhile
+Private Sub ReadFolders()
+
+  Dim aCmd As String[] = ["gsh", "-u", "--", $hHost.Folder() &/ "music-index", IndexPath()]
+
+  If $hReader Then Try $hReader.Kill()
+  $sFolders = Folders().Join("|")
+  aCmd.Insert(Folders())
+  $sRead = ""
+  $hReader = Exec aCmd For Read As "Reader"
+  Say()
+
+End
+
+Public Sub Reader_Read()
+
+  Dim sText As String
+
+  sText = Read #Last, -65536
+  If Last <> $hReader Then Return
+  If Not $sRead Then LoadIndex()                        ' the first time: the names are there already
+  $sRead = Split(Trim(sText), "\n")[0]
+  Say()
+
+End
+
+Public Sub Reader_Kill()
+
+  If Last <> $hReader Then Return
+  $hReader = Null
+  LoadIndex()
+
+End
+
+Private Sub LoadIndex()
+
+  $aSongs = New String[]
+  If Exist(IndexPath()) Then $aSongs = Split(File.Load(IndexPath()), "\n", "", True)
+  Search()
+
+End
+
+Public Sub Typed_Change()
+
+  $hSoon = New Timer As "Soon"
+  $hSoon.Delay = 150
+  $hSoon.Start()
+
+End
+
+Public Sub Soon_Timer()
+
+  $hSoon.Stop()
+  If $hFind Then Search()
+
+End
+
+'' Down: into the list
+Public Sub Typed_KeyPress()
+
+  If Key.Code <> Key.Down Or If $aRows.Count = 0 Then Return
+  $hList.SetFocus()
+  $hList.Row = 0
+  Stop Event
+
+End
+
+'' Enter: the first one found
+Public Sub Typed_Activate()
+
+  Search()
+  If $aRows.Count Then PlayRow(0)
+
+End
+
+'' Small letters without accents and apostrophes, as in the index
+Private Sub PlainText(sText As String) As String
+
+  Dim sPair As String
+  Dim i As Integer
+
+  sText = Replace(Replace(String.LCase(sText), "'", ""), "’", "")
+  If String.Len(sText) = Len(sText) Then Return sText
+  For Each sPair In ["aàáâãäåā", "cçćč", "eèéêëēę", "iìíîïī", "nñńň", "oòóôõöøō", "uùúûüū", "yýÿ", "sśš", "zźżž", "lł"]
+    For i = 2 To String.Len(sPair)
+      sText = Replace(sText, String.Mid(sPair, i, 1), Left(sPair))
+    Next
+  Next
+  Return sText
+
+End
+
+Private Sub HasAll(sText As String, aWord As String[]) As Boolean
+
+  Dim sWord As String
+
+  For Each sWord In aWord
+    If InStr(sText, sWord) = 0 Then Return False
+  Next
+  Return True
+
+End
+
+'' The songs with every word that is typed, and the artists and albums they make
+Private Sub Search()
+
+  Dim aWord As String[] = Split(PlainText(Trim($hTyped.Text)), " ", "", True)
+  Dim bAll As Boolean = aWord.Count = 0
+  Dim cArtists, cAlbums As New Collection
+  Dim aFirst, aSecond, aRow As New Object[]
+  Dim aField As String[]
+  Dim aRowOne As Variant[]
+  Dim aSet As Integer[]
+  Dim sBy, sKey As String
+  Dim i As Integer
+
+  $aHits = New Integer[]
+  For i = 0 To $aSongs.Max
+    If Not bAll Then
+      If Not HasAll(Mid($aSongs[i], RInStr($aSongs[i], "\t") + 1), aWord) Then Continue
+    Endif
+    aField = Split($aSongs[i], "\t")
+    If aField.Count < 8 Then Continue
+    If Not bAll And If Not HasAll(aField[7], aWord) Then Continue   ' (only its folder's name)
+    sBy = aField[5]
+    If Not sBy Then sBy = aField[3]
+    If Not bAll And If sBy And If HasAll(PlainText(sBy), aWord) Then
+      sKey = PlainText(sBy)
+      If Not cArtists.Exist(sKey) Then
+        aSet = New Integer[]
+        cArtists[sKey] = ["artist", sBy, "", "", aSet]
+      Endif
+      cArtists[sKey][4].Add(i)
+    Endif
+    If aField[4] And If bAll Or HasAll(PlainText(aField[4] & " " & sBy), aWord) Then
+      sKey = AlbumKey(aField)
+      If Not cAlbums.Exist(sKey) Then
+        aSet = New Integer[]
+        cAlbums[sKey] = ["album", aField[4], sBy, "", aSet]
+      Endif
+      If cAlbums[sKey][2] <> sBy Then cAlbums[sKey][2] = "Various artists"
+      cAlbums[sKey][4].Add(i)
+    Endif
+    $aHits.Add(i)
+    If aFirst.Count + aSecond.Count > 600 Then Continue
+    aRowOne = ["song", aField[2], aField[3], aField[4], [i]]
+    If bAll Or If HasAll(PlainText(aField[2]), aWord) Then
+      If aFirst.Count < 300 Then aFirst.Add(aRowOne)
+    Else
+      aSecond.Add(aRowOne)
+    Endif
+  Next
+  i = 0
+  For Each aRowOne In cArtists
+    If i >= 6 Then Break
+    aRowOne[3] = HowMany(aRowOne[4].Count)
+    aRow.Add(aRowOne)
+    Inc i
+  Next
+  i = 0
+  For Each aRowOne In cAlbums
+    If i >= 12 And If Not bAll Or i >= 500 Then Break
+    aRowOne[3] = HowMany(aRowOne[4].Count)
+    aRow.Add(aRowOne)
+    Inc i
+  Next
+  If Not bAll Or If aRow.Count = 0 Then
+    aRow.Insert(aFirst)
+    If aFirst.Count < 300 Then aRow.Insert(aSecond)
+  Endif
+  $aRows = aRow
+  $hList.Rows.Count = 0
+  $hList.Rows.Count = $aRows.Count
+  $hList.Rows.Height = 26
+  Say()
+
+End
+
+'' The same album: its name and its artist, or, when that is not said, its folder
+Private Sub AlbumKey(aField As String[]) As String
+
+  If aField[5] Then Return PlainText(aField[4] & "\x01" & aField[5])
+  Return PlainText(aField[4]) & "\x01" & File.Dir(aField[0])
+
+End
+
+Private Sub HowMany(iMany As Integer) As String
+
+  If iMany = 1 Then Return "1 song"
+  Return CStr(iMany) & " songs"
+
+End
+
+'' The line below the list
+Private Sub Say()
+
+  Dim sText As String = HowMany($aSongs.Count)
+
+  If Not $hSays Then Return
+  If $hReader Then
+    If $sRead Then
+      sText &= ", reading " & $sRead & " new ones"
+    Else
+      sText &= ", looking for new ones..."
+    Endif
+  Else If $aSongs.Count = 0 Then
+    sText = "No songs in your music folders. Folders... has them."
+  Else If $aRows.Count = 0 Then
+    sText = "Nothing found in " & sText
+  Endif
+  $hSays.Text = sText
+  $hMix.Visible = $aHits.Count > 1
+
+End
+
+Public Sub Found_Data({Row} As Integer, {Column} As Integer)
+
+  Dim aRowOne As Variant[]
+
+  If {Row} > $aRows.Max Then Return
+  aRowOne = $aRows[{Row}]
+  $hList.Data.Text = aRowOne[{Column} + 1]
+  If aRowOne[0] = "song" Then
+    If {Column} = 0 Then $hList.Data.Text = "      " & aRowOne[1]
+  Else
+    If {Column} = 0 Then $hList.Data.Text = UCase(Left(aRowOne[0])) & Mid(aRowOne[0], 2) & ": " & aRowOne[1]
+    $hList.Data.Font = $hList.Font.Copy()
+    $hList.Data.Font.Bold = True
+  Endif
+  If {Column} Then $hList.Data.Foreground = Color.Merge(Color.TextForeground, Color.TextBackground, 0.35)
+
+End
+
+Public Sub Found_Click()
+
+  If $hList.Row >= 0 Then PlayRow($hList.Row)
+
+End
+
+'' Enter in the list (and the second click of two, which the first has done)
+Public Sub Found_Activate()
+
+  If $hList.Row >= 0 Then PlayRow($hList.Row)
+
+End
+
+'' Play a row: an artist, an album, or a song and what follows it on its album
+Private Sub PlayRow(iRow As Integer)
+
+  Dim aRowOne As Variant[]
+  Dim aPlay As New String[]
+  Dim aField As String[]
+  Dim sKey As String
+  Dim i, iAt, iSong As Integer
+
+  If iRow > $aRows.Max Then Return
+  If iRow = $iChosen And If Timer - $fChosen < 0.8 Then Return
+  $iChosen = iRow
+  $fChosen = Timer
+  aRowOne = $aRows[iRow]
+  If aRowOne[0] <> "song" Then
+    For Each iSong In aRowOne[4]
+      aPlay.Add($aSongs[iSong])
+    Next
+  Else
+    iSong = aRowOne[4][0]
+    aField = Split($aSongs[iSong], "\t")
+    sKey = AlbumKey(aField)
+    If aField[4] Then
+      For i = 0 To $aSongs.Max
+        If i <> iSong Then
+          If InStr($aSongs[i], aField[4]) = 0 Then Continue
+          If AlbumKey(Split($aSongs[i], "\t")) <> sKey Then Continue
+        Else
+          iAt = aPlay.Count
+        Endif
+        aPlay.Add($aSongs[i])
+      Next
+    Else
+      aPlay.Add($aSongs[iSong])
+    Endif
+  Endif
+  PlaySongs(aPlay, iAt)
+
+End
+
+' ---------------------------------------------------------------- how far
 
 '' How far the song is now, in seconds
 Private Sub Place() As Float
@@ -322,7 +1078,8 @@ Public Sub Draw(iW As Integer, iH As Integer)
   Arc(fX, fY, fR * 0.88, fR * 0.07, 1, Color.SetAlpha($iInk, 215))
   If Not $sName Then
     Words("♪", fX - fR * 0.5, fY - fR * 0.45, fR, fR * 0.5, $iDim, Align.Center, fR * 0.4)
-    Words("No music", fX - fR * 0.7, fY + fR * 0.1, fR * 1.4, fR * 0.25, $iDim, Align.Center, fR * 0.16)
+    Words("No music", fX - fR * 0.7, fY + fR * 0.03, fR * 1.4, fR * 0.25, $iDim, Align.Center, fR * 0.16)
+    Glass(fX, fY + fR * 0.42, fR * 0.12)
     Return
   Endif
   If $fLong > 0 Then Arc(fX, fY, fR * 0.88, fR * 0.07, Place() / $fLong, PinkLine)
@@ -339,6 +1096,7 @@ Public Sub Draw(iW As Integer, iH As Integer)
   Skip(fX - fR * 0.36, fY + fR * 0.36, fR * 0.085, -1)
   Skip(fX + fR * 0.36, fY + fR * 0.36, fR * 0.085, 1)
   PlayButton(fX, fY + fR * 0.36, fR * 0.16)
+  Glass(fX + fR * 0.63, fY + fR * 0.36, fR * 0.08)
 
   If $hHost.Setting("Time") Then
     sTime = Clock(Place())
@@ -408,6 +1166,19 @@ Private Sub Skip(fX As Float, fY As Float, fR As Float, iWay As Integer)
   Paint.Fill()
   Paint.Rectangle(fX + iWay * fR * 0.85 - fR * 0.15, fY - fR, fR * 0.3, fR * 2)
   Paint.Fill()
+
+End
+
+'' The magnifying glass
+Private Sub Glass(fX As Float, fY As Float, fR As Float)
+
+  Paint.Ellipse(fX - fR, fY - fR, fR * 1.4, fR * 1.4)
+  Paint.MoveTo(fX + fR * 0.22, fY + fR * 0.22)
+  Paint.LineTo(fX + fR, fY + fR)
+  Paint.LineWidth = Max(1.5, fR * 0.28)
+  Paint.LineCap = Paint.LineCapRound
+  Paint.Background = $iInk
+  Paint.Stroke()
 
 End
 

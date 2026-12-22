@@ -18,6 +18,8 @@ Private $hHost As Object
 Private $cToys As Collection                            ' the toys there are: name -> file
 Private $hBox As Window                                 ' a toy's settings, while they show
 Private $aTexts As New TextBox[]                        ' its settings that are typed; Tag: the key
+Private $hAgain As Timer                                ' makes a toy's window again, with its folders changed
+Private $sAgain As String
 Private $hFront As Timer                                ' brings them to the front, after the main window came there
 
 Public Sub PageName() As String
@@ -233,7 +235,105 @@ Private Sub BuildOption(hParent As Panel, sName As String, aField As String[])
       hText.Text = $hHost.Conf("desktoys")[sKey, sDefault]
       If aMore.Count Then hText.Placeholder = aField[4]
       $aTexts.Add(hText)
+    Case "folders"
+      BuildFolders(hParent, sName, sKey, sText)
   End Select
+
+End
+
+'' A list of folders: a row for each with Remove (not for the only one), and one to add more
+Private Sub BuildFolders(hParent As Panel, sName As String, sKey As String, sText As String)
+
+  Dim aFolders As String[] = Folders(sKey)
+  Dim hRow As Panel
+  Dim hLabel As Label
+  Dim hButton As Button
+  Dim i As Integer
+
+  For i = 0 To aFolders.Count
+    hRow = $hHost.Row(hParent, sText, LabelWidth)
+    sText = ""
+    If i < aFolders.Count Then
+      hLabel = New Label(hRow)
+      hLabel.Expand = True
+      hLabel.Text = Replace("\n" & aFolders[i], "\n" & User.Home & "/", "")
+      If hLabel.Text Begins "\n" Then hLabel.Text = aFolders[i]
+      hLabel.Tooltip = aFolders[i]
+      If aFolders.Count = 1 Then Continue
+      hButton = New Button(hRow) As "FolderOut"
+      hButton.Text = "Remove"
+      hButton.Tag = [sName, sKey, aFolders[i]]
+    Else
+      hButton = New Button(hRow) As "FolderIn"
+      hButton.Text = "Add a Folder..."
+      hButton.Tag = [sName, sKey]
+    Endif
+    hButton.Width = 130
+    hButton.Foreground = Color.ButtonForeground
+  Next
+
+End
+
+Private Sub Folders(sKey As String) As String[]
+
+  Dim sSet As String = $hHost.Conf("desktoys")[sKey, "music"]
+  Dim sLine As String
+
+  If sSet <> "music" Then Return Split(sSet, "|", "", True)
+  Try sLine = File.Load(User.Home &/ ".config/user-dirs.dirs")
+  For Each sLine In Split(sLine, "\n")
+    If sLine Begins "XDG_MUSIC_DIR=" Then Return [Replace(Replace(Mid(sLine, 15), "\"", ""), "$HOME", User.Home)]
+  Next
+  Return [User.Home &/ "Music"]
+
+End
+
+Public Sub FolderIn_Click()
+
+  Dim aTag As String[] = Last.Tag
+  Dim aFolders As String[] = Folders(aTag[1])
+  Dim sPath As String
+
+  Dialog.Title = "Add a folder"
+  Dialog.Path = File.Dir(aFolders[aFolders.Max])
+  If Dialog.SelectDirectory() Then Return               ' (True: cancelled)
+  sPath = Dialog.Path
+  If sPath <> "/" And If sPath Ends "/" Then sPath = Left(sPath, -1)
+  If aFolders.Exist(sPath) Then Return
+  aFolders.Add(sPath)
+  KeepFolders(aTag, aFolders)
+
+End
+
+Public Sub FolderOut_Click()
+
+  Dim aTag As String[] = Last.Tag
+  Dim aFolders As String[] = Folders(aTag[1])
+
+  If aFolders.Exist(aTag[2]) Then aFolders.Remove(aFolders.Find(aTag[2]))
+  KeepFolders(aTag, aFolders)
+
+End
+
+'' Saved, and the window made again a moment later (the clicked button is in it)
+Private Sub KeepFolders(aTag As String[], aFolders As String[])
+
+  Dim hConf As Settings = $hHost.Conf("desktoys")
+
+  hConf[aTag[1]] = aFolders.Join("|")
+  hConf.Save()
+  $hHost.Tell("desktoys", "USR2")
+  $sAgain = aTag[0]
+  $hAgain = New Timer As "Again"
+  $hAgain.Delay = 50
+  $hAgain.Start()
+
+End
+
+Public Sub Again_Timer()
+
+  $hAgain.Stop()
+  ShowSettings($sAgain)
 
 End
 
