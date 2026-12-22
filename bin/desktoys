@@ -38,6 +38,7 @@
 ''' What a toy gets as hHost: Name, Setting(key) (its value, or the default of the toy-option line), Save(key, value),
 ''' Resize(w, h), Redraw(), Every(ms), Dark() (the desktop's colour mode is not light), Problem(text) (the log),
 ''' Run(command) (a String[]: runs it, one at a time, without waiting; Answer gets what it prints).
+''' OnDesktop(window) puts a window of the toy's own on the desktop like its first one (call it before it is shown).
 ''' A toy that moves about by itself also has X, Y (its
 ''' window's place), MoveTo(x, y), Room() (its screen without the panels: x, y, w, h), Pointer() (x, y), Dragged() (you
 ''' hold it: it must not move). Its kept place is where you put it down last.
@@ -1074,6 +1075,16 @@ Class Toy
     Try $sRun &= Read #Last, -65536                      ' what it said just before it ended
     $hRun = Null
     If $hWin Then Ask("Answer")
+  End
+
+  '' Another window of the toy's own: above the desktop's icons, below the programs, as its first one
+  Public Sub OnDesktop(hWindow As Window)
+    hWindow.Border = False
+    hWindow.Transparent = True
+    hWindow.TakeFocus = False
+    hWindow.SkipTaskbar = True
+    hWindow.Stacking = Window.Below
+    MMain.MakeDock(hWindow.Handle)
   End
 
   Public Sub Redraw()

@@ -1,0 +1,627 @@
+'' sticky-notes: a pad of notes; a click on it gives you a new one to write on and leave anywhere on your desktop.
+''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings). Click the pad for a new note. Click a note to write
+''' on it; Escape, or a click anywhere else, ends that. Drag a note to move it, drag its lower right corner to make it
+''' larger or smaller. A right click on it has its colour and Delete Note (to the Trash). A note left empty goes away.
+''' Each note is a text file in ~/.gshdesktop/notes; the file places there has where each note is, its size and colour.
+''' Removing the toy keeps the notes: they are back when it is installed again.
+'
+' toy-option: Colour | choice | yellow | New notes are | yellow=Yellow, pink=Pink, green=Green, blue=Blue, purple=Purple
+' toy-option: Letters | number | 12 | Letters | 7, 40, points
+' toy-option: Size | number | 90 | The pad's width | 60, 250, pixels
+' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
+' toy-option: SeeThrough | number | 8 | Background see-through | 0, 100, percent (100: none)
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.desktop", "gb.desktop.x11"
+
+Private Const ColourNames As String = "yellow,pink,green,blue,purple"
+Private Const Grip As Integer = 22                      ' the corner that changes a note's size
+Private Const SmallW As Integer = 110
+Private Const SmallH As Integer = 70
+
+Private $hHost As Object
+Private $sDir As String
+Private $iSee As Integer
+Private $bDark As Boolean
+Private $iLetters As Integer
+Private $cNotes As New Collection                       ' name -> a Collection: name, x, y, w, h, colour, text, win, area
+Private $aNoPlace As New String[]                       ' notes whose place is not known (back from the Trash)
+Private $aGrab As Integer[]                             ' dragged: the pointer, the note's place and size at the start
+Private $bSizing As Boolean
+Private $bMoved As Boolean
+
+Private $sWriting As String                             ' the note that is written on
+Private $hPaper As Window                               ' over it, an ordinary window, which gets the keys
+Private $hText As TextArea
+Private $hFront As Timer
+Private $hKeep As Timer                                 ' keeps the text a second after the last key
+Private $bEnd As Boolean                                ' at Escape: whatever window has the keys
+Private $bHadKeys As Boolean                            ' it has been the active window
+Private $hDone As Timer                                 ' looks if the writing is over
+
+Public Sub Start(hHost As Object)
+
+  Dim sFile, sLine As String
+  Dim cPlaces As New Collection
+  Dim aPlace As String[]
+  Dim iAt As Integer
+
+  $hHost = hHost
+  $sDir = User.Home &/ ".gshdesktop/notes"
+  If Not IsDir($sDir) Then
+    Mkdir $sDir
+    Chmod $sDir To "rwx------"
+  Endif
+  $hFront = New Timer As "Front"
+  $hFront.Delay = 250
+  $hKeep = New Timer As "Keep"
+  $hKeep.Delay = 1000
+  $hDone = New Timer As "Done"
+  $hDone.Delay = 200
+  Look()
+  If Exist($sDir &/ "places") Then
+    For Each sLine In Split(File.Load($sDir &/ "places"), "\n", "", True)
+      iAt = InStr(sLine, "=")
+      If iAt Then cPlaces[Left(sLine, iAt - 1)] = Split(Mid(sLine, iAt + 1), ",")
+    Next
+  Endif
+  For Each sFile In Dir($sDir, "*.txt", gb.File).Sort()
+    aPlace = cPlaces[File.BaseName(sFile)]
+    If Not aPlace Or If aPlace.Count < 5 Then
+      $aNoPlace.Add(File.BaseName(sFile))               ' beside the pad, once that is in its own place
+    Else
+      AddNote(File.BaseName(sFile), aPlace, File.Load($sDir &/ sFile))
+    Endif
+  Next
+  $hHost.Every(500)
+
+End
+
+Public Sub Changed()
+
+  Dim cNote As Collection
+
+  Look()
+  For Each cNote In $cNotes
+    cNote["area"].Refresh()
+  Next
+
+End
+
+Private Sub Look()
+
+  Dim iSize As Integer = Max(60, Min(250, $hHost.Setting("Size")))
+
+  $iSee = Max(0, Min(100, $hHost.Setting("SeeThrough")))
+  $iLetters = Max(7, Min(40, $hHost.Setting("Letters")))
+  Select Case $hHost.Setting("Colours")
+    Case "dark"
+      $bDark = True
+    Case "light"
+      $bDark = False
+    Case Else
+      $bDark = $hHost.Dark()
+  End Select
+  $hHost.Resize(iSize, iSize)
+  $hHost.Redraw()
+
+End
+
+Public Sub Stop()
+
+  Dim cNote As Collection
+
+  EndWriting()
+  For Each cNote In $cNotes
+    cNote["win"].Delete()
+  Next
+  $cNotes.Clear()
+
+End
+
+'' Every 10 seconds: a note whose screen is gone comes to the first one; it goes back when the screen is there again
+Public Sub Tick()
+
+  Dim cNote As Collection
+  Dim sName As String
+
+  If $aGrab Then Return
+  $hHost.Every(10000)
+  If $aNoPlace.Count Then
+    For Each sName In $aNoPlace
+      AddNote(sName, NewPlace(), File.Load($sDir &/ sName & ".txt"))
+    Next
+    $aNoPlace.Clear()
+    SavePlaces()
+  Endif
+  For Each cNote In $cNotes
+    PutNote(cNote)
+  Next
+
+End
+
+'' The pad was clicked
+Public Sub Click()
+
+  Dim sName As String = Format$(Now, "yyyy-mm-dd hh.nn.ss")
+
+  If $cNotes.Exist(sName) Then Return                   ' (two clicks in a second)
+  EndWriting()
+  AddNote(sName, NewPlace(), "")
+  SavePlaces()
+  Write(sName)
+
+End
+
+' ---------------------------------------------------------------- the notes
+
+'' A place for a new note: beside the pad, each a little lower than the last
+Private Sub NewPlace() As String[]
+
+  Dim aRoom As Integer[] = $hHost.Room()
+  Dim cNote As Collection
+  Dim iX As Integer = $hHost.X() - 240
+  Dim iY As Integer = $hHost.Y()
+  Dim bTaken As Boolean
+
+  If iX < aRoom[0] Then iX = $hHost.X() + 20 + Max(60, Min(250, $hHost.Setting("Size")))
+  iY = Max(aRoom[1], Min(iY, aRoom[1] + aRoom[3] - 180))
+  Do
+    bTaken = False
+    For Each cNote In $cNotes
+      If Abs(cNote["x"] - iX) < 20 And Abs(cNote["y"] - iY) < 20 Then bTaken = True
+    Next
+    If Not bTaken Then Break
+    iX -= 30
+    iY += 30
+    If iX < aRoom[0] Or If iY + 180 > aRoom[1] + aRoom[3] Then Break
+  Loop
+  iX = Max(aRoom[0], iX)
+  iY = Max(aRoom[1], Min(iY, aRoom[1] + aRoom[3] - 180))
+  Return [CStr(iX), CStr(iY), "220", "180", $hHost.Setting("Colour")]
+
+End
+
+Private Sub AddNote(sName As String, aPlace As String[], sText As String)
+
+  Dim cNote As New Collection
+  Dim hWin As Window
+  Dim hArea As DrawingArea
+
+  cNote["name"] = sName
+  cNote["x"] = CInt(aPlace[0])
+  cNote["y"] = CInt(aPlace[1])
+  cNote["w"] = Max(SmallW, CInt(aPlace[2]))
+  cNote["h"] = Max(SmallH, CInt(aPlace[3]))
+  cNote["colour"] = aPlace[4]
+  cNote["text"] = sText
+  hWin = New Window As "NoteWin"
+  hWin.Title = "Sticky note - gsh desktop"
+  hWin.Arrangement = Arrange.Fill
+  hWin.Resize(cNote["w"], cNote["h"])
+  hArea = New DrawingArea(hWin) As "Note"
+  hArea.Background = Color.Transparent
+  hArea.Mouse = Mouse.Default
+  hArea.Tag = sName
+  $hHost.OnDesktop(hWin)
+  cNote["win"] = hWin
+  cNote["area"] = hArea
+  $cNotes[sName] = cNote
+  PutNote(cNote)
+  hWin.Show()
+  PutNote(cNote)
+
+End
+
+'' A note's window to its place; to the first screen while its own is gone
+Private Sub PutNote(cNote As Collection)
+
+  Dim hWin As Window = cNote["win"]
+  Dim iX As Integer = cNote["x"]
+  Dim iY As Integer = cNote["y"]
+  Dim hScreen As Screen
+  Dim bSeen As Boolean
+
+  For Each hScreen In Screens
+    If iX + cNote["w"] \ 2 >= hScreen.X And iX + cNote["w"] \ 2 < hScreen.X + hScreen.Width And iY + cNote["h"] \ 2 >= hScreen.Y And iY + cNote["h"] \ 2 < hScreen.Y + hScreen.Height Then bSeen = True
+  Next
+  If Not bSeen Then
+    iX = Max(Screens[0].X, Min(iX, Screens[0].X + Screens[0].Width - cNote["w"]))
+    iY = Max(Screens[0].Y + 40, Min(iY, Screens[0].Y + Screens[0].Height - cNote["h"] - 40))
+  Endif
+  If hWin.X <> iX Or hWin.Y <> iY Then hWin.Move(iX, iY)
+
+End
+
+Private Sub SavePlaces()
+
+  Dim cNote As Collection
+  Dim sAll As String
+
+  For Each cNote In $cNotes
+    sAll &= cNote["name"] & "=" & CStr(cNote["x"]) & "," & CStr(cNote["y"]) & "," & CStr(cNote["w"]) & "," & CStr(cNote["h"]) & "," & cNote["colour"] & "\n"
+  Next
+  SaveFile($sDir &/ "places", sAll)
+
+End
+
+'' Whole or not at all: a full disk must not empty a note
+Private Sub SaveFile(sPath As String, sText As String)
+
+  File.Save(sPath & ".new", sText)
+  Move sPath & ".new" Kill sPath
+
+Catch
+  $hHost.Problem("cannot save " & File.Name(sPath) & ": " & Error.Text)
+
+End
+
+Private Sub TakeAway(sName As String)
+
+  Dim hWin As Window = $cNotes[sName]["win"]
+
+  $cNotes.Remove(sName)
+  hWin.Delete()
+  SavePlaces()
+
+End
+
+' ---------------------------------------------------------------- the mouse on a note
+
+Public Sub Note_MouseDown()
+
+  Dim cNote As Collection = $cNotes[Last.Tag]
+
+  If Not Mouse.Left Then Return
+  $bSizing = Mouse.X > cNote["w"] - Grip And Mouse.Y > cNote["h"] - Grip
+  $bMoved = False
+  $aGrab = [Mouse.ScreenX, Mouse.ScreenY, cNote["win"].X, cNote["win"].Y, cNote["w"], cNote["h"]]
+
+End
+
+Public Sub Note_MouseMove()
+
+  Dim cNote As Collection = $cNotes[Last.Tag]
+  Dim iX, iY As Integer
+
+  If Not $aGrab Then Return
+  iX = Mouse.ScreenX - $aGrab[0]
+  iY = Mouse.ScreenY - $aGrab[1]
+  If Not $bMoved And If Abs(iX) < 4 And Abs(iY) < 4 Then Return
+  $bMoved = True
+  If $bSizing Then
+    cNote["w"] = Max(SmallW, $aGrab[4] + iX)
+    cNote["h"] = Max(SmallH, $aGrab[5] + iY)
+    cNote["win"].Resize(cNote["w"], cNote["h"])
+  Else
+    cNote["win"].Move($aGrab[2] + iX, $aGrab[3] + iY)
+  Endif
+
+End
+
+Public Sub Note_MouseUp()
+
+  Dim sName As String = Last.Tag
+  Dim cNote As Collection = $cNotes[sName]
+
+  If $aGrab Then
+    $aGrab = Null
+    If $bMoved Then
+      cNote["x"] = cNote["win"].X
+      cNote["y"] = cNote["win"].Y
+      PutNote(cNote)
+      SavePlaces()
+    Else If Not $bSizing Then
+      Write(sName)
+    Endif
+    Return
+  Endif
+  If Mouse.Right Then ShowMenu(cNote)
+
+End
+
+Private Sub ShowMenu(cNote As Collection)
+
+  Dim hMenu, hItem As Menu
+  Dim sColour As String
+
+  hMenu = New Menu(cNote["win"])
+  hItem = New Menu(hMenu) As "NoteWrite"
+  hItem.Text = "Write"
+  hItem.Tag = cNote["name"]
+  hItem = New Menu(hMenu)
+  For Each sColour In Split(ColourNames)
+    hItem = New Menu(hMenu) As "NoteColour"
+    hItem.Text = UCase(Left(sColour)) & Mid(sColour, 2)
+    hItem.Tag = sColour & "|" & cNote["name"]
+    hItem.Checked = sColour = cNote["colour"]
+  Next
+  hItem = New Menu(hMenu)
+  hItem = New Menu(hMenu) As "NoteDelete"
+  hItem.Text = "Delete Note"
+  hItem.Tag = cNote["name"]
+  hMenu.Popup()
+
+End
+
+Public Sub NoteWrite_Click()
+
+  Write(Last.Tag)
+
+End
+
+Public Sub NoteColour_Click()
+
+  Dim aTag As String[] = Split(Last.Tag, "|")
+
+  $cNotes[aTag[1]]["colour"] = aTag[0]
+  $cNotes[aTag[1]]["area"].Refresh()
+  SavePlaces()
+
+End
+
+Public Sub NoteDelete_Click()
+
+  Dim sName As String = Last.Tag
+  Dim sPath As String = $sDir &/ sName & ".txt"
+
+  If $sWriting = sName Then EndWriting()
+  If Exist(sPath) Then Exec ["gio", "trash", sPath] Wait
+  If Exist(sPath) Then
+    $hHost.Problem("the note cannot be put in the Trash: it stays")
+    Return
+  Endif
+  If $cNotes.Exist(sName) Then TakeAway(sName)
+
+End
+
+Public Sub NoteWin_Close()
+
+  Stop Event                                            ' Alt+F4 does not take it away
+
+End
+
+' ---------------------------------------------------------------- writing
+
+'' An ordinary window over the note, to write in
+Private Sub Write(sName As String)
+
+  Dim cNote As Collection
+
+  EndWriting()
+  If Not $cNotes.Exist(sName) Then Return
+  cNote = $cNotes[sName]
+  $sWriting = sName
+  $hPaper = New Window As "Paper"
+  $hPaper.Title = "Sticky note"
+  $hPaper.Border = False
+  $hPaper.SkipTaskbar = True
+  $hPaper.Stacking = Window.Above
+  $hPaper.Arrangement = Arrange.Fill
+  $hPaper.Padding = 8
+  $hPaper.Margin = True
+  $hPaper.Background = Paper(cNote["colour"])
+  $hPaper.Move(cNote["win"].X, cNote["win"].Y)
+  $hPaper.Resize(cNote["w"], cNote["h"])
+  $hText = New TextArea($hPaper) As "Text"
+  $hText.Border = False
+  $hText.Wrap = True
+  $hText.ScrollBar = Scroll.Vertical
+  $hText.Background = Paper(cNote["colour"])
+  $hText.Foreground = Ink(cNote["colour"])
+  $hText.Font.Size = $iLetters
+  $hText.Text = cNote["text"]
+  $hText.Pos = String.Len(cNote["text"])
+  $hPaper.Show()
+  $hPaper.Move(cNote["win"].X, cNote["win"].Y)
+  $hPaper.Activate()
+  $hText.SetFocus()
+  $hKeep.Stop()
+  $hFront.Start()
+  $bEnd = False
+  $bHadKeys = False
+  $hDone.Start()
+
+End
+
+Public Sub Front_Timer()
+
+  $hFront.Stop()
+  If Not $hPaper Then Return
+  $hPaper.Activate()
+  $hText.SetFocus()
+
+End
+
+Public Sub Text_Change()
+
+  If Not $hText Then Return
+  $hKeep.Stop()
+  $hKeep.Start()
+
+End
+
+Public Sub Keep_Timer()
+
+  $hKeep.Stop()
+  KeepText()
+
+End
+
+Public Sub Text_KeyPress()
+
+  If Key.Code <> Key.Escape Then Return
+  $bEnd = True
+  $hDone.Start()
+  Stop Event
+
+End
+
+'' While a note is written on: has another window the keys now? Asked of X11: the text's own menu (Copy, Paste) makes
+'' Gambas say that no window is active, but takes the keys from none
+Public Sub Done_Timer()
+
+  Dim aActive As Variant
+  Dim iActive As Long
+
+  $hDone.Stop()
+  If Not $hPaper Then Return
+  If Not $bEnd Then
+    Try aActive = X11.GetWindowProperty(X11.RootWindow, "_NET_ACTIVE_WINDOW")
+    Try iActive = aActive[0]
+    If iActive = $hPaper.Handle Then $bHadKeys = True
+    If iActive = $hPaper.Handle Or If Not $bHadKeys Then
+      $hDone.Start()
+      Return
+    Endif
+  Endif
+  EndWriting()
+
+End
+
+'' Closed by the window manager (Alt+F4)
+Public Sub Paper_Close()
+
+  Stop Event
+  $bEnd = True
+  $hDone.Start()
+
+End
+
+'' The text to its file, when it is another one
+Private Sub KeepText()
+
+  Dim cNote As Collection
+
+  If Not $hText Or If Not $cNotes.Exist($sWriting) Then Return
+  cNote = $cNotes[$sWriting]
+  If $hText.Text = cNote["text"] Then Return
+  cNote["text"] = $hText.Text
+  SaveFile($sDir &/ $sWriting & ".txt", cNote["text"])
+  cNote["area"].Refresh()
+
+End
+
+Private Sub EndWriting()
+
+  Dim sName As String = $sWriting
+  Dim hPaper As Window = $hPaper
+
+  If Not hPaper Then Return
+  $hKeep.Stop()
+  $hDone.Stop()
+  $hFront.Stop()
+  KeepText()
+  $sWriting = ""
+  $hText = Null
+  $hPaper = Null
+  hPaper.Delete()
+  If Not $cNotes.Exist(sName) Then Return
+  If Trim($cNotes[sName]["text"]) Then
+    SavePlaces()
+  Else                                                  ' nothing on it
+    If Exist($sDir &/ sName & ".txt") Then Kill $sDir &/ sName & ".txt"
+    TakeAway(sName)
+  Endif
+
+End
+
+' ---------------------------------------------------------------- drawing
+
+Private Sub Paper(sColour As String) As Integer
+
+  Dim aPaper As Integer[] = [&HFFE36E, &HFFB0C8, &HBDE8A0, &HA8D8F8, &HD5C2F7]
+
+  If $bDark Then aPaper = [&H5A4A12, &H5E2A40, &H2F4F28, &H1F4560, &H43336A]
+  Return aPaper[Max(0, Split(ColourNames).Find(sColour))]
+
+End
+
+Private Sub Ink(sColour As String) As Integer
+
+  Dim aInk As Integer[] = [&H3A3000, &H401020, &H1C3508, &H0A2C44, &H2A1650]
+
+  If $bDark Then aInk = [&HFBEFC0, &HFFE0EA, &HDDF5D0, &HD4EDFF, &HE8DEFF]
+  Return aInk[Max(0, Split(ColourNames).Find(sColour))]
+
+End
+
+'' A sheet with its lower right corner turned up
+Private Sub Sheet(fX As Float, fY As Float, fW As Float, fH As Float, fFold As Float, sColour As String, iSee As Integer)
+
+  Dim iPaper As Integer = Paper(sColour)
+
+  Paint.MoveTo(fX, fY)
+  Paint.LineTo(fX + fW, fY)
+  Paint.LineTo(fX + fW, fY + fH - fFold)
+  Paint.LineTo(fX + fW - fFold, fY + fH)
+  Paint.LineTo(fX, fY + fH)
+  Paint.ClosePath()
+  Paint.Background = Color.SetAlpha(iPaper, iSee * 255 \ 100)
+  Paint.Fill(True)
+  Paint.LineWidth = 1
+  Paint.Background = Color.SetAlpha(Color.Merge(iPaper, Ink(sColour), 0.3), iSee * 255 \ 100)
+  Paint.Stroke()
+  Paint.MoveTo(fX + fW, fY + fH - fFold)
+  Paint.LineTo(fX + fW - fFold, fY + fH - fFold)
+  Paint.LineTo(fX + fW - fFold, fY + fH)
+  Paint.ClosePath()
+  Paint.Fill()
+
+End
+
+'' The pad: a few sheets, and a plus
+Public Sub Draw(iW As Integer, iH As Integer)
+
+  Dim sColour As String = $hHost.Setting("Colour")
+  Dim fS As Float = iW * 0.84
+  Dim fMid As Float = iW * 0.02 + fS / 2
+  Dim i As Integer
+
+  Paint.Antialias = True
+  For i = 3 DownTo 1
+    Sheet(iW * 0.02 + i * iW * 0.04, iH * 0.02 + i * iW * 0.04, fS, fS, 0, sColour, $iSee)
+  Next
+  Sheet(iW * 0.02, iH * 0.02, fS, fS, fS * 0.2, sColour, $iSee)
+  Paint.MoveTo(fMid - fS * 0.18, fMid)
+  Paint.LineTo(fMid + fS * 0.18, fMid)
+  Paint.MoveTo(fMid, fMid - fS * 0.18)
+  Paint.LineTo(fMid, fMid + fS * 0.18)
+  Paint.LineWidth = fS * 0.07
+  Paint.LineCap = Paint.LineCapRound
+  Paint.Background = Ink(sColour)
+  Paint.Stroke()
+
+End
+
+Public Sub Note_Draw()
+
+  Dim cNote As Collection = $cNotes[Last.Tag]
+  Dim sColour, sText As String
+  Dim iW As Integer = Last.ClientWidth
+  Dim iH As Integer = Last.ClientHeight
+  Dim hFont As Font
+
+  If Not cNote Then Return
+  sColour = cNote["colour"]
+  Paint.Antialias = True
+  Sheet(0.5, 0.5, iW - 1, iH - 1, Grip * 0.7, sColour, $iSee)
+  If Not Trim(cNote["text"]) Then Return                ' (DrawRichText fails on an empty text)
+  hFont = Application.Font.Copy()
+  hFont.Size = $iLetters
+  Paint.Font = hFont
+  sText = Replace(Replace(Html$(cNote["text"]), "\n", "<br>"), "  ", "&nbsp;&nbsp;")   ' (it shows spaces as one)
+  Paint.ClipRect = Rect(0, 0, iW, iH - 8)
+  If $iSee >= 50 Then                                   ' an edge, for any picture behind it
+    Paint.Background = Color.SetAlpha(Paper(sColour), 40)
+    Paint.DrawRichText(sText, 11, 11, iW - 20, iH - 18, Align.TopLeft)
+  Endif
+  Paint.Background = Ink(sColour)
+  Paint.DrawRichText(sText, 10, 10, iW - 20, iH - 18, Align.TopLeft)
+
+End
