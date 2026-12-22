@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.15). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.16). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
@@ -136,6 +136,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   - Panel: its screen, side, size, background, the clock's format (with seconds if wanted).
   - Menu: its height, width, the programs' width, icon size, the hover delay; which session buttons show.
   - Desktop Icons: the icon size, what dropping files does.
+  - Desktop Toys: install or remove each toy, and its settings in a window of its own.
   - Notifications: the corner, how long a message stays, a test message.
   - Screensaver: what it shows (nothing, black, the clock, a slideshow of a folder), after how long, the displays
     off, not over full screen windows, the lock on idle and before sleep, Preview, Lock Now.
@@ -255,7 +256,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   it says so and ends. Log: `~/.gshdesktop/deskpolkit.log` (each request's action and program, how it ended).
 - `bin/desktoys` - the desktop toys: small things that live on the desktop, just above its icons and below every
   window, on every workspace, Show Desktop too. The Desktop Toys page of gsh Settings installs and removes them; each has
-  its settings in a small window of its own (Settings there, or in its menu); drag one to move it, a right click has Settings and Remove. With none installed desktoys does not run.
+  its settings in a small window of its own (Settings there, or in its
+  menu); drag one to move it, a right click has Settings and Remove. With none installed desktoys does not run.
   - `clock` - hands or digits, seconds, date, 12 or 24 hours, dark or light, its plate as see-through as you like.
   - `shrimp` - the logo's shrimp swims along the bottom or all over the desktop, blows bubbles and shoots away backwards
     from the pointer; after three flights it is tired for five seconds and can be caught (its menu, dragging). It can make bubble noises too (off at first).
@@ -273,7 +275,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
     click one to play it, or Shuffle. It looks in your Music folder or in as many folders as you choose; the list of
     songs is kept (`~/.cache/gsh-desktop/music-index`), so only new songs are read. A round dial shows the song,
     artist, time and cover, with buttons for previous, play or pause, and next; a click on the ring goes to that part.
-    The keyboard's media keys work. It shows and steers other players too (MPRIS); only one plays at a time.
+    The keyboard's media keys work. The covers are those in the songs or beside them; nothing is fetched. It shows and steers other players too (MPRIS); only one plays at a time.
   - `weather` - the weather of a town you type in its settings: sky, temperature, the day's lowest and highest; a click
     shows the next four days. Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0, free, no account).
     Nothing is sent before you set a town; then the service learns your computer's address and the town.
