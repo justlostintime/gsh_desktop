@@ -1553,7 +1553,8 @@ End
 '' were dropped. Moved or copied as Drop/Action says (move, the default, or copy); linked with Ctrl+Shift
 Public Sub Area_Drop()
 
-  Dim sData, sLine, sPath, sDir As String
+  Dim sPath, sDir As String
+  Dim aDropped As String[]
   Dim aPaths As New String[]
   Dim hItem As DeskItem
   Dim aCell As Integer[]
@@ -1564,13 +1565,11 @@ Public Sub Area_Drop()
     DropSelected(Drag.X, Drag.Y)
     Return
   Endif
-  Try sData = Drag.Paste("text/uri-list")
-  For Each sLine In Split(Replace(sData, "\r", ""), "\n", "", True)
-    sLine = Trim(sLine)
-    If sLine Begins "#" Or If Not (sLine Begins "file://") Then Continue
-    sPath = FromUrl(Mid(sLine, 8))
+  aDropped = Drag.Paste("text/uri-list")                ' Gambas makes it a list of paths (other URLs stay as they are)
+  If Not aDropped Then Return
+  For Each sPath In aDropped
     If sPath Begins "localhost/" Then sPath = Mid(sPath, 10)
-    If Exist(sPath) Then aPaths.Add(sPath)
+    If sPath Begins "/" And If Exist(sPath) Then aPaths.Add(sPath)
   Next
   If aPaths.Count = 0 Then Return
 
