@@ -13,7 +13,8 @@
 ''' minimize or restore, maximize, close. A right click on an empty part of the panel: its position (top, bottom, left
 ''' or right of its screen, only the sides at the edge of the whole desktop), its size, its background colour (the text
 ''' is then light or dark to match), the screensaver's settings, the screens' layout (the gsh Settings window's Displays
-''' page). Clicks and the wheel on a tray icon go to its program, which shows its own menu.
+''' page). Clicks and the wheel on a tray icon go to its program, which shows its own menu; the panel never waits for
+''' that program: one that hangs keeps its icon, which then does nothing, and the panel works on.
 '''
 ''' The network button (when nmcli is there) shows the connection of the default route: wired, Wi-Fi and its signal,
 ''' limited, offline. A click opens every device by kind with Connect or Disconnect, Wi-Fi with its switch and networks
@@ -88,6 +89,26 @@ Extern xcb_get_input_focus(pConnection As Pointer) As Integer In "libxcb:1"
 Extern xcb_get_input_focus_reply(pConnection As Pointer, iCookie As Integer, pError As Pointer) As Pointer In "libxcb:1"
 Extern xcb_disconnect(pConnection As Pointer) In "libxcb:1"
 Extern cfree(pMemory As Pointer) In "libc:6" Exec "free"
+' the calls to the tray icons' programs: gb.dbus waits for every answer (25 s when a program hangs, and the panel with
+' it), so these go over a connection of their own, by libdbus-1, that sends and does not wait
+Extern dbus_error_init(pErr As Pointer) In "libdbus-1:3"
+Extern dbus_error_free(pErr As Pointer) In "libdbus-1:3"
+Extern dbus_bus_get_private(iType As Integer, pErr As Pointer) As Pointer In "libdbus-1:3"
+Extern dbus_connection_set_exit_on_disconnect(pConn As Pointer, iExit As Integer) In "libdbus-1:3"
+Extern dbus_connection_read_write(pConn As Pointer, iTimeout As Integer) As Integer In "libdbus-1:3"
+Extern dbus_connection_pop_message(pConn As Pointer) As Pointer In "libdbus-1:3"
+Extern dbus_connection_send(pConn As Pointer, pMsg As Pointer, pSerial As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_new_method_call(sDest As String, sPath As String, sIface As String, sMethod As String) As Pointer In "libdbus-1:3"
+Extern dbus_message_set_no_reply(pMsg As Pointer, iNoReply As Integer) In "libdbus-1:3"
+Extern dbus_message_set_auto_start(pMsg As Pointer, iAutoStart As Integer) In "libdbus-1:3"
+Extern dbus_message_get_type(pMsg As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_get_reply_serial(pMsg As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_unref(pMsg As Pointer) In "libdbus-1:3"
+Extern dbus_message_iter_init(pMsg As Pointer, pIter As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_iter_init_append(pMsg As Pointer, pIter As Pointer) In "libdbus-1:3"
+Extern dbus_message_iter_append_basic(pIter As Pointer, iType As Integer, pValue As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_iter_get_arg_type(pIter As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_iter_get_basic(pIter As Pointer, pValue As Pointer) In "libdbus-1:3"
 
 Private Const Modes As String = "dark,light,system"
 Private Const Sides As String = "top,bottom,left,right"
@@ -216,6 +237,14 @@ Private $hTrayScan As Timer
 Private $hTrayProps As DBusObserver
 Private $hTrayNames As DBusObserver
 Private $hTrayObjects As DBusObserver
+Private $pTrayBus As Pointer                            ' the panel's own connection to the session bus, for the icons
+Private $pTrayIter As Pointer                           ' room for a message iterator, and for one value
+Private $pTrayBox As Pointer
+Private $hTrayWait As Timer                             ' looks for the answers
+Private $fTrayAsked As Float                            ' when the programs were asked (Timer)
+Private $cTrayAsked As New Collection                   ' the call's number: the program that has not answered it yet
+Private $cTrayXml As New Collection                     ' the program: its list of icons
+Private $cTrayShown As New Collection                   ' the icons as last read: a program that hangs keeps its own
 Private $sTrayDrawn As String                           ' what the tray shows now: redraw only when it changes
 
 Private $aThemes As String[]
@@ -1671,6 +1700,17 @@ End
 '' The system tray: be told when a status icon appears, changes or goes away, then read them all again
 Private Sub TrayStart()
 
+  Dim pErr As Pointer = Alloc(64)
+
+  dbus_error_init(pErr)
+  $pTrayBus = dbus_bus_get_private(0, pErr)             ' 0: the session bus
+  dbus_error_free(pErr)
+  Free(pErr)
+  If Not $pTrayBus Then Error.Raise("no connection to the session bus")
+  dbus_connection_set_exit_on_disconnect($pTrayBus, 0)
+  $pTrayIter = Alloc(128)
+  $pTrayBox = Alloc(16)
+  $hTrayWait = New Timer As "TrayWait"
   $hTrayScan = New Timer As "TrayScan"
   $hTrayScan.Delay = 250
   ' a signal is sent to everyone: "*" as the destination, else gb.dbus only sees what is sent to the panel itself
@@ -1827,21 +1867,121 @@ Private Sub TrayChanged()
 
 End
 
-'' Read every status icon from the bus and draw the visible ones: coloured icons first, then the symbolic ones
+'' Send a call to a program on the panel's own connection and go on at once. aArgs: Integers, sTypes the D-Bus type of
+'' each. With bAnswer the call's number comes back, by which TrayWait knows the answer; else none is asked for
+Private Sub TraySend(sApp As String, sPath As String, sInterface As String, sMethod As String, sTypes As String, aArgs As Integer[], Optional bAnswer As Boolean) As Integer
+
+  Dim pMsg As Pointer
+  Dim i As Integer
+
+  If Not $pTrayBus Then Return 0
+  pMsg = dbus_message_new_method_call(sApp, sPath, sInterface, sMethod)
+  If Not pMsg Then Return 0
+  dbus_message_set_auto_start(pMsg, 0)
+  If Not bAnswer Then dbus_message_set_no_reply(pMsg, 1)
+  If aArgs Then
+    dbus_message_iter_init_append(pMsg, $pTrayIter)
+    For i = 0 To aArgs.Max
+      Integer@($pTrayBox) = aArgs[i]
+      dbus_message_iter_append_basic($pTrayIter, Asc(sTypes, i + 1), $pTrayBox)
+    Next
+  Endif
+  Integer@($pTrayBox) = 0
+  dbus_connection_send($pTrayBus, pMsg, $pTrayBox)
+  dbus_message_unref(pMsg)
+  dbus_connection_read_write($pTrayBus, 0)              ' out with it, without waiting
+  Return Integer@($pTrayBox)
+
+End
+
+'' Ask every program with status icons for the list of its icons. TrayWait gets the answers
 Public Sub TrayScan_Timer()
 
-  Dim sApp, sLine, sXml, sPath, sKey, sIcon As String
+  Dim sApp As String
+  Dim iCall As Integer
+
+  $hTrayScan.Stop()
+  $cTrayAsked.Clear()
+  $cTrayXml.Clear()
+  For Each sApp In DBus.Session.Applications
+    If Not (sApp Begins TrayName) Then Continue
+    iCall = TraySend(sApp, TrayPath, "org.freedesktop.DBus.Introspectable", "Introspect", "", Null, True)
+    If iCall Then $cTrayAsked[CStr(iCall)] = sApp
+  Next
+  $fTrayAsked = Timer
+  $hTrayWait.Delay = 20
+  $hTrayWait.Start()
+
+Catch
+  Error "deskpanel: asking for the tray's icons failed: "; Error.Text
+
+End
+
+'' The answers. All there, or a second gone: the icons are read and drawn. One that comes later (its program hung for
+'' a while) has them all asked again
+Public Sub TrayWait_Timer()
+
+  Dim pMsg As Pointer
+  Dim sCall, sApp As String
+  Dim bLate As Boolean = $hTrayWait.Delay > 20
+
+  If dbus_connection_read_write($pTrayBus, 0) = 0 Then
+    $hTrayWait.Stop()
+    Error "deskpanel: the session bus closed the connection for the tray"
+    Return
+  Endif
+  Do
+    pMsg = dbus_connection_pop_message($pTrayBus)
+    If Not pMsg Then Break
+    sCall = CStr(dbus_message_get_reply_serial(pMsg))
+    sApp = $cTrayAsked[sCall]
+    If sApp Then
+      $cTrayAsked[sCall] = Null
+      If dbus_message_get_type(pMsg) = 2 Then           ' an answer; an error (3): the program is gone
+        dbus_message_iter_init(pMsg, $pTrayIter)
+        If dbus_message_iter_get_arg_type($pTrayIter) = Asc("s") Then
+          dbus_message_iter_get_basic($pTrayIter, $pTrayBox)
+          $cTrayXml[sApp] = String@(Pointer@($pTrayBox)) & "\n"    ' & makes it a copy: libdbus frees its own
+        Endif
+      Endif
+      If bLate Then TrayChanged()
+    Endif
+    dbus_message_unref(pMsg)
+  Loop
+  If $cTrayAsked.Count = 0 Then
+    $hTrayWait.Stop()
+  Else If bLate Or If Timer - $fTrayAsked < 1 Then
+    Return
+  Else
+    $hTrayWait.Delay = 1000
+  Endif
+  If Not bLate Then TrayRead()
+
+Catch
+  Error "deskpanel: the tray's answers: "; Error.Text
+
+End
+
+'' Read the icons of the programs that answered and draw the visible ones: coloured icons first, then the symbolic ones.
+'' A program that has not answered is not asked for more: its icons stay as they were
+Private Sub TrayRead()
+
+  Dim sApp, sXml, sLine, sPath, sKey, sIcon As String
   Dim cProps As Collection
   Dim cFound As New Collection
   Dim aOrder As New String[]
   Dim hButton As ToolButton
   Dim hPicture As Picture
 
-  $hTrayScan.Stop()
-  For Each sApp In DBus.Session.Applications
-    If Not (sApp Begins TrayName) Then Continue
-    sXml = ""
-    Try sXml = DBus.Session._Introspect(sApp, TrayPath)  ' a program may have gone in the meantime
+  For Each sApp In $cTrayAsked
+    For Each cProps In $cTrayShown
+      If cProps["App"] <> sApp Then Continue
+      cFound[$cTrayShown.Key] = cProps
+      aOrder.Add($cTrayShown.Key)
+    Next
+  Next
+  For Each sXml In $cTrayXml
+    sApp = $cTrayXml.Key
     For Each sLine In Split(sXml, "\n")
       If InStr(sLine, "<node name=\"Icon") = 0 Then Continue
       sPath = TrayPath &/ Scan(sLine, "*<node name=\"*\"*")[1]
@@ -1858,6 +1998,7 @@ Public Sub TrayScan_Timer()
       aOrder.Add(sKey)
     Next
   Next
+  $cTrayShown = cFound
   aOrder.Sort()
 
   sKey = ""
@@ -1942,8 +2083,7 @@ Private Sub TrayMouse(hButton As ToolButton, sMethod As String)
     Case Else
       aWhere = [hButton.ScreenX, hButton.ScreenY + hButton.Height, 2]
   End Select
-  Try DBus.Session._CallMethod(hButton.Tag[0], hButton.Tag[1], TrayInterface, sMethod, "iiuui", "", [aWhere[0], aWhere[1], Mouse.Button, X11.Time, aWhere[2]])
-  If Error Then Error "deskpanel: the tray icon of "; hButton.Tag[0]; " did not take the click: "; Error.Text
+  TraySend(hButton.Tag[0], hButton.Tag[1], TrayInterface, sMethod, "iiuui", [aWhere[0], aWhere[1], Mouse.Button, X11.Time, aWhere[2]])
 
 End
 
@@ -1960,7 +2100,7 @@ Public Sub TrayButton_MouseWheel()
     iDelta = IIf(Mouse.Delta > 0, 1, -1)
     iWay = IIf(Mouse.Delta > 0, 3, 2)
   Endif
-  Try DBus.Session._CallMethod(hButton.Tag[0], hButton.Tag[1], TrayInterface, "Scroll", "iiu", "", [iDelta, iWay, X11.Time])
+  TraySend(hButton.Tag[0], hButton.Tag[1], TrayInterface, "Scroll", "iiu", [iDelta, iWay, X11.Time])
 
 End
 
