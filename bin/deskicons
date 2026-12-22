@@ -2757,6 +2757,7 @@ Private Sub DialogBox(sTitle As String) As Window
   hBox.Foreground = aColours[1]
   hBox.Arrangement = Arrange.Vertical
   hBox.Padding = 12
+  hBox.Margin = True                                    ' Padding around the edges too, not only between the rows
   hBox.Spacing = True
   hBox.SkipTaskbar = True
   hBox.Stacking = Window.Above
@@ -2863,7 +2864,7 @@ Private Sub AskChoice(sText As String, aButtons As String[]) As Integer
     hButton = DialogButton(hRow, aButtons[i], i = aButtons.Max)
     hButton.Cancel = aButtons[i] = "Cancel"
     hButton.Tag = "c" & CStr(i)
-    iWidth += hButton.Width + 6
+    iWidth += hButton.Width + 10
   Next
   hBox.Resize(Max(384, iWidth), 130)
   hBox.Center()
@@ -2881,7 +2882,7 @@ Private Sub AskClash(sNew As String, sOld As String, bReplace As Boolean, iMore 
   Dim hRow As Panel
   Dim hSpring As Panel
   Dim hButton, hSkip As Button
-  Dim iHeight As Integer = 190
+  Dim iHeight As Integer = 202
 
   $bClashAll = False
   hLabel = New TextLabel(hBox)
@@ -2905,7 +2906,7 @@ Private Sub AskClash(sNew As String, sOld As String, bReplace As Boolean, iMore 
     If iMore = 1 Then hCheck.Text = "Do the same for the other one already there"
     hCheck.Foreground = aColours[1]
     hCheck.Height = 24
-    iHeight += 30
+    iHeight += 36
   Endif
   hRow = New Panel(hBox)
   hRow.Arrangement = Arrange.Horizontal
