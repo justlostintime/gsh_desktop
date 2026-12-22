@@ -1,10 +1,10 @@
 '' temperatures-and-drives: round dials of how hot the computer's parts are, and how full its drives.
-''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock and the system monitor.
-''' The processor and the graphics card have a dial each when they tell their temperature. Each drive has one too: the
-''' outer ring is how full it is, the inner one how hot, if the drive tells (an SSD does; for a SATA disk the kernel
-''' needs its module drivetemp). The rings turn orange when it gets hot or full, red when it is too much. Drives in the
-''' network and the small ones the computer starts from are not shown. A graphics card with NVIDIA's own driver does not
-''' tell its temperature here. Nothing is written to a disk.
+''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock and the system
+''' monitor. The processor and the graphics card have a dial each when they tell their temperature. Each drive has
+''' one too: the outer ring is how full it is, the inner one how hot, if the drive tells (an SSD does; for a SATA
+''' disk the kernel needs its module drivetemp). The rings turn orange when it gets hot or full, red when it is too
+''' much. Drives in the network and the small ones the computer starts from are not shown. A graphics card with
+''' NVIDIA's own driver does not tell its temperature here. Nothing is written to a disk.
 '
 ' toy-option: Size | number | 120 | Width of a dial | 70, 300, pixels
 ' toy-option: Processor | tick | yes | Processor
@@ -403,7 +403,7 @@ Private Sub Shade(iColour As Integer) As Integer
 
 End
 
-'' Text in a box, so many pixels high; too long: cut off, or all of it smaller; with a faint plate an edge around the letters
+'' Text in a box, so many pixels high; too long: cut off, or all of it smaller; an edge if the plate is faint
 Private Sub Words(sText As String, fX As Float, fY As Float, fW As Float, fH As Float, iColour As Integer, iAlign As Integer, fHigh As Float, Optional bAll As Boolean)
 
   Dim hFont As Font = Font["20"]
