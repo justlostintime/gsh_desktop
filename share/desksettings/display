@@ -29,6 +29,7 @@
 Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
 Extern XCloseDisplay(hDisplay As Pointer) As Integer In "libX11:6"
 Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
+Extern XConnectionNumber(hDisplay As Pointer) As Integer In "libX11:6"
 Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
 Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
 Extern XSync(hDisplay As Pointer, bDiscard As Integer) As Integer In "libX11:6"
@@ -41,7 +42,7 @@ Private $hHost As Object
 Private $pDisplay As Pointer
 Private $pEvent As Pointer
 Private $iEventBase As Integer                          ' RandR's first event number
-Private $hEvents As Timer                               ' reads RandR's events
+Private $hX As File                                     ' the connection to the X server, watched for its events
 Private $hSettle As Timer                               ' looks at the screens once the events stopped coming
 Private $sConnected As String                           ' the screens connected at the last look (a fingerprint)
 Private $fQuiet As Float                                ' until then, changes are our own layout being set
@@ -52,16 +53,17 @@ Public Sub Start(Host As Object)
   OpenDisplay()
   $hSettle = New Timer As "Settle"
   $hSettle.Delay = 2000
-  $hEvents = New Timer As "Events"
-  $hEvents.Delay = 250
-  $hEvents.Start()
+  ' woken by the X server's messages, with no timer: Gambas counts the last 10 ms before a timer in a busy loop
+  $hX = Open "." & CStr(XConnectionNumber($pDisplay)) For Read Watch
+  ReadEvents()
   Look(True)
 
 End
 
 Public Sub Stop()
 
-  If $hEvents Then $hEvents.Stop()
+  If $hX Then Close $hX
+  $hX = Null
   If $hSettle Then $hSettle.Stop()
   If $pDisplay Then
     XCloseDisplay($pDisplay)
@@ -131,7 +133,13 @@ Private Sub OpenDisplay()
 End
 
 '' RandR tells of every change, in bursts: look once they have stopped for a moment
-Public Sub Events_Timer()
+Public Sub File_Read()
+
+  ReadEvents()
+
+End
+
+Private Sub ReadEvents()
 
   Dim iType As Integer
   Dim bChange As Boolean

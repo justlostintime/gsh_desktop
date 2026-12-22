@@ -45,6 +45,7 @@ Extern XDisplayKeycodes(hDisplay As Pointer, pMin As Pointer, pMax As Pointer) A
 Extern XkbKeycodeToKeysym(hDisplay As Pointer, iKeycode As Integer, iGroup As Integer, iLevel As Integer) As Long In "libX11:6"
 Extern XGrabKey(hDisplay As Pointer, iKeycode As Integer, iModifiers As Integer, iWindow As Long, bOwnerEvents As Integer, iPointerMode As Integer, iKeyboardMode As Integer) As Integer In "libX11:6"
 Extern XUngrabKey(hDisplay As Pointer, iKeycode As Integer, iModifiers As Integer, iWindow As Long) As Integer In "libX11:6"
+Extern XConnectionNumber(hDisplay As Pointer) As Integer In "libX11:6"
 Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
 Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
 Extern XSync(hDisplay As Pointer, bDiscard As Integer) As Integer In "libX11:6"
@@ -69,7 +70,7 @@ Private $hHost As Object
 Private $pDisplay As Pointer
 Private $iRoot As Long
 Private $pEvent As Pointer
-Private $hEvents As Timer
+Private $hX As File                                     ' the connection to the X server, watched for its events
 Private $hRegrab As Timer
 Private $hWatch As Process                              ' gsettings monitor
 Private $aGrabbed As New String[]                       ' "keycode mods name" for each key grabbed
@@ -87,15 +88,16 @@ Public Sub Start(Host As Object)
   $hRegrab.Delay = 500
   $hWatch = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", Schema] For Read As "Watch"
   Grab()
-  $hEvents = New Timer As "Events"
-  $hEvents.Delay = 100
-  $hEvents.Start()
+  ' woken by the X server's messages, with no timer: Gambas counts the last 10 ms before a timer in a busy loop
+  $hX = Open "." & CStr(XConnectionNumber($pDisplay)) For Read Watch
+  ReadEvents()
 
 End
 
 Public Sub Stop()
 
-  If $hEvents Then $hEvents.Stop()
+  If $hX Then Close $hX
+  $hX = Null
   If $hRegrab Then $hRegrab.Stop()
   If $hWatch Then Try $hWatch.Kill()
   If $pDisplay Then
@@ -275,7 +277,13 @@ Private Sub Ungrab()
 
 End
 
-Public Sub Events_Timer()
+Public Sub File_Read()
+
+  ReadEvents()
+
+End
+
+Private Sub ReadEvents()
 
   Dim iType, iCode, iState As Integer
   Dim sGrab As String
@@ -353,6 +361,7 @@ Public Sub Regrab_Timer()
 
   $hRegrab.Stop()
   Grab()
+  ReadEvents()                                          ' what came while Grab talked to the server: no more wake-up for it
 
 End
 

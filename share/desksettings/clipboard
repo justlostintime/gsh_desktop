@@ -38,6 +38,7 @@ Extern XSetSelectionOwner(hDisplay As Pointer, iSelection As Long, iOwner As Lon
 Extern XGetSelectionOwner(hDisplay As Pointer, iSelection As Long) As Long In "libX11:6"
 Extern XConvertSelection(hDisplay As Pointer, iSelection As Long, iTarget As Long, iProperty As Long, iRequestor As Long, iTime As Long) As Integer In "libX11:6"
 Extern XSendEvent(hDisplay As Pointer, iWindow As Long, bPropagate As Integer, iMask As Long, pEvent As Pointer) As Integer In "libX11:6"
+Extern XConnectionNumber(hDisplay As Pointer) As Integer In "libX11:6"
 Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
 Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
 Extern XCheckTypedWindowEvent(hDisplay As Pointer, iWindow As Long, iType As Integer, pEvent As Pointer) As Integer In "libX11:6"
@@ -62,7 +63,7 @@ Private $pEvent As Pointer                              ' the event being handle
 Private $pWait As Pointer                               ' the event waited for, inside a transfer
 Private $iFixesEvent As Integer = -1                    ' XFixesSelectionNotify's event number
 Private $iChunk As Long                                 ' bytes in one property write
-Private $hTick As Timer                                 ' every 25 ms: the X events
+Private $hX As File                                     ' the connection to the X server, watched for its events
 Private $hOwner As Timer                                ' every 2 seconds: CLIPBOARD_MANAGER ours, free or another's
 Private $bManager As Boolean
 Private $bWaitNoted As Boolean
@@ -95,9 +96,8 @@ Public Sub Start(Host As Object)
 
   $hHost = Host
   OpenDisplay()
-  $hTick = New Timer As "Tick"
-  $hTick.Delay = 25
-  $hTick.Start()
+  ' woken by the X server's messages, with no timer: Gambas counts the last 10 ms before a timer in a busy loop
+  $hX = Open "." & CStr(XConnectionNumber($pDisplay)) For Read Watch
   $hOwner = New Timer As "Owner"
   $hOwner.Delay = 2000
   $hOwner.Start()
@@ -107,7 +107,8 @@ End
 
 Public Sub Stop()
 
-  If $hTick Then $hTick.Stop()
+  If $hX Then Close $hX
+  $hX = Null
   If $hOwner Then $hOwner.Stop()
   If Not $pDisplay Then Return
   If XGetSelectionOwner($pDisplay, $aManagerSel) = $iWindow Then XSetSelectionOwner($pDisplay, $aManagerSel, 0, 0)
@@ -256,6 +257,13 @@ End
 '' Every 2 seconds: CLIPBOARD_MANAGER ours, or free (then taken), or another's (then waited for)
 Public Sub Owner_Timer()
 
+  KeepManager()
+  ReadEvents()                                          ' what came while that talked to the server: no more wake-up for it
+
+End
+
+Private Sub KeepManager()
+
   Dim iOwner, iTime As Long
 
   iOwner = XGetSelectionOwner($pDisplay, $aManagerSel)
@@ -303,7 +311,13 @@ End
 
 ' ---------------------------------------------------------------- events
 
-Public Sub Tick_Timer()
+Public Sub File_Read()
+
+  ReadEvents()
+
+End
+
+Private Sub ReadEvents()
 
   Dim iType As Integer
 

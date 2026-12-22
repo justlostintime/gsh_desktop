@@ -30,6 +30,7 @@ Extern XStringToKeysym(sName As String) As Long In "libX11:6"
 Extern XKeysymToKeycode(hDisplay As Pointer, iKeysym As Long) As Byte In "libX11:6"
 Extern XGrabKey(hDisplay As Pointer, iKeycode As Integer, iModifiers As Integer, iWindow As Long, bOwnerEvents As Integer, iPointerMode As Integer, iKeyboardMode As Integer) As Integer In "libX11:6"
 Extern XUngrabKey(hDisplay As Pointer, iKeycode As Integer, iModifiers As Integer, iWindow As Long) As Integer In "libX11:6"
+Extern XConnectionNumber(hDisplay As Pointer) As Integer In "libX11:6"
 Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
 Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
 Extern XSync(hDisplay As Pointer, bDiscard As Integer) As Integer In "libX11:6"
@@ -50,7 +51,7 @@ Private $hHost As Object
 Private $pDisplay As Pointer
 Private $iRoot As Long
 Private $pEvent As Pointer
-Private $hEvents As Timer                               ' reads the key presses
+Private $hX As File                                     ' the connection to the X server, watched for its events
 Private $hRegrab As Timer                               ' grabs again a moment after a change
 Private $hWatch As Process                              ' dconf watch
 Private $aGrabbed As New String[]                       ' "keycode mods command name" for each key grabbed
@@ -67,15 +68,16 @@ Public Sub Start(Host As Object)
   $hRegrab.Delay = 500
   $hWatch = Exec ["setpriv", "--pdeathsig", "TERM", "dconf", "watch", Folder] For Read As "Watch"
   Grab()
-  $hEvents = New Timer As "Events"
-  $hEvents.Delay = 100
-  $hEvents.Start()
+  ' woken by the X server's messages, with no timer: Gambas counts the last 10 ms before a timer in a busy loop
+  $hX = Open "." & CStr(XConnectionNumber($pDisplay)) For Read Watch
+  ReadEvents()
 
 End
 
 Public Sub Stop()
 
-  If $hEvents Then $hEvents.Stop()
+  If $hX Then Close $hX
+  $hX = Null
   If $hRegrab Then $hRegrab.Stop()
   If $hWatch Then Try $hWatch.Kill()
   If $pDisplay Then
@@ -215,8 +217,14 @@ Private Sub Ungrab()
 
 End
 
-'' Every 100 ms: the keys pressed and let go, and a changed keyboard mapping
-Public Sub Events_Timer()
+'' The keys pressed and let go, and a changed keyboard mapping, as they come
+Public Sub File_Read()
+
+  ReadEvents()
+
+End
+
+Private Sub ReadEvents()
 
   Dim iType, iCode, iState As Integer
   Dim sGrab, sCommand As String
@@ -282,6 +290,7 @@ Public Sub Regrab_Timer()
 
   $hRegrab.Stop()
   Grab()
+  ReadEvents()                                          ' what came while Grab talked to the server: no more wake-up for it
 
 End
 
