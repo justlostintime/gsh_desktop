@@ -10,10 +10,11 @@
 ''' It also shows and steers every player with the desktop's media controls (MPRIS: Rhythmbox, Celluloid, VLC,
 ''' Spotify, Firefox...): the one that plays, else the one that played last. Only one plays at a time: a song from
 ''' here pauses the other player, and this one pauses when another begins. Click the buttons for the song before,
-''' play or pause, and the next one; the keyboard's media keys work too, also for the toy's own songs. The ring is how far the song is; a click on it goes there (in the toy's own
-''' songs). The album's cover is behind it when there is one in the song, beside it, or from the player as a file;
-''' nothing is fetched from the Internet. The players are asked every 2 seconds, every 5 while nothing plays
-''' (busctl).
+''' play or pause, and the next one; the keyboard's media keys work too, also for the toy's own songs. While it
+''' plays, the artist and the song pass by below the title. The ring is how far the song is; a click on it goes
+''' there (in the toy's own songs). The album's cover is behind it when there is one in the song, beside it, or from
+''' the player as a file; nothing is fetched from the Internet. The players are asked every 2 seconds, every 5 while
+''' nothing plays (busctl).
 '
 ' toy-option: Size | number | 220 | Width | 140, 500, pixels
 ' toy-option: Folders | folders | music | Music folders
@@ -90,6 +91,8 @@ Private $iChosen As Integer
 Private $bBusy As Boolean                               ' the players are being asked
 Private $sDo As String                                  ' a button's method, for the moment that is over
 Private $iTicks As Integer
+Private $hPass As Timer                                 ' moves the line with the artist and the song
+Private $fPassing As Float                              ' since when
 
 Public Sub Start(hHost As Object)
 
@@ -152,7 +155,7 @@ Public Sub Tick()
   If $bOwn Then LookAtSong()
   If $sState = "Playing" Then
     iEvery = 2
-    $hHost.Redraw()
+    Pass()
   Endif
   If $iTicks Mod iEvery = 0 Then AskPlayers()
   Inc $iTicks
@@ -1315,7 +1318,11 @@ Public Sub Draw(iW As Integer, iH As Integer)
     Words(aTitle[i], fX - fR * 0.68, fTop, fR * 1.36, fR * 0.21, $iInk, Align.Center, fR * 0.17)
     fTop += fR * 0.21
   Next
-  Words($sArtist, fX - fR * 0.72, fTop + fR * 0.02, fR * 1.44, fR * 0.19, iDim, Align.Center, fR * 0.135)
+  If $sState = "Playing" And If $sArtist And If $sSong Then
+    Passing($sArtist & "  -  " & $sSong & "     •     ", fX - fR * 0.72, fTop + fR * 0.02, fR * 1.44, fR * 0.19, iDim, fR * 0.135)
+  Else
+    Words($sArtist, fX - fR * 0.72, fTop + fR * 0.02, fR * 1.44, fR * 0.19, iDim, Align.Center, fR * 0.135)
+  Endif
 
   Skip(fX - fR * 0.36, fY + fR * 0.36, fR * 0.085, -1)
   Skip(fX + fR * 0.36, fY + fR * 0.36, fR * 0.085, 1)
@@ -1327,6 +1334,49 @@ Public Sub Draw(iW As Integer, iH As Integer)
     If $fLong > 0 Then sTime &= " / " & Clock($fLong)
     Words(sTime, fX - fR * 0.45, fY + fR * 0.63, fR * 0.9, fR * 0.2, iDim, Align.Center, fR * 0.125)
   Endif
+
+End
+
+'' A line that passes by, from right to left, again and again
+Private Sub Passing(sText As String, fX As Float, fY As Float, fW As Float, fH As Float, iColour As Integer, fHigh As Float)
+
+  Dim fLong As Float = SizedFont(fHigh).TextWidth(sText)
+  Dim fAt As Float
+
+  If fLong < 1 Then Return
+  fAt = (Timer - $fPassing) * fHigh * 1.7               ' so many pixels in a second
+  fAt -= Int(fAt / fLong) * fLong
+  Paint.Save()
+  Paint.Rectangle(fX, fY - fH * 0.15, fW, fH * 1.3)     ' (the lower parts of g and p too)
+  Paint.Clip()
+  fAt = fX - fAt
+  While fAt < fX + fW
+    Words(sText, fAt, fY, fLong + 10, fH, iColour, Align.Left, fHigh)
+    fAt += fLong
+  Wend
+  Paint.Restore()
+
+End
+
+'' While a song plays the line moves 20 times a second
+Private Sub Pass()
+
+  If $hPass Then Return
+  $fPassing = Timer
+  $hPass = New Timer As "Pass"
+  $hPass.Delay = 50
+  $hPass.Start()
+
+End
+
+Public Sub Pass_Timer()
+
+  If $sState = "Playing" Then
+    $hHost.Redraw()
+    Return
+  Endif
+  $hPass.Stop()
+  $hPass = Null
 
 End
 
