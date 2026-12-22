@@ -11,7 +11,7 @@
 ' toy-option: Dodge | tick | yes | Flee from the pointer
 ' toy-option: Bubbles | tick | yes | Bubbles
 ' toy-option: Noise | tick | no | Bubble noises
-' toy-option: Volume | number | 40 | Volume of the noises | 5, 100, percent
+' toy-option: Volume | number | 20 | Volume of the noises | 5, 100, percent
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -289,11 +289,12 @@ End
 
 ' ---------------------------------------------------------------- its noises
 
-'' Play one of its noises; one at a time, another meanwhile is left out
+'' Play one of its noises; one at a time, another meanwhile is left out. The sound server's low volumes are next to
+'' silent: the square root makes them of use
 Private Sub Play(iSound As Integer)
 
   If Not $bNoise Or If iSound > $aSounds.Max Then Return
-  $hHost.Run(["paplay", "--client-name=Shrimp", "--volume=" & CStr($iVolume * 65536 \ 100), $aSounds[iSound]])
+  $hHost.Run(["paplay", "--client-name=Shrimp", "--volume=" & CStr(CInt(Sqr($iVolume / 100) * 65536)), $aSounds[iSound]])
 
 End
 
