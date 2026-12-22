@@ -2,9 +2,9 @@
 ''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings). Click the pad for a new note. Click a note to write
 ''' on it; Escape, or a click anywhere else, ends that. Drag a note to move it, drag its lower right corner to make it
 ''' larger or smaller. # before a line makes it a title, ## a smaller one, and ** around words makes them **bold**; the
-''' marks show only while you write. A right click on it has its colour and Delete Note (to the Trash). A note left
-''' empty goes away. Each note is a text file in ~/.gshdesktop/notes; the file places there has where each note is, its
-''' size and colour.
+''' marks show only while you write. A right click on it has its colour, Print, Help and Delete Note (to the Trash). A
+''' note left empty goes away. Each note is a text file in ~/.gshdesktop/notes; the file places there has where each
+''' note is, its size and colour.
 ''' Removing the toy keeps the notes: they are back when it is installed again.
 '
 ' toy-option: Colour | choice | yellow | New notes are | yellow=Yellow, pink=Pink, green=Green, blue=Blue, purple=Purple
@@ -37,8 +37,14 @@ Private $aGrab As Integer[]                             ' dragged: the pointer, 
 Private $bSizing As Boolean
 Private $bMoved As Boolean
 
-Private $sDrop As String                                ' the note to delete
-Private $hDrop As Timer
+Private $aLater As String[]                             ' chosen in a menu: what, and for which note
+Private $hLater As Timer
+Private $hPrinter As Printer
+Private $aPages As Object[]                             ' printing: each page's lines, a String[]
+Private $fPrint As Float
+Private Const Finer As Integer = 4                     ' printed letters are placed on whole points: laid out larger
+Private $hHelp As Window
+
 Private $sWriting As String                             ' the note that is written on
 Private $hPaper As Window                               ' over it, an ordinary window, which gets the keys
 Private $hText As TextArea
@@ -65,8 +71,8 @@ Public Sub Start(hHost As Object)
   $hFront.Delay = 250
   $hKeep = New Timer As "Keep"
   $hKeep.Delay = 1000
-  $hDrop = New Timer As "Drop"
-  $hDrop.Delay = 50
+  $hLater = New Timer As "Later"
+  $hLater.Delay = 50
   $hDone = New Timer As "Done"
   $hDone.Delay = 200
   Look()
@@ -123,6 +129,7 @@ Public Sub Stop()
   Dim cNote As Collection
 
   EndWriting()
+  If $hHelp Then $hHelp.Delete()
   For Each cNote In $cNotes
     cNote["win"].Delete()
   Next
@@ -333,25 +340,42 @@ End
 
 Private Sub ShowMenu(cNote As Collection)
 
-  Dim hMenu, hItem As Menu
+  Dim hMenu, hColours, hItem As Menu
   Dim sColour As String
 
   hMenu = New Menu(cNote["win"])
   hItem = New Menu(hMenu) As "NoteWrite"
   hItem.Text = "Write"
   hItem.Tag = cNote["name"]
-  hItem = New Menu(hMenu)
+  hColours = New Menu(hMenu)
+  hColours.Text = "Colour"
   For Each sColour In Split(ColourNames)
-    hItem = New Menu(hMenu) As "NoteColour"
+    hItem = New Menu(hColours) As "NoteColour"
     hItem.Text = UCase(Left(sColour)) & Mid(sColour, 2)
     hItem.Tag = sColour & "|" & cNote["name"]
     hItem.Checked = sColour = cNote["colour"]
   Next
+  AddLast(hMenu, cNote["name"], cNote["text"])
+  hMenu.Popup()
+
+End
+
+'' What both menus of a note end with
+Private Sub AddLast(hMenu As Menu, sName As String, sText As String)
+
+  Dim hItem As Menu
+
+  If Trim(sText) Then
+    hItem = New Menu(hMenu) As "NotePrint"
+    hItem.Text = "Print..."
+    hItem.Tag = sName
+  Endif
+  hItem = New Menu(hMenu) As "NoteHelp"
+  hItem.Text = "Help"
   hItem = New Menu(hMenu)
   hItem = New Menu(hMenu) As "NoteDelete"
   hItem.Text = "Delete Note"
-  hItem.Tag = cNote["name"]
-  hMenu.Popup()
+  hItem.Tag = sName
 
 End
 
@@ -371,20 +395,50 @@ Public Sub NoteColour_Click()
 
 End
 
-'' Delete Note: a moment later, the menu that was clicked belongs to a window that goes
 Public Sub NoteDelete_Click()
 
-  $sDrop = Last.Tag
-  $hDrop.Start()
+  Later("delete", Last.Tag)
 
 End
 
-Public Sub Drop_Timer()
+Public Sub NotePrint_Click()
 
-  Dim sName As String = $sDrop
+  Later("print", Last.Tag)
+
+End
+
+Public Sub NoteHelp_Click()
+
+  Later("help", "")
+
+End
+
+'' Do it a moment later: the menu that was clicked belongs to a window that may go
+Private Sub Later(sWhat As String, sName As String)
+
+  $aLater = [sWhat, sName]
+  $hLater.Start()
+
+End
+
+Public Sub Later_Timer()
+
+  $hLater.Stop()
+  Select Case $aLater[0]
+    Case "delete"
+      DeleteNote($aLater[1])
+    Case "print"
+      PrintNote($aLater[1])
+    Case "help"
+      ShowHelp()
+  End Select
+
+End
+
+Private Sub DeleteNote(sName As String)
+
   Dim sPath As String = $sDir &/ sName & ".txt"
 
-  $hDrop.Stop()
   If $sWriting = sName Then EndWriting()
   If Exist(sPath) Then Exec ["gio", "trash", sPath] Wait
   If Exist(sPath) Then
@@ -483,9 +537,7 @@ Public Sub Text_Menu()
     hItem.Text = "Select All"
   Endif
   If hMenu.Children.Count Then hItem = New Menu(hMenu)
-  hItem = New Menu(hMenu) As "NoteDelete"
-  hItem.Text = "Delete Note"
-  hItem.Tag = $sWriting
+  AddLast(hMenu, $sWriting, $hText.Text)
   hMenu.Popup()
 
 End
@@ -543,6 +595,7 @@ Public Sub Done_Timer()
     Try aActive = X11.GetWindowProperty(X11.RootWindow, "_NET_ACTIVE_WINDOW")
     Try iActive = aActive[0]
     If iActive = $hPaper.Handle Then $bHadKeys = True
+    If $hHelp And If iActive = $hHelp.Handle Then iActive = $hPaper.Handle   ' Help may be read meanwhile
     If iActive = $hPaper.Handle Or If Not $bHadKeys Then
       $hDone.Start()
       Return
@@ -596,6 +649,158 @@ Private Sub EndWriting()
     If Exist($sDir &/ sName & ".txt") Then Kill $sDir &/ sName & ".txt"
     TakeAway(sName)
   Endif
+
+End
+
+' ---------------------------------------------------------------- printing
+
+'' The print dialog, then the note in black on as many pages as it needs
+Private Sub PrintNote(sName As String)
+
+  Dim sHigh As String
+
+  EndWriting()
+  If Not $cNotes.Exist(sName) Then Return
+  $aLater = [sName]
+  $hPrinter = New Printer As "Print"
+  Try Exec ["locale", "height"] To sHigh                ' the paper of the user's country, in mm
+  If Trim(sHigh) = "279" Then $hPrinter.Paper = Printer.Letter   ' (else A4)
+  If $hPrinter.Configure() Then Return                  ' Cancel
+  $hPrinter.Print()                                     ' (its answer is no use: True for a file that was written)
+
+End
+
+'' A line for DrawRichText, with its font set (a printer's font sizes are too large for the steps of <font size>)
+Private Sub PrintLine(sLine As String) As String
+
+  Dim hFont As Font = Application.Font.Copy()
+  Dim fTimes As Float = 1
+
+  If sLine Begins "# " Then
+    fTimes = 1.65
+    sLine = Mid(sLine, 3)
+  Else If sLine Begins "## " Then
+    fTimes = 1.35
+    sLine = Mid(sLine, 4)
+  Endif
+  hFont.Size = $iLetters * $fPrint * Finer * fTimes
+  Paint.Font = hFont
+  Paint.Background = Color.Black
+  If Not Trim(sLine) Then Return "&nbsp;"               ' an empty line keeps its height
+  If fTimes > 1 Then Return "<b>" & Marked(Replace(Trim(sLine), "**", "")) & "</b>"
+  Return Marked(sLine)
+
+End
+
+'' The lines shared out among pages
+Public Sub Print_Begin()
+
+  Dim sLine As String
+  Dim aPage As New String[]
+  Dim fY, fHigh As Float
+  Dim fMargin As Float = Paint.ResolutionX * 0.5        ' half an inch, and what the printer needs
+  Dim fW As Float = (Paint.W - 2 * fMargin) * Finer
+  Dim fH As Float = (Paint.H - 2 * fMargin) * Finer
+
+  $fPrint = Paint.Font.Size / Application.Font.Size     ' a printer's font sizes have a scale of their own
+  $aPages = New Object[]
+  If $cNotes.Exist($aLater[0]) Then
+    For Each sLine In Split($cNotes[$aLater[0]]["text"], "\n")
+      fHigh = Paint.RichTextSize(PrintLine(sLine), fW).H
+      If fY + fHigh > fH And If aPage.Count Then
+        $aPages.Add(aPage)
+        aPage = New String[]
+        fY = 0
+      Endif
+      aPage.Add(sLine)
+      fY += fHigh
+    Next
+  Endif
+  $aPages.Add(aPage)
+  $hPrinter.Count = $aPages.Count
+
+End
+
+Public Sub Print_Draw()
+
+  Dim sLine As String
+  Dim fY, fHigh As Float
+  Dim fMargin As Float = Paint.ResolutionX * 0.5
+  Dim fW As Float = (Paint.W - 2 * fMargin) * Finer
+
+  If $hPrinter.Page > $aPages.Count Then Return
+  Paint.Save()
+  Paint.Translate(fMargin, fMargin)
+  Paint.Scale(1 / Finer)
+  For Each sLine In $aPages[$hPrinter.Page - 1]
+    sLine = PrintLine(sLine)
+    fHigh = Paint.RichTextSize(sLine, fW).H
+    Paint.DrawRichText(sLine, 0, fY, fW, fHigh, Align.TopLeft)
+    fY += fHigh
+  Next
+  Paint.Restore()
+
+End
+
+' ---------------------------------------------------------------- help
+
+Private Sub ShowHelp()
+
+  Dim hColumn, hRow, hSpring As Panel
+  Dim hLabel As TextLabel
+  Dim hButton As Button
+  Dim sText As String
+
+  If $hHelp Then
+    $hHelp.Activate()
+    Return
+  Endif
+  sText = "<b>Notes</b><br>Click the pad for a new note. Click a note to write on it; press Escape or click anywhere else when you are done. A note left empty goes away.<br><br>"
+  sText &= "<b>Titles and bold</b><br># Shopping &nbsp; a title: # and a space before the line<br>## Later &nbsp; a smaller title<br>**Call Bob** &nbsp; is shown as <b>Call Bob</b><br>The marks show only while you write.<br><br>"
+  sText &= "<b>Move and size</b><br>Drag a note to move it. Drag its folded corner to make it larger or smaller.<br><br>"
+  sText &= "<b>Right click</b><br>On a note: its colour, Print and Delete Note (it goes to the Trash). On the pad: Settings, with the size of the letters, the colour of new notes and how see-through they are.<br><br>"
+  sText &= "<b>Your notes</b><br>They are kept as text files in the folder .gshdesktop/notes of your home folder, also when you remove the toy."
+  $hHelp = New Window As "Help"
+  $hHelp.Title = "Sticky Notes - Help"
+  $hHelp.Arrangement = Arrange.Fill
+  $hHelp.SkipTaskbar = True
+  $hHelp.Stacking = Window.Above
+  hColumn = New Panel($hHelp)
+  hColumn.Arrangement = Arrange.Vertical
+  hColumn.Padding = 16
+  hColumn.Margin = True
+  hColumn.Spacing = True
+  hLabel = New TextLabel(hColumn)
+  hLabel.Expand = True
+  hLabel.Wrap = True
+  hLabel.Alignment = Align.TopLeft
+  hLabel.Text = sText
+  hRow = New Panel(hColumn)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Height = 32
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  hButton = New Button(hRow) As "HelpClose"
+  hButton.Text = "Close"
+  hButton.Width = 110
+  hButton.Foreground = Color.ButtonForeground
+  hButton.Cancel = True                                 ' Escape
+  $hHelp.Resize(500, hLabel.Font.RichTextHeight(sText, 460) + 100)
+  $hHelp.Center()
+  $hHelp.Show()
+  $hHelp.Activate()
+
+End
+
+Public Sub HelpClose_Click()
+
+  $hHelp.Close()
+
+End
+
+Public Sub Help_Close()
+
+  $hHelp = Null
 
 End
 
