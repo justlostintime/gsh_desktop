@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.14). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.15). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
