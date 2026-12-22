@@ -8,14 +8,16 @@
 ''' Usage:  deskicons [segment]     run it
 '''         deskicons -q [segment]  stop it
 '''
-''' Icons sit on a grid, never under a panel: the space docks reserve (their struts) is left free, and an icon that ends
-''' up under one (a panel moved, a screen gone) moves to the nearest free place. Clicks: a click selects an icon (Ctrl
-''' adds or removes one), a drag on empty space selects those in the rectangle, a double click or Enter opens them, a
-''' drag moves them (onto Trash: to the trash; onto a folder: into it; onto another program's window: the files are
-''' dropped there, and that program copies, moves or links them). Delete moves the selected ones to the trash, F2
-''' renames, F5 refreshes, Ctrl+A selects all. A right click on an icon: open, rename, move to trash; on empty space:
-''' new folder, new document, open the Desktop folder, a terminal there, arrange by name, refresh, the background
-''' settings, the screens' layout (the gsh Settings window's Appearance and Displays pages).
+''' Icons sit on a grid, never under a panel: the space docks reserve (their struts) is left free, and an icon that
+''' ends up under one (a panel moved, a screen gone) moves to the nearest free place. Clicks: a click selects an
+''' icon (Ctrl adds or removes one), a drag on empty space selects those in the rectangle, a double click or Enter
+''' opens them, a drag moves them (onto Trash: to the trash; onto a folder: into it; onto another program's window:
+''' the files are dropped there, and that program copies, moves or links them). A file dropped where one of that
+''' name is already: a box asks to keep both (the new one as "name (2)"), replace it (the old one goes to the trash)
+''' or skip it. Delete moves the selected ones to the trash, F2 renames, F5 refreshes, Ctrl+A selects all. A right
+''' click on an icon: open, rename, move to trash; on empty space: new folder, new document, open the Desktop
+''' folder, a terminal there, arrange by name, refresh, the background settings, the screens' layout (the gsh
+''' Settings window's Appearance and Displays pages).
 '''
 ''' Places are kept in ~/.gshdesktop/config/deskicons.conf (Icons/Names, Icons/Places). The first time, the places
 ''' caja had are taken over where they are on a screen and free.
@@ -113,6 +115,10 @@ Private $iDragY As Integer
 Private $hDragWidget As Pointer                         ' the drawing area's GTK widget, once its drag signals are connected
 Private $sDragUris As String                            ' the files being dragged, as text/uri-list
 Private $bOwnDrag As Boolean                            ' our own icons are being dragged by GTK
+Private $aPuts As New Variant[]                         ' drops waiting to be done: each [paths, folder, action, cell or Null]
+Private $hPut As Timer
+Private $bPutting As Boolean
+Private $bClashAll As Boolean                           ' the name clash box: the same answer for the rest
 Private $bBand As Boolean
 Private $aBand As Integer[]
 
@@ -205,6 +211,8 @@ Public Sub Main()
   $hBackReload.Delay = 300
   $hBackWatch = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", "org.mate.background"] For Read As "BackWatch"   ' ends with us, a crash too
   Try $hPlacesWatch = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", "org.mate.caja.desktop"] For Read As "PlacesWatch"   ' (no caja: no such settings)
+  $hPut = New Timer As "Put"
+  $hPut.Delay = 20
   $hScan = New Timer As "Scan"
   $hScan.Delay = 3000
   $hScan.Start()
@@ -1589,24 +1597,12 @@ Public Sub Area_Drop()
     sDir = $sDesk
     If Not IsDir(sDir) Then Try Mkdir sDir
     aCell = Snap(Drag.X - $iCellW \ 2, Drag.Y - $iCellH \ 2)
-    For Each sPath In aPaths
-      $cPlaces[File.Name(sPath)] = Key(aCell[0], aCell[1])   ' all there: the first gets it, the others the nearest free
-    Next
   Endif
-  For Each sPath In aPaths
-    If File.Dir(sPath) = sDir Then Continue             ' already there
-    If Drag.Action = Drag.Link Then
-      aCmd = ["ln", "-s", sPath, sDir &/ File.Name(sPath)]
-    Else If DropAction() = "copy" Then
-      aCmd = ["gio", "copy", "-r", sPath, sDir & "/"]
-    Else
-      aCmd = ["gio", "move", sPath, sDir & "/"]
-    Endif
-    sOut = ""
-    Exec aCmd To sOut
-    If Process.LastValue <> 0 Then Try Exec ["notify-send", "-i", "dialog-error", "Not put on the desktop", File.Name(sPath) & ": " & Trim(sOut)]
-  Next
-  Reload()
+  If Drag.Action = Drag.Link Then
+    PutLater(aPaths, sDir, "link", aCell)
+  Else
+    PutLater(aPaths, sDir, DropAction(), aCell)
+  Endif
 Catch
   Error "deskicons: drop: "; Error.Text
 
@@ -2155,15 +2151,168 @@ End
 Private Sub MoveSelectedInto(sDir As String)
 
   Dim hItem As DeskItem
-  Dim aCmd As String[] = ["gio", "move"]
+  Dim aPaths As New String[]
 
   For Each hItem In Selected()
-    If Not hItem.IsSpecial And If hItem.Path <> sDir Then aCmd.Add(hItem.Path)
+    If Not hItem.IsSpecial And If hItem.Path <> sDir Then aPaths.Add(hItem.Path)
   Next
-  If aCmd.Count = 2 Then Return
-  aCmd.Add(sDir & "/")
-  Try Exec aCmd Wait
+  If aPaths.Count Then PutLater(aPaths, sDir, "move", Null)
+
+End
+
+'' Files to move, copy or link into a folder: done a moment later, when the drop itself is over (the program they
+'' came from waits for its end, and a box may ask something first)
+Private Sub PutLater(aPaths As String[], sDir As String, sAction As String, aCell As Integer[])
+
+  Dim aPut As New Variant[]
+
+  aPut.Add(aPaths)
+  aPut.Add(sDir)
+  aPut.Add(sAction)
+  aPut.Add(aCell)
+  $aPuts.Add(aPut)
+  $hPut.Start()
+
+End
+
+Public Sub Put_Timer()
+
+  Dim aPut As Variant[]
+
+  $hPut.Stop()
+  If $bPutting Then Return                              ' a box is open: that round takes the new ones too
+  $bPutting = True
+  While $aPuts.Count
+    aPut = $aPuts[0]
+    $aPuts.Remove(0)
+    PutFiles(aPut[0], aPut[1], aPut[2], aPut[3])
+  Wend
+  $bPutting = False
   Reload()
+Catch
+  $bPutting = False
+  Error "deskicons: put: "; Error.Text
+
+End
+
+'' Moves, copies or links files into a folder, never over one that is there: a box asks what to do with each
+Private Sub PutFiles(aPaths As String[], sDir As String, sAction As String, aCell As Integer[])
+
+  Dim sPath, sTarget, sFrom, sTo, sReal, sName, sOut, sPlace As String
+  Dim aClash As New String[]
+  Dim aCmd As String[]
+  Dim iDo As Integer
+  Dim iAll As Integer = -1
+  Dim iLeft As Integer
+  Dim bInside As Boolean
+
+  sTo = RealPath(sDir)
+  If Not sTo Then
+    PutFailed(File.Name(sDir), "The folder is not there.")
+    Return
+  Endif
+  For Each sPath In aPaths
+    If RealPath(File.Dir(sPath)) <> sTo And If Exist(sTo &/ File.Name(sPath)) Then aClash.Add(sPath)
+  Next
+  iLeft = aClash.Count
+  For Each sPath In aPaths
+    sName = File.Name(sPath)
+    sFrom = RealPath(File.Dir(sPath))
+    If sFrom = sTo Then Continue                        ' already there (a link to its folder too)
+    If Not Exist(sPath) Then
+      PutFailed(sName, "It is not there any more.")
+      Continue
+    Endif
+    sReal = sFrom &/ sName
+    If sAction <> "link" And If (sTo & "/") Begins (sReal & "/") Then
+      PutFailed(sName, "A folder cannot be put inside itself.")
+      Continue
+    Endif
+    sTarget = sTo &/ sName
+    sPlace = ""
+    If Exist(sTarget) Then
+      bInside = sReal Begins (sTarget & "/")            ' the new one is in the folder of that name: no replacing it
+      iDo = iAll
+      If iDo < 0 Or If iDo = 2 And bInside Then
+        iDo = AskClash(sReal, sTarget, Not bInside, iLeft - 1)
+        If $bClashAll Then iAll = iDo
+      Endif
+      Dec iLeft
+      If iDo = 0 Then Continue
+      If Not Exist(sReal) Then Continue                 ' gone while the box was open
+      If iDo = 2 And If Exist(sTarget) Then
+        If sTo = RealPath($sDesk) Then sPlace = $cPlaces[sName]   ' the new one takes the old one's place
+        sOut = ""
+        Exec ["gio", "trash", sTarget] To sOut
+        If Exist(sTarget) Then
+          PutFailed(sName, "The one there could not be put in the trash, so it was not replaced. " & Trim(sOut))
+          Continue
+        Endif
+      Else If iDo = 1 Then
+        sTarget = FreeName(sTarget)
+      Endif
+    Endif
+    Select Case sAction
+      Case "link"
+        aCmd = ["ln", "-s", "-T", "--", sReal, sTarget]
+      Case "copy"
+        aCmd = ["cp", "-r", "--preserve=timestamps", "-n", "-T", "--", sReal, sTarget]
+      Case Else
+        aCmd = ["mv", "-n", "-T", "--", sReal, sTarget]
+    End Select
+    sOut = ""
+    aCmd.Insert(["sh", "-c", "exec \"$@\" 2>&1", "sh"], 0)   ' why it failed is on its error output
+    Exec aCmd To sOut
+    If Process.LastValue <> 0 Then
+      PutFailed(sName, Trim(sOut))
+      Continue
+    Endif
+    If sPlace Then
+      $cPlaces[File.Name(sTarget)] = sPlace
+    Else If aCell Then                                  ' all there: the first gets it, the others the nearest free
+      $cPlaces[File.Name(sTarget)] = Key(aCell[0], aCell[1])
+    Endif
+  Next
+
+End
+
+Private Sub PutFailed(sName As String, sWhy As String)
+
+  Try Exec ["notify-send", "-i", "dialog-error", "Not moved or copied", sName & ": " & sWhy]
+
+End
+
+'' The folder itself, links followed; "" when it is not there
+Private Sub RealPath(sDir As String) As String
+
+  Dim sOut As String
+
+  Exec ["realpath", "-e", "-z", "--", sDir] To sOut
+  If Right$(sOut, 1) = Chr$(0) Then sOut = Left$(sOut, -1)
+  Return sOut
+
+End
+
+'' A name not taken yet: report.txt -> report (2).txt
+Private Sub FreeName(sPath As String) As String
+
+  Dim sBase As String = File.Name(sPath)
+  Dim sExt As String
+  Dim iDot As Integer
+  Dim i As Integer = 2
+
+  If Not IsDir(sPath) Then
+    iDot = RInStr(sBase, ".")
+    If iDot > 5 And If Mid$(sBase, iDot - 4, 4) = ".tar" Then iDot -= 4
+    If iDot > 1 Then
+      sExt = Mid$(sBase, iDot)
+      sBase = Left$(sBase, iDot - 1)
+    Endif
+  Endif
+  While Exist(File.Dir(sPath) &/ (sBase & " (" & CStr(i) & ")" & sExt))
+    Inc i
+  Wend
+  Return File.Dir(sPath) &/ (sBase & " (" & CStr(i) & ")" & sExt)
 
 End
 
@@ -2706,6 +2855,85 @@ Private Sub AskChoice(sText As String, aButtons As String[]) As Integer
   hBox.Resize(Max(384, iWidth), 130)
   hBox.Center()
   Return hBox.ShowModal() - 1
+
+End
+
+'' A file of that name is there already: 0 skip, 1 keep both, 2 replace. $bClashAll: the same for the iMore others
+Private Sub AskClash(sNew As String, sOld As String, bReplace As Boolean, iMore As Integer) As Integer
+
+  Dim hBox As Window = DialogBox("Already There")
+  Dim aColours As Integer[] = Colours()
+  Dim hLabel As TextLabel
+  Dim hCheck As CheckBox
+  Dim hRow As Panel
+  Dim hSpring As Panel
+  Dim hButton, hSkip As Button
+  Dim iHeight As Integer = 190
+
+  $bClashAll = False
+  hLabel = New TextLabel(hBox)
+  hLabel.Text = "<b>" & Html$(File.Name(sOld)) & "</b> is already in " & Html$(File.Name(File.Dir(sOld))) & "."
+  hLabel.Wrap = True
+  hLabel.Height = 44
+  hLabel = New TextLabel(hBox)
+  hLabel.Text = "The one there: " & Html$(FileFacts(sOld)) & "<br>The new one: " & Html$(FileFacts(sNew))
+  hLabel.Height = 44
+  hLabel = New TextLabel(hBox)
+  hLabel.Foreground = aColours[2]
+  hLabel.Height = 22
+  If bReplace Then
+    hLabel.Text = "Replace puts the one there in the trash."
+  Else
+    hLabel.Text = "It cannot be replaced: the new one is inside it."
+  Endif
+  If iMore > 0 Then
+    hCheck = New CheckBox(hBox) As "ClashAll"
+    hCheck.Text = "Do the same for the other " & CStr(iMore) & " already there"
+    If iMore = 1 Then hCheck.Text = "Do the same for the other one already there"
+    hCheck.Foreground = aColours[1]
+    hCheck.Height = 24
+    iHeight += 30
+  Endif
+  hRow = New Panel(hBox)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 32
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  hSkip = DialogButton(hRow, "Skip", False)
+  hSkip.Tag = "c0"
+  If bReplace Then
+    hButton = DialogButton(hRow, "Replace", False)
+    hButton.Cancel = False
+    hButton.Tag = "c2"
+  Endif
+  hButton = DialogButton(hRow, "Keep Both", True)
+  hButton.Tag = "c1"
+  hSkip.Cancel = True                                   ' Escape; set last: the other buttons' Cancel clears it
+  hBox.Resize(460, iHeight)
+  hBox.Center()
+  hButton.SetFocus()
+  Return Max(0, hBox.ShowModal() - 1)                   ' closed: skipped
+
+End
+
+Public Sub ClashAll_Click()
+
+  $bClashAll = Last.Value
+
+End
+
+'' A file's size and date, as the box shows them
+Private Sub FileFacts(sPath As String) As String
+
+  Dim hStat As Stat = Stat(sPath)
+  Dim sDate As String = Format$(hStat.LastModified, "yyyy-mm-dd hh:nn:ss")
+
+  If IsDir(sPath) Then Return "folder, " & sDate
+  If hStat.Size < 1024 Then Return CStr(hStat.Size) & " bytes, " & sDate
+  If hStat.Size < 1048576 Then Return Format$(hStat.Size / 1024, "0.0") & " KB, " & sDate
+  If hStat.Size < 1073741824 Then Return Format$(hStat.Size / 1048576, "0.0") & " MB, " & sDate
+  Return Format$(hStat.Size / 1073741824, "0.0") & " GB, " & sDate
 
 End
 
