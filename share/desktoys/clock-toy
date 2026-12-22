@@ -1,6 +1,7 @@
 '' clock: a clock with hands or digits, with the date if you like.
 ''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings). It looks at the time as each second begins and
-''' draws itself again only when what it shows has changed: once a minute without the seconds.
+''' draws itself again only when what it shows has changed: once a minute without the seconds. Only the plate behind it is
+''' see-through; from half on, hands and letters get a thin edge, so they can be read over a picture.
 '
 ' toy-option: Face | choice | hands | Face | hands=Hands, digits=Digits
 ' toy-option: Size | number | 200 | Width | 100, 600, pixels
@@ -8,7 +9,7 @@
 ' toy-option: Date | tick | yes | Show the date
 ' toy-option: Hours24 | tick | yes | 24 hours (with digits)
 ' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
-' toy-option: Plate | tick | yes | A plate behind it (else only the clock itself, over the desktop)
+' toy-option: SeeThrough | number | 16 | Plate see-through | 0, 100, percent (100: no plate)
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -25,9 +26,10 @@ Private $sFace As String
 Private $bSeconds As Boolean
 Private $bDate As Boolean
 Private $bHours24 As Boolean
-Private $bPlate As Boolean
+Private $iSee As Integer                                ' how see-through the plate is, in percent; 100: none
+Private $bFaint As Boolean                              ' so much that the picture behind shows: edges drawn
 Private $bDark As Boolean
-Private $iEdge As Integer                               ' without a plate: the edge around hands and letters
+Private $iEdge As Integer                               ' with a faint plate: the edge around hands and letters
 Private $sShown As String                               ' the time drawn last
 
 Public Sub Start(hHost As Object)
@@ -46,7 +48,8 @@ Public Sub Changed()
   $bSeconds = $hHost.Setting("Seconds")
   $bDate = $hHost.Setting("Date")
   $bHours24 = $hHost.Setting("Hours24")
-  $bPlate = $hHost.Setting("Plate")
+  $iSee = Max(0, Min(100, $hHost.Setting("SeeThrough")))
+  $bFaint = $iSee >= 50
   Select Case $hHost.Setting("Colours")
     Case "dark"
       $bDark = True
@@ -115,7 +118,7 @@ Public Sub Draw(iW As Integer, iH As Integer)
     iPlate = &HF6F6F6
   Endif
   iDim = Color.Merge(iInk, iPlate, 0.4)
-  If Not $bPlate Then iDim = iInk                       ' over a picture grey cannot be read
+  If $bFaint Then iDim = iInk                       ' over a picture grey cannot be read
   $iEdge = Color.SetAlpha(iPlate, 90)
   Paint.Antialias = True
   If $sFace = "digits" Then
@@ -133,9 +136,9 @@ Private Sub DrawDigits(dNow As Date, iW As Integer, iH As Integer, iInk As Integ
   Dim i, iTimeH As Integer
   Dim fTop As Float
 
-  If $bPlate Then
+  If $iSee < 100 Then
     RoundBox(iW, iH, iH / 8)
-    Paint.Background = Color.SetAlpha(iPlate, 40)
+    Paint.Background = Color.SetAlpha(iPlate, $iSee * 255 \ 100)
     Paint.Fill()
   Endif
   sWide = sTime                                         ' measured with the widest digits, so it does not jump about
@@ -161,13 +164,13 @@ Private Sub DrawHands(dNow As Date, iW As Integer, iInk As Integer, iPlate As In
   Dim fMinute As Float = Minute(dNow) + Second(dNow) / 60
 
   If Not $bSeconds Then fMinute = Minute(dNow)
-  If $bPlate Then
+  If $iSee < 100 Then
     Paint.Ellipse(1, 1, iW - 2, iW - 2)
-    Paint.Background = Color.SetAlpha(iPlate, 40)
+    Paint.Background = Color.SetAlpha(iPlate, $iSee * 255 \ 100)
     Paint.Fill()
     Paint.Ellipse(fR * 0.03, fR * 0.03, fR * 1.94, fR * 1.94)
     Paint.LineWidth = fR * 0.03
-    Paint.Background = iDim
+    Paint.Background = Color.SetAlpha(iDim, Max(0, $iSee - 50) * 255 \ 50)   ' the ring goes with the plate
     Paint.Stroke()
   Endif
   Paint.LineCap = Paint.LineCapRound
@@ -198,7 +201,7 @@ Private Sub Hand(fR As Float, fTurn As Float, fFrom As Float, fTo As Float, fWid
   Dim fX As Float = Sin(fTurn * 2 * Pi)
   Dim fY As Float = - Cos(fTurn * 2 * Pi)
 
-  If Not $bPlate Then
+  If $bFaint Then
     Paint.MoveTo(fR + fX * fFrom * fR, fR + fY * fFrom * fR)
     Paint.LineTo(fR + fX * fTo * fR, fR + fY * fTo * fR)
     Paint.LineWidth = fWidth * fR + 3
@@ -213,12 +216,12 @@ Private Sub Hand(fR As Float, fTurn As Float, fFrom As Float, fTo As Float, fWid
 
 End
 
-'' Text in the middle of a box, without a plate with an edge around the letters
+'' Text in the middle of a box, with a faint plate with an edge around the letters
 Private Sub Words(sText As String, fX As Float, fY As Float, fW As Float, fH As Float, iColour As Integer)
 
   Dim iX, iY As Integer
 
-  If Not $bPlate Then
+  If $bFaint Then
     Paint.Background = $iEdge
     For iX = -1 To 1
       For iY = -1 To 1
