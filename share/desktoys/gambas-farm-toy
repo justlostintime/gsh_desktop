@@ -603,9 +603,10 @@ Public Sub Click()
   $hList.Header = GridView.None
   $hList.Grid = False
   $hList.ScrollBar = Scroll.Vertical
-  $hList.Columns.Count = 2
+  $hList.Columns.Count = 3
   $hList.Columns[0].Width = 60
   $hList.Columns[1].Expand = True
+  $hList.Columns[2].Width = 110
 
   $hAbout = New Panel(hRow)
   $hAbout.Arrangement = Arrange.Vertical
@@ -1197,6 +1198,14 @@ Public Sub Programs_Data({Row} As Integer, {Column} As Integer)
     If Not sKey Then $hLook.Start()
     Return
   Endif
+  If {Column} = 2 Then
+    If sKey And If sId Not Begins "=" Then
+      $hList.Data.Alignment = Align.Right
+      $hList.Data.Padding = 12
+      $hList.Data.RichText = "<small>↓ " & Downloads($cItem[sId]) & "</small>"
+    Endif
+    Return
+  Endif
   If Not sKey Then
     $hList.Data.Text = "..."
     $hList.Data.Foreground = Color.Merge(Color.TextForeground, Color.TextBackground, 0.5)
@@ -1217,6 +1226,20 @@ Public Sub Programs_Data({Row} As Integer, {Column} As Integer)
   sLine = Fitting(sLine, $hList.Columns[1].Width - 28)
   $hList.Data.RichText = "<b>" & Html(cItem["Name"]) & "</b> " & Html(cItem["Full"]) & sMark & "<br><small>" & Html(sLine) & "</small>"
   If Not IconOf(sId) And If Not $cNoIcon.Exist(sId) Then $hLook.Start()
+
+End
+
+'' How often it was downloaded: this version / all its versions, as the Gambas editor shows it
+Private Sub Downloads(cItem As Collection) As String
+
+  Dim sAll As String = Text(cItem["FullDownloadCount"])
+  Dim sThis As String = Text(cItem["DownloadCount"])
+  Dim sText As String
+
+  If Not sAll Then sAll = "0"
+  sText = "<b>" & Html(sAll) & "</b>"
+  If sThis And If sThis <> sAll Then Return Html(sThis) & " / " & sText
+  Return sText
 
 End
 
@@ -1502,6 +1525,7 @@ Private Sub ShowAbout()
     sDate = Text(cItem["UploadDate"])
     If Len(sDate) >= 8 Then Try sText &= "\n\nPublished: " & Format(Date(CInt(Left(sDate, 4)), CInt(Mid(sDate, 5, 2)), CInt(Mid(sDate, 7, 2))), "d mmmm yyyy")
     sText &= "\nSize: " & SizeText(cItem["Size"]) & "\nDownloads: " & cItem["FullDownloadCount"]
+    If Text(cItem["DownloadCount"]) <> Text(cItem["FullDownloadCount"]) And If cItem["DownloadCount"] Then sText &= " (this version: " & cItem["DownloadCount"] & ")"
     If Text(cItem["VoteCount"]) <> "0" Then sText &= "\nVotes: " & cItem["VoteCount"]
     If cItem["RequiredGambasVersion"] Then sText &= "\nFor Gambas " & cItem["RequiredGambasVersion"] & " or later"
     If $cMine.Exist(sKey) Then sText &= "\nInstalled here: " & $cMine[sKey]
