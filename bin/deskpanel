@@ -2404,16 +2404,25 @@ Private Sub VolumeShow()
   Else
     $hVolume.Tooltip = "Volume " & CStr($iVolume) & "%" & If($bMuted, ", muted", "") & "\n" & $sSinkName & "\n\nWheel: louder or softer, middle click: mute"
   Endif
-  If $hVolWin And If $hVolWin.Visible Then
-    If Timer - $fVolTouched > 0.6 Then                  ' not while the slider is being moved
-      $bFilling = True
-      $hVolSlider.MaxValue = Max(100, $iVolume)
-      $hVolSlider.Value = Max(0, $iVolume)
-      $bFilling = False
-    Endif
-    $hVolLabel.Text = CStr(Max(0, $iVolume)) & "%"
-    $hVolMute.Picture = Icon(VolumeIconName())
-    $hVolMute.Tooltip = If($bMuted, "Unmute", "Mute")
+  If $hVolWin And If $hVolWin.Visible Then VolumeFill()
+
+End
+
+'' The pop-up's slider, number and mute button show the volume (also called before it is shown: it opens with them)
+Private Sub VolumeFill()
+
+  If Timer - $fVolTouched > 0.6 Then                    ' not while the slider is being moved
+    $bFilling = True
+    $hVolSlider.MaxValue = Max(100, $iVolume)
+    $hVolSlider.Value = Max(0, $iVolume)
+    $bFilling = False
+  Endif
+  $hVolLabel.Text = CStr(Max(0, $iVolume)) & "%"
+  $hVolMute.Picture = Icon(VolumeIconName())
+  If $bMuted Then
+    $hVolMute.Tooltip = "Unmute"
+  Else
+    $hVolMute.Tooltip = "Mute"
   Endif
 
 End
@@ -2590,7 +2599,7 @@ Private Sub VolumePopup()
   iGaps += 1
 
   $fVolTouched = 0
-  VolumeShow()
+  VolumeFill()
   $hVolWin.Resize(Min(iW, 560), iH + (iGaps + 2) * Desktop.Scale)   ' the spacing between the rows, the margin above and below
 
   PlaceBeside($hVolWin, $hVolume)
