@@ -70,6 +70,10 @@ Private $hEditor As TextEditor
 Private $hState As Label
 Private $hOut As TerminalView
 Private $hSide As ScrollView                            ' it scrolls the terminal sideways: columns stay whole
+Private $hBar As ScrollBar                              ' up and down, always shown at the visible edge of the result
+Private $hTermBar As ScrollBar                          ' the terminal's own, out of sight at the end of its long lines
+Private $hBarWatch As Observer
+Private $hBarSoon As Timer                              ' the terminal counts its lines a moment after a Print
 Private $hHelp As Window                                ' the help, one window kept
 Private $bDark As Boolean
 Private $iBack As Integer
@@ -258,7 +262,10 @@ Private Sub MakeWindow()
   $hState.Expand = True
   $hState.Foreground = $iDim
   MakeButton(hRow, "Help", "Help").Tooltip = "F1: how to use it, and the keys"
-  $hSide = New ScrollView(hPane) As "Side"
+  hRow = New Panel(hPane)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Expand = True
+  $hSide = New ScrollView(hRow) As "Side"
   $hSide.Expand = True
   $hSide.Border = False
   $hSide.ScrollBar = Scroll.Horizontal
@@ -269,6 +276,12 @@ Private Sub MakeWindow()
   $hOut.Background = $iBack
   $hOut.Foreground = $iFore
   If $bDark Then $hOut.Background = &H1E1F22
+  $hBar = New ScrollBar(hRow) As "Bar"
+  $hBar.Resize(Style.ScrollbarSize, 200)                ' higher than wide: it goes up and down
+  $hBarSoon = New Timer As "BarSoon"
+  $hBarSoon.Delay = 100
+  $hTermBar = FindBar($hOut)
+  If $hTermBar Then $hBarWatch = New Observer($hTermBar) As "TermBar"
 
   aLayout = $hConf["Window/Layout", [22, 42, 36]]
   If Not aLayout Or If aLayout.Count <> 3 Then aLayout = [22, 42, 36]
@@ -291,6 +304,53 @@ Private Sub FitResult()
   Dim iWidth As Integer = Max($hSide.ClientW, WideResult * $hOut.CharWidth + 16)
 
   If $hOut.W <> iWidth Or If $hOut.H <> $hSide.ClientH Then $hOut.Move(0, 0, iWidth, $hSide.ClientH)
+  $hBarSoon.Start()
+
+End
+
+'' The scroll bar inside the terminal: it has no property for it
+Private Sub FindBar(hParent As Container) As ScrollBar
+
+  Dim hChild As Control
+  Dim hFound As ScrollBar
+
+  For Each hChild In hParent.Children
+    If hChild Is ScrollBar Then Return hChild
+    If hChild Is Container Then
+      hFound = FindBar(hChild)
+      If hFound Then Return hFound
+    Endif
+  Next
+  Return Null
+
+End
+
+Private Sub ShowBar()
+
+  If Not $hTermBar Then Return
+  $hBar.MaxValue = $hTermBar.MaxValue
+  $hBar.PageStep = $hTermBar.PageStep
+  $hBar.Step = 3
+  If $hBar.Value <> $hTermBar.Value Then $hBar.Value = $hTermBar.Value
+
+End
+
+Public Sub TermBar_Change()
+
+  ShowBar()
+
+End
+
+Public Sub BarSoon_Timer()
+
+  $hBarSoon.Stop()
+  ShowBar()
+
+End
+
+Public Sub Bar_Change()
+
+  If $hTermBar And If $hTermBar.Value <> $hBar.Value Then $hTermBar.Value = $hBar.Value
 
 End
 
@@ -916,7 +976,10 @@ Private Sub ShowPending()
   Dim sText As String = $sPending
 
   $sPending = ""
-  If sText Then $hOut.Print(EditorLines(sText))
+  If sText Then
+    $hOut.Print(EditorLines(sText))
+    $hBarSoon.Start()
+  Endif
 
 End
 
@@ -934,6 +997,7 @@ Private Sub ClearResult()
   $hFlush.Stop()
   $sPending = ""
   $hOut.Clear()
+  $hBarSoon.Start()
 
 End
 
