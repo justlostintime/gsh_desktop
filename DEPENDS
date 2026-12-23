@@ -30,6 +30,7 @@ pulseaudio-utils
 network-manager
 udisks2
 polkitd
+pkexec
 util-linux
 curl
 libsecret-tools

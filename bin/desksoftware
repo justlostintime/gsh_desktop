@@ -1,0 +1,702 @@
+#!/usr/bin/env -S gsh -u --
+'' desksoftware: Desktop Software, the optional apps of the gsh desktop: install, open, update and remove them.
+'''
+''' Usage:  desksoftware        open the window (or bring the open one to the front)
+'''         desksoftware -q     close it
+'''
+''' It lists the packages whose name starts with gsh-app- and nothing else: those the computer's package sources (gsh's
+''' PPA) have, and those installed. The title and the text of each come from its package.
+'''   Install, Update   get it with what it needs
+'''   Open              start it
+'''   Remove            asks first; the app's settings and your files stay
+'''   Check for New     asks the package sources what is new (apt-get update)
+''' The list itself needs no password; the others do, all but Open: the password box (deskpolkit) asks for it.
+'''
+''' Opened by Desktop Software in the applications menu (deskmenu), just above Settings.
+'''
+''' Needs X11, gb.gtk3, gb.signal, gb.settings, apt, pkexec, gtk-launch.
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.settings", "gb.signal"
+
+Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
+Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
+Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+
+Private Const Title As String = "Desktop Software"
+Private Const Prefix As String = "gsh-app-"             ' the optional apps' packages: only these are listed
+
+Private $sPidFile As String
+Private $hWin As Window
+Private $hState As Label
+Private $hCheck As Button
+Private $hSide As ScrollView
+Private $aApps As New Collection[]                      ' name, title, brief, about, version, size, installed
+Private $hAgain As Timer                                ' the list drawn again after a new width
+Private $iDrawn As Integer                              ' the width it is drawn for
+Private $hApt As Process                                ' the running apt-get
+Private $sApt As String                                 ' what it said
+Private $sDoing As String                               ' install, remove, check
+Private $sDoingTitle As String
+Private $bDark As Boolean
+Private $iBack As Integer
+Private $iFore As Integer
+Private $iDim As Integer
+
+Public Sub Main()
+
+  Dim i As Integer
+
+  XSetErrorHandler(dlsym(Null, "getpid"))               ' a closed window's X error does not end us
+  For i = 1 To Args.Max
+    Select Case Args[i]
+      Case "-q"
+        If Not Running() Then
+          Print "desksoftware: not running"
+        Else
+          Exec ["kill", "-TERM", Trim(File.Load($sPidFile))] Wait
+        Endif
+        Quit 0
+      Case "-h", "--help"
+        Print "desksoftware        the optional apps of the gsh desktop: install, open, update, remove"
+        Print "desksoftware -q     close it"
+        Quit 0
+      Default
+        Error "desksoftware: unknown option "; Args[i]
+        Quit 2
+    End Select
+  Next
+  Themed()
+  If Running() Then                                     ' one window: the open one comes to the front
+    Exec ["kill", "-USR1", Trim(File.Load($sPidFile))] Wait
+    Quit 0
+  Endif
+  File.Save($sPidFile, CStr(Application.Id) & "\n")
+  Signal[Signal.SIGUSR1].Catch
+  Signal[Signal.SIGTERM].Catch
+  MakeWindow()
+  ReadApps()
+  Draw()
+  ShowCount()
+
+End
+
+Public Sub Application_Signal(Number As Integer)
+
+  If Number = Signal.SIGUSR1 Then
+    $hWin.Show()
+    $hWin.Raise()
+    $hWin.Activate()
+  Else
+    $hWin.Close()
+  Endif
+
+End
+
+' ---------------------------------------------------------------- the window
+
+Private Sub MakeWindow()
+
+  Dim hRow As Panel
+
+  $hAgain = New Timer As "Again"
+  $hAgain.Delay = 150
+
+  $hWin = New Window As "Win"
+  $hWin.Title = Title
+  $hWin.Arrangement = Arrange.Vertical
+  $hWin.Margin = True
+  $hWin.Spacing = True
+  $hWin.Background = $iBack
+  Try $hWin.Icon = Picture["icon:/48/system-software-install"]
+  $hWin.Resize(700, 460)
+
+  hRow = New Panel($hWin)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 32
+  $hState = New Label(hRow)
+  $hState.Expand = True
+  $hState.Foreground = $iDim
+  $hCheck = MakeButton(hRow, "Check for New", "check")
+  $hCheck.Tooltip = "Ask the package sources which apps and newer versions there are"
+
+  $hSide = New ScrollView($hWin) As "Side"
+  $hSide.Expand = True
+  $hSide.Border = False
+  $hSide.ScrollBar = Scroll.Vertical
+  $hSide.Background = $iBack
+
+  $hWin.Center()
+  $hWin.Show()
+
+End
+
+Private Sub MakeButton(hParent As Container, sText As String, sTag As String) As Button
+
+  Dim hButton As Button
+
+  hButton = New Button(hParent) As "Bar"
+  hButton.Tag = sTag
+  hButton.Text = sText
+  hButton.Width = hButton.Font.TextWidth(sText) + 32
+  hButton.Foreground = Color.ButtonForeground           ' set: gb.gtk3 draws a button's own text dark under the pointer
+  Return hButton
+
+End
+
+Public Sub Win_Close()
+
+  If $hApt Then                                         ' the system's packages are being changed: not left alone
+    Say("Wait until this is done…")
+    Stop Event
+    Return
+  Endif
+  Try Kill $sPidFile
+  Quit 0
+
+End
+
+Public Sub Win_KeyPress()
+
+  If Key.Code = Key.Escape Then $hWin.Close()
+
+End
+
+Public Sub Side_Resize()
+
+  If $hSide.ClientW <> $iDrawn Then $hAgain.Start()
+
+End
+
+Public Sub Again_Timer()
+
+  $hAgain.Stop()
+  If $hSide.ClientW <> $iDrawn Then Draw()
+
+End
+
+Private Sub Say(sText As String)
+
+  $hState.Text = sText
+
+End
+
+Private Sub ShowCount()
+
+  Dim cApp As Collection
+  Dim iIn, iNew As Integer
+
+  For Each cApp In $aApps
+    If cApp!installed Then Inc iIn
+    If IsNewer(cApp) Then Inc iNew
+  Next
+  If $aApps.Count = 0 Then
+    Say("")
+  Else If iNew Then
+    Say(CStr(iIn) & " of " & CStr($aApps.Count) & " installed, " & CStr(iNew) & " to update")
+  Else
+    Say(CStr(iIn) & " of " & CStr($aApps.Count) & " installed")
+  Endif
+
+End
+
+'' The list: a box for each app
+Private Sub Draw()
+
+  Dim cApp As Collection
+  Dim hText As TextLabel
+  Dim iTop As Integer = 4
+  Dim iWidth As Integer
+
+  $iDrawn = $hSide.ClientW
+  iWidth = Max(300, $iDrawn - 8)
+  $hSide.Children.Clear()
+  For Each cApp In $aApps
+    iTop += DrawApp(cApp, iTop, iWidth) + 10
+  Next
+  If $aApps.Count Then Return
+  hText = New TextLabel($hSide)
+  hText.Foreground = $iFore
+  hText.Text = "No optional apps are known here yet.<br><br>Press <b>Check for New</b>. When there are still none, gsh's package source (PPA) is missing on this computer: the desktop's wiki, page Installation, tells how to add it."
+  hText.Move(8, 12, iWidth - 16, hText.Font.RichTextHeight(hText.Text, iWidth - 16) + 8)
+
+End
+
+'' One app's box at iTop; returns its height
+Private Sub DrawApp(cApp As Collection, iTop As Integer, iWidth As Integer) As Integer
+
+  Dim hBox As Panel
+  Dim hText As TextLabel
+  Dim hButton As Button
+  Dim aButtons As New String[]
+  Dim sButton, sNote As String
+  Dim iY, iText As Integer
+  Dim iX As Integer = iWidth - 12
+
+  hBox = New Panel($hSide)
+  hBox.Background = Color.Merge($iBack, $iFore, 0.06)
+  hBox.Move(4, iTop, iWidth, 100)
+
+  If cApp!installed Then
+    aButtons.Add("remove")
+    aButtons.Add("open")
+    If IsNewer(cApp) Then aButtons.Add("update")
+  Else
+    aButtons.Add("install")
+  Endif
+  For Each sButton In aButtons                          ' from the right
+    hButton = MakeButton(hBox, UCase(Left(sButton)) & Mid(sButton, 2), sButton & " " & cApp!name)
+    iX -= hButton.Width
+    hButton.Move(iX, 12, hButton.Width, 30)
+    hButton.Enabled = Not $hApt
+    iX -= 8
+  Next
+
+  iText = iX - 12
+  hText = AddText(hBox, "<b>" & Html(cApp!title) & "</b>", $iFore, 12, 12, iText)
+  hText.Font.Size += 2
+  hText.Height = hText.Font.RichTextHeight(hText.Text, iText) + 4
+  iY = hText.Y + hText.H
+  If cApp!brief Then
+    hText = AddText(hBox, Html(cApp!brief), $iFore, 12, iY, iText)
+    iY += hText.H
+  Endif
+  iY = Max(iY, 48) + 4
+  If cApp!about Then
+    hText = AddText(hBox, Replace(Html(cApp!about), "\n", "<br>"), $iDim, 12, iY, iWidth - 24)
+    iY += hText.H + 4
+  Endif
+  If Not cApp!installed Then
+    sNote = "Version " & cApp!version & ", " & SizeText(cApp!size) & " to download"
+  Else If IsNewer(cApp) Then
+    sNote = "Version " & cApp!installed & " installed, " & cApp!version & " is newer"
+  Else
+    sNote = "Version " & cApp!installed & " installed"
+  Endif
+  hText = AddText(hBox, Html(sNote), $iDim, 12, iY, iWidth - 24)
+  iY += hText.H + 8
+  hBox.Height = iY
+  Return iY
+
+End
+
+Private Sub AddText(hBox As Panel, sRich As String, iColor As Integer, iX As Integer, iY As Integer, iWidth As Integer) As TextLabel
+
+  Dim hText As TextLabel
+
+  hText = New TextLabel(hBox)
+  hText.Foreground = iColor
+  hText.Text = sRich
+  hText.Move(iX, iY, iWidth, hText.Font.RichTextHeight(sRich, iWidth) + 4)
+  Return hText
+
+End
+
+Private Sub SizeText(iBytes As Integer) As String
+
+  If iBytes < 1000000 Then Return CStr(Max(1, iBytes \ 1000)) & " kB"
+  Return Format(iBytes / 1000000, "0.0") & " MB"
+
+End
+
+' ---------------------------------------------------------------- the apps
+
+'' The packages named gsh-app-..., as apt and dpkg know them: no password, no connection
+Private Sub ReadApps()
+
+  Dim sOut, sLine, sPart, sName As String
+  Dim aPart As String[]
+  Dim aNames As New String[]
+  Dim cIn As New Collection
+  Dim cApp As Collection
+  Dim iPos As Integer
+
+  $aApps.Clear()
+  Exec ["env", "LC_ALL=C.UTF-8", "dpkg-query", "-W", "-f", "${Package}\\t${Version}\\t${db:Status-Status}\\n", Prefix & "*"] To sOut   ' none: an error, no output
+  For Each sLine In Split(sOut, "\n", "", True)
+    aPart = Split(sLine, "\t")
+    If aPart.Count = 3 And If aPart[2] = "installed" Then cIn[aPart[0]] = aPart[1]
+  Next
+  Exec ["env", "LC_ALL=C.UTF-8", "apt-cache", "search", "--names-only", "^" & Prefix] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    sName = Split(sLine, " ")[0]
+    If IsApp(sName) And If Not aNames.Exist(sName) Then aNames.Add(sName)
+  Next
+  If aNames.Count = 0 Then Return
+  aNames.Sort()
+  Exec ["env", "LC_ALL=C.UTF-8", "apt-cache", "show", "--no-all-versions"].Insert(aNames) To sOut
+  For Each sPart In Split(Replace(sOut, "\n\n", "\x01"), "\x01", "", True)   ' one part for each package
+    cApp = New Collection
+    cApp["name"] = Field(sPart, "Package")
+    cApp["version"] = Field(sPart, "Version")
+    cApp["size"] = 0
+    Try cApp["size"] = CInt(Field(sPart, "Size"))
+    cApp["brief"] = Field(sPart, "Description")
+    If Not cApp["brief"] Then cApp["brief"] = Field(sPart, "Description-en")
+    cApp["about"] = About(sPart)
+    If Not IsApp(cApp!name) Then Continue
+    cApp!installed = cIn[cApp!name]
+    iPos = InStr(cApp!brief, ": ")                      ' "Title: what it does"
+    If iPos Then
+      cApp!title = Left(cApp!brief, iPos - 1)
+      sLine = Mid(cApp!brief, iPos + 2)
+      cApp!brief = UCase(Left(sLine)) & Mid(sLine, 2)
+    Else
+      cApp!title = Mid(cApp!name, Len(Prefix) + 1)
+    Endif
+    $aApps.Add(cApp)
+  Next
+
+End
+
+'' One field of a package's description by apt: "Version: 0.1.0"
+Private Sub Field(sPart As String, sKey As String) As String
+
+  Dim sLine As String
+
+  For Each sLine In Split(sPart, "\n")
+    If sLine Begins sKey & ":" Then Return Trim(Mid(sLine, Len(sKey) + 2))
+  Next
+  Return ""
+
+End
+
+'' The longer text: the lines after Description that start with a space; one with only a point is an empty line
+Private Sub About(sPart As String) As String
+
+  Dim sLine, sText As String
+  Dim bIn As Boolean
+
+  For Each sLine In Split(sPart, "\n")
+    If Not (sLine Begins " ") Then
+      bIn = sLine Begins "Description:" Or sLine Begins "Description-en:"
+    Else If bIn Then
+      If Trim(sLine) = "." Then
+        sText &= "\n"
+      Else
+        sText &= Trim(sLine) & " "
+      Endif
+    Endif
+  Next
+  Return Trim(sText)
+
+End
+
+'' A package name of ours: it goes into a command run by the administrator
+Private Sub IsApp(sName As String) As Boolean
+
+  Dim i As Integer
+
+  If Not (sName Begins Prefix) Or If Len(sName) = Len(Prefix) Then Return False
+  For i = 1 To Len(sName)
+    If InStr("abcdefghijklmnopqrstuvwxyz0123456789+-.", Mid(sName, i, 1)) = 0 Then Return False
+  Next
+  Return True
+
+End
+
+Private Sub IsNewer(cApp As Collection) As Boolean
+
+  If Not cApp!installed Or If cApp!installed = cApp!version Then Return False
+  Exec ["dpkg", "--compare-versions", cApp!version, "gt", cApp!installed] Wait
+  Return Process.LastValue = 0
+
+End
+
+Private Sub FindApp(sName As String) As Collection
+
+  Dim cApp As Collection
+
+  For Each cApp In $aApps
+    If cApp!name = sName Then Return cApp
+  Next
+  Return Null
+
+End
+
+' ---------------------------------------------------------------- what the buttons do
+
+Public Sub Bar_Click()
+
+  Dim aPart As String[] = Split(Last.Tag, " ")
+  Dim cApp As Collection
+
+  If $hApt Then Return
+  If aPart[0] = "check" Then
+    Apt("check", "", ["update"])
+    Return
+  Endif
+  cApp = FindApp(aPart[1])
+  If Not cApp Then Return
+  Select Case aPart[0]
+    Case "install", "update"
+      Apt("install", cApp!title, ["-y", "install", cApp!name])
+    Case "remove"
+      If MayRemove(cApp) Then Apt("remove", cApp!title, ["-y", "remove", cApp!name])
+    Case "open"
+      OpenApp(cApp)
+  End Select
+
+End
+
+'' Asked first, with what else would go: apt tells without doing it
+Private Sub MayRemove(cApp As Collection) As Boolean
+
+  Dim sOut, sLine As String
+  Dim aPart As String[]
+  Dim aMore As New String[]
+  Dim sText As String = "Remove " & cApp!title & "? Its settings and your own files stay."
+
+  Say("Looking what would be removed…")
+  Wait 0.05                                             ' shown before apt works it out
+  Exec ["env", "LC_ALL=C.UTF-8", "apt-get", "-s", "remove", cApp!name] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    aPart = Split(sLine, " ")
+    If aPart[0] = "Remv" And If aPart[1] <> cApp!name Then aMore.Add(aPart[1])
+  Next
+  If aMore.Count Then sText &= "\n\nThese need it and are removed too: " & aMore.Join(", ")
+  ShowCount()
+  Return Confirm(sText, "Remove")
+
+End
+
+'' apt-get as the administrator; the password box asks. What it says is kept for an error
+Private Sub Apt(sDoing As String, sTitle As String, aArgs As String[])
+
+  Dim aCmd As String[] = ["pkexec", "/usr/bin/apt-get"]   ' short: the password box shows it
+
+  aCmd.Insert(aArgs)
+  $sApt = ""
+  $sDoing = sDoing
+  $sDoingTitle = sTitle
+  Select Case sDoing
+    Case "install"
+      Say("Installing " & sTitle & "…")
+    Case "remove"
+      Say("Removing " & sTitle & "…")
+    Case Else
+      Say("Asking the package sources…")
+  End Select
+  $hApt = Exec aCmd For Read As "Apt"
+  $hCheck.Enabled = False
+  Draw()
+
+End
+
+Public Sub Apt_Read()
+
+  $sApt &= Read #Last, -4096
+
+End
+
+Public Sub Apt_Error(sText As String)
+
+  $sApt &= sText
+
+End
+
+Public Sub Apt_Kill()
+
+  Dim iValue As Integer = -1
+  Dim sBefore, sNow As String
+  Dim cApp As Collection
+
+  If Last.State = Process.Stopped Then iValue = Last.Value
+  $hApt = Null
+  $hCheck.Enabled = True
+  For Each cApp In $aApps
+    sBefore &= cApp!name & " " & cApp!version & "\n"
+  Next
+  ReadApps()
+  Draw()
+  ShowCount()
+  If iValue = 126 Or If iValue = 127 Then               ' pkexec: the password box was closed, or refused
+    Say("Nothing was changed: no permission.")
+  Else If iValue Then
+    Failed()
+  Else If $sDoing = "install" Then
+    Say($sDoingTitle & " is installed.")
+  Else If $sDoing = "remove" Then
+    Say($sDoingTitle & " is removed.")
+  Else
+    For Each cApp In $aApps
+      sNow &= cApp!name & " " & cApp!version & "\n"
+    Next
+    If InStr($sApt, "\nErr:") Or If InStr($sApt, "W: Failed to fetch") Then   ' apt-get update ends with 0 then too
+      Failed()
+    Else If sNow = sBefore Then
+      Say("Nothing new.")
+    Else
+      Say("The list has changed.")
+    Endif
+  Endif
+
+End
+
+'' apt's own reasons, in a box
+Private Sub Failed()
+
+  Dim sLine As String
+  Dim aWhy As New String[]
+  Dim sText As String = "That did not work."
+
+  For Each sLine In Split($sApt, "\n", "", True)
+    If sLine Begins "E: " Or If sLine Begins "W: Failed" Then
+      If aWhy.Count < 6 Then aWhy.Add(Mid(sLine, 4))
+    Endif
+  Next
+  Say("That did not work.")
+  If aWhy.Count Then sText &= "\n\n" & aWhy.Join("\n")
+  If $sDoing = "install" Then sText &= "\n\nCheck for New may help: the list of packages can be old."
+  Confirm(sText, "")
+
+End
+
+'' Its menu entry, started as the applications menu does
+Private Sub OpenApp(cApp As Collection)
+
+  Dim sOut, sLine As String
+
+  Exec ["dpkg", "-L", cApp!name] To sOut
+  For Each sLine In Split(sOut, "\n", "", True)
+    If sLine Begins "/usr/share/applications/" And If sLine Ends ".desktop" Then
+      Exec ["setsid", "-f", "env", "-C", User.Home, "gtk-launch", File.BaseName(sLine)]
+      Say("Opening " & cApp!title & "…")
+      Return
+    Endif
+  Next
+  Say(cApp!title & " has no menu entry to open.")
+
+End
+
+'' A question with Cancel and sButton (True: sButton); without one a message with OK
+Private Sub Confirm(sText As String, sButton As String) As Boolean
+
+  Dim hBox As Window
+  Dim hText As TextLabel
+  Dim hRow, hSpace As Panel
+  Dim hButton As Button
+  Dim aText As String[] = ["Cancel", sButton]
+  Dim i As Integer
+
+  If Not sButton Then aText = ["OK"]
+  hBox = New Window
+  hBox.Title = Title
+  hBox.Arrangement = Arrange.Vertical
+  hBox.Margin = True
+  hBox.Spacing = True
+  hBox.Background = $iBack
+  hText = New TextLabel(hBox)
+  hText.Text = Replace(Html(sText), "\n", "<br>")
+  hText.Foreground = $iFore
+  hText.Width = 420
+  hText.Height = hText.Font.RichTextHeight(hText.Text, 420) + 8
+  hRow = New Panel(hBox)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = 34
+  hSpace = New Panel(hRow)
+  hSpace.Expand = True
+  For i = 0 To aText.Max
+    hButton = New Button(hRow) As "Answer"
+    hButton.Text = aText[i]
+    hButton.Tag = i + 1
+    hButton.Cancel = i = 0
+    hButton.Width = hButton.Font.TextWidth(hButton.Text) + 32
+    hButton.Foreground = Color.ButtonForeground
+  Next
+  hBox.Resize(450, hText.Height + 34 + 40)
+  hBox.Center()
+  Return hBox.ShowModal() = 2
+
+End
+
+Public Sub Answer_Click()
+
+  Last.Window.Close(Last.Tag)
+
+End
+
+'' The desktop's colour mode; GTK reads its theme only at the start, so we start again once with it
+Private Sub Themed()
+
+  Dim sMode As String = "dark"
+  Dim hDesktop As Settings
+
+  Try hDesktop = New Settings(User.Home &/ ".gshdesktop/config/desktop.conf")
+  If hDesktop Then Try sMode = hDesktop["Desktop/Mode", "dark"]
+  $bDark = sMode <> "light" And sMode <> "system"
+  If sMode = "system" Then $bDark = Color.Background < &H808080
+  If $bDark Then
+    $iBack = &H2B2B2B
+    $iFore = &HEEEEEE
+    $iDim = &HAAAAAA
+  Else If sMode = "light" Then
+    $iBack = &HF2F2F2
+    $iFore = &H202020
+    $iDim = &H555555
+  Else
+    $iBack = Color.Background
+    $iFore = Color.Foreground
+    $iDim = Color.Merge(Color.Foreground, Color.Background, 0.35)
+  Endif
+  If sMode = "system" Then Return
+  If Env["DESKSOFTWARE_THEMED"] Then Return
+  Env["DESKSOFTWARE_THEMED"] = "1"
+  If $bDark Then
+    Env["GTK_THEME"] = "Adwaita:dark"
+  Else
+    Env["GTK_THEME"] = "Adwaita"
+  Endif
+  StartAgain()
+
+End
+
+'' exec in the same pid, with the new environment
+Private Sub StartAgain()
+
+  Dim aArgs, aDirs As String[]
+  Dim sDir As String
+  Dim pArgv As Pointer
+  Dim i As Integer
+
+  aDirs = [Application.TempDir]
+  If Env["XDG_RUNTIME_DIR"] Then aDirs.Add(Env["XDG_RUNTIME_DIR"] &/ "gambas" &/ CStr(Application.Id))
+  For Each sDir In aDirs
+    If sDir Ends "/" & CStr(Application.Id) Then Try Exec ["rm", "-rf", sDir] Wait
+  Next
+  aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
+  If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
+  pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
+  For i = 0 To aArgs.Max
+    Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
+  Next
+  Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
+  execv("/proc/self/exe", pArgv)
+  Error "desksoftware: cannot start again"
+
+End
+
+'' True when another one runs ($sPidFile set either way)
+Private Sub Running() As Boolean
+
+  Dim sDir As String = Env["XDG_RUNTIME_DIR"]
+  Dim sPid As String
+
+  If Not sDir Or If Not IsDir(sDir) Then sDir = "/tmp"
+  $sPidFile = sDir &/ "desksoftware-" & User.Name & ".pid"
+  Try sPid = Trim(File.Load($sPidFile))
+  If Not sPid Or If sPid = CStr(Application.Id) Then Return False
+  If Not Exist("/proc" &/ sPid) Then Return False
+  Return InStr(File.Load("/proc" &/ sPid &/ "cmdline"), "desksoftware") > 0
+
+Catch
+  Return False
+
+End

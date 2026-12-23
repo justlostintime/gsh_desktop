@@ -190,6 +190,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   is asked, through a request file and SIGUSR2). Drag the bar at its top to move it; it opens there next time (back in the middle of
   the active screen when that place is off every screen). Its own settings, the place, the pinned programs and
   the use counts, are in `~/.gshdesktop/config/desklaunch.conf` (gb.settings), so they last without deskd.
+- `bin/desksoftware` - Desktop Software, opened from the applications menu, just above Settings: the optional apps (the
+  packages whose name starts with `gsh-app-`, and nothing else), each with its description and Install, Update, Open or
+  Remove. **Check for New** asks the package sources. The list needs no password; changing something does (the password
+  box, deskpolkit). It uses apt, so an app comes with all it needs. `desksoftware -q` closes it.
 - `bin/deskmenu` - the applications menu, opened by the panel's gsh logo: a dark window with a search box (a
   regular expression over names, descriptions, keywords and commands), MATE's categories (All Programs first) and
   the session buttons (lock, switch user, log out, suspend, restart, shut down, asked first where they end the
