@@ -99,6 +99,7 @@ Private $hAbout As Panel
 Private $hPicture As PictureBox
 Private $hNamed As Label
 Private $hBy As Label
+Private $hGot As Label                                  ' how often it was downloaded
 Private $hScreen As PictureBox
 Private $hText As TextArea
 Private $hButtons As Panel
@@ -667,7 +668,7 @@ Private Sub MakeAbout()
 
   Dim hRow, hBox As Panel
 
-  hRow = NewRow($hAbout, 64)
+  hRow = NewRow($hAbout, 78)
   $hPicture = New PictureBox(hRow)
   $hPicture.Width = 64
   $hPicture.Alignment = Align.Center
@@ -678,7 +679,9 @@ Private Sub MakeAbout()
   $hNamed.Font = Font["Bold,+3"]
   $hNamed.Height = 32
   $hBy = New Label(hBox)
-  $hBy.Height = 26
+  $hBy.Height = 22
+  $hGot = New Label(hBox)
+  $hGot.Height = 22
   $hScreen = New PictureBox($hAbout)
   $hScreen.Height = 190
   $hScreen.Alignment = Align.Center
@@ -1502,6 +1505,7 @@ Private Sub ShowAbout()
   $hPicture.Picture = Null
   $hNamed.Text = ""
   $hBy.Text = ""
+  $hGot.Text = ""
   $hText.Text = ""
   $hButtons.Visible = $sChosen <> ""
   $hMore.Visible = $sChosen <> ""
@@ -1521,11 +1525,12 @@ Private Sub ShowAbout()
     $hNamed.Text = cItem["Name"]
     $hNamed.Tooltip = cItem["Name"]
     $hBy.Text = cItem["Full"] & " by " & cItem["Vendor"]
+    $hGot.Text = "Downloads: " & cItem["FullDownloadCount"]
+    If Text(cItem["DownloadCount"]) <> Text(cItem["FullDownloadCount"]) And If cItem["DownloadCount"] Then $hGot.Text &= " (this version: " & cItem["DownloadCount"] & ")"
     sText = cItem["Description"]
     sDate = Text(cItem["UploadDate"])
     If Len(sDate) >= 8 Then Try sText &= "\n\nPublished: " & Format(Date(CInt(Left(sDate, 4)), CInt(Mid(sDate, 5, 2)), CInt(Mid(sDate, 7, 2))), "d mmmm yyyy")
-    sText &= "\nSize: " & SizeText(cItem["Size"]) & "\nDownloads: " & cItem["FullDownloadCount"]
-    If Text(cItem["DownloadCount"]) <> Text(cItem["FullDownloadCount"]) And If cItem["DownloadCount"] Then sText &= " (this version: " & cItem["DownloadCount"] & ")"
+    sText &= "\nSize: " & SizeText(cItem["Size"])
     If Text(cItem["VoteCount"]) <> "0" Then sText &= "\nVotes: " & cItem["VoteCount"]
     If cItem["RequiredGambasVersion"] Then sText &= "\nFor Gambas " & cItem["RequiredGambasVersion"] & " or later"
     If $cMine.Exist(sKey) Then sText &= "\nInstalled here: " & $cMine[sKey]
