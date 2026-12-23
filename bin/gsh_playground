@@ -11,6 +11,9 @@
 '''   Stop (Esc) ends the run
 '''   Reset      removes your copy, with your changes, and shows the original again (asks first when you changed it)
 '''   Help (F1)  how to use it, and the keys
+''' The list shows how often you ran each example (3×), so the ones with no number are those you missed; the learning
+''' order has how many of each topic you ran, the line under the list how many of all. Reset does not change it.
+'''
 ''' Your copy of each example you open is a file in ~/.gsh_desktop_playground; a dot in the list marks those you
 ''' changed. The examples come from github.com/justlostintime/gambas-playground-examples; those seen once are kept in
 ''' ~/.cache/gsh-desktop/playground and work without a connection.
@@ -54,6 +57,8 @@ Private $hSplit As HSplit
 Private $hOrder As Button
 Private $hFind As TextBox
 Private $hList As TreeView
+Private $hDone As Label                                 ' under the list: how many you ran
+Private $cTopics As New Collection                      ' a topic's row in the list -> all its examples
 Private $hTitle As Label
 Private $hRun As Button
 Private $hStop As Button
@@ -214,6 +219,9 @@ Private Sub MakeWindow()
   $hList.Expand = True
   $hList.Background = $iBack
   $hList.Foreground = $iFore
+  $hDone = New Label(hPane)
+  $hDone.Height = 22
+  $hDone.Foreground = $iDim
 
   hPane = MakePane()                                    ' the code
   hRow = MakeRow(hPane)
@@ -489,6 +497,7 @@ Private Sub Fill()
 
   $bFilling = True
   $hList.Clear()
+  $cTopics.Clear()
   If $bLearning Then
     For Each sTopic In Topics()
       Inc i
@@ -498,11 +507,14 @@ Private Sub Fill()
       sTopicKey = "#" & CStr(i)
       For Each sName In aNames
         If Not $cTitles.Exist(sName) Then Continue
+        If Not $cTopics.Exist(sTopicKey) Then $cTopics[sTopicKey] = New String[]
+        $cTopics[sTopicKey].Add(sName)
         If aRest <> aNames And If aRest.Exist(sName) Then aRest.Remove(aRest.Find(sName))
         Inc iNumber
         If sFind And If InStr(LCase($cTitles[sName]), sFind) = 0 And If InStr(LCase(aPart[0]), sFind) = 0 Then Continue
         If Not $hList.Exist(sTopicKey) Then
           $hList.Add(sTopicKey, aPart[0])
+          $hList[sTopicKey].Tag = aPart[0]
           $hList[sTopicKey].Foreground = $iDim
         Endif
         $hList.Add(sName, CStr(iNumber) & ". " & RowText(sName), Null, sTopicKey)
@@ -522,6 +534,39 @@ Private Sub Fill()
     $hList[$sName].EnsureVisible()
   Endif
   $bFilling = False
+  ShowDone()
+
+End
+
+'' How often you ran an example
+Private Sub Runs(sName As String) As Integer
+
+  Return $hConf["Runs/" & sName, 0]
+
+End
+
+Private Sub CountDone(aNames As String[]) As Integer
+
+  Dim sName As String
+  Dim iDone As Integer
+
+  For Each sName In aNames
+    If Runs(sName) Then Inc iDone
+  Next
+  Return iDone
+
+End
+
+'' How many you ran: of each topic shown, and of all
+Private Sub ShowDone()
+
+  Dim aNames As String[]
+
+  For Each aNames In $cTopics
+    If Not $hList.Exist($cTopics.Key) Then Continue
+    $hList[$cTopics.Key].Text = $hList[$cTopics.Key].Tag & "  " & CStr(CountDone(aNames)) & " of " & CStr(aNames.Count)
+  Next
+  $hDone.Text = "You ran " & CStr(CountDone($aNames)) & " of " & CStr($aNames.Count)
 
 End
 
@@ -534,8 +579,11 @@ End
 
 Private Sub RowText(sName As String) As String
 
-  If IsChanged(sName) Then Return $cTitles[sName] & "  ●"
-  Return $cTitles[sName]
+  Dim sText As String = $cTitles[sName]
+
+  If Runs(sName) Then sText &= "  " & CStr(Runs(sName)) & "×"
+  If IsChanged(sName) Then sText &= "  ●"
+  Return sText
 
 End
 
@@ -810,6 +858,10 @@ Private Sub RunIt()
   $hStop.Visible = True
   Say("Running…")
   $hClock.Start()
+  $hConf["Runs/" & $sName] = Runs($sName) + 1
+  Try $hConf.Save()
+  ShowMark($sName)
+  ShowDone()
 
 End
 
@@ -1066,6 +1118,9 @@ Private Sub HelpText() As String
   aText.Add("")
   aText.Add("Your changes are saved by themselves, in the folder .gsh_desktop_playground")
   aText.Add("in your home folder. A dot ● in the list marks the examples you changed.")
+  aText.Add("")
+  aText.Add("A number like 3× in the list is how often you ran an example. Those with")
+  aText.Add("no number are the ones you have not run yet.")
   aText.Add("")
   aText.Add("When the code asks for something, click in the right side and type there.")
   aText.Add("")
