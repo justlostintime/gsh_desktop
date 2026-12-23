@@ -16,11 +16,12 @@
 ''' name is already: a box asks to keep both (the new one as "name (2)"), replace it (the old one goes to the trash)
 ''' or skip it. Delete moves the selected ones to the trash, F2 renames, F5 refreshes, Ctrl+A selects all. A right
 ''' click on an icon: open, rename, move to trash; on empty space: new folder, new document, open the Desktop
-''' folder, a terminal there, arrange by name, refresh, the background settings, the screens' layout (the gsh
+''' folder, a terminal there, the Gambas Playground, arrange by name, refresh, the background settings, the screens' layout (the gsh
 ''' Settings window's Appearance and Displays pages).
 '''
 ''' Places are kept in ~/.gshdesktop/config/deskicons.conf (Icons/Names, Icons/Places). The first time, the places
-''' caja had are taken over where they are on a screen and free.
+''' caja had are taken over where they are on a screen and free. The Gambas Playground's icon is put on the desktop once
+''' (Icons/Playground remembers it): deleted, it stays away.
 '''
 ''' The background is MATE's (org.mate.background: a picture, how it is placed, a colour around it); a screen can have a
 ''' picture of its own, by its connector, in the same file: Picture/<connector> (a file, or "none": only the colour) and
@@ -200,6 +201,7 @@ Public Sub Main()
 
   SetSize($hConf["Icons/Size", 48])
   $sDesk = DesktopDir()
+  AddPlayground()
   LoadPlaces()
   ReadLayout()
   MakeWindow()
@@ -229,6 +231,36 @@ Private Sub DesktopDir() As String
   sDir = Trim(sDir)
   If Not sDir Or If sDir = User.Home Then sDir = User.Home &/ "Desktop"
   Return sDir
+
+End
+
+'' The Gambas Playground's icon, put on the desktop once for each user (the package cannot: root installs it for
+'' everybody). Deleted, it stays away: Icons/Playground remembers that it was made
+Private Sub AddPlayground()
+
+  Dim sData As String = Env["XDG_DATA_HOME"]
+  Dim sDirs As String = Env["XDG_DATA_DIRS"]
+  Dim sDir, sEntry As String
+
+  If $hConf["Icons/Playground", False] Then Return
+  If Not System.Find("gsh_playground") Or If Not IsDir($sDesk) Then Return
+  If Not sData Then sData = User.Home &/ ".local/share"
+  If Not sDirs Then sDirs = "/usr/local/share:/usr/share"
+  For Each sDir In Split(sData & ":" & sDirs, ":", "", True)
+    sEntry = sDir &/ "applications/gsh-playground.desktop"
+    If Exist(sEntry) Then Break
+    sEntry = ""
+  Next
+  If Not sEntry Then Return
+  If Not Exist($sDesk &/ "gsh-playground.desktop") Then
+    File.Save($sDesk &/ "gsh-playground.desktop", File.Load(sEntry))
+    Chmod $sDesk &/ "gsh-playground.desktop" To "rwxr-xr-x"   ' other desktops start only launchers that may run
+  Endif
+  $hConf["Icons/Playground"] = True
+  $hConf.Save()
+
+Catch
+  Error "deskicons: the playground's icon: "; Error.Text
 
 End
 
@@ -2450,6 +2482,11 @@ Private Sub DesktopMenu()
   hItem = New Menu($hMenu) As "Act"
   hItem.Text = "Open a Terminal Here"
   hItem.Tag = "terminal"
+  If System.Find("gsh_playground") Then
+    hItem = New Menu($hMenu) As "Act"
+    hItem.Text = "Gambas Playground"
+    hItem.Tag = "playground"
+  Endif
   hItem = New Menu($hMenu)
   hItem = New Menu($hMenu) As "Act"
   hItem.Text = "Arrange Icons by Name"
@@ -2515,6 +2552,8 @@ Public Sub Act_Click()
       Start(["gio", "open", $sDesk], User.Home)
     Case "terminal"
       Start(Split(If(GSetting("org.mate.applications-terminal", "exec"), GSetting("org.mate.applications-terminal", "exec"), "x-terminal-emulator"), " ", "", True), $sDesk)
+    Case "playground"
+      Start(["gsh_playground"], User.Home)
     Case "arrange"
       Arrange()
     Case "refresh"
