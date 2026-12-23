@@ -801,9 +801,13 @@ Class AuthBox
   Private Const RowHeight As Integer = 30
   Private Const ButtonHeight As Integer = 30
   Private Const LabelWidth As Integer = 80
+  Private Const Arrow As String = "  ▾"
 
   Private $hWin As Window
-  Private $hWho As ComboBox
+  Private $hWho As Button                               ' who answers, when there is a choice
+  Private $sWho As String
+  Private $hPicked As Button                            ' the chosen one's button in it
+  Private $hList As Window                              ' the users to choose from, while it is open
   Private $hPrompt As Label
   Private $hField As TextBox
   Private $hInfo As TextLabel
@@ -814,7 +818,6 @@ Class AuthBox
   Private $aColours As Integer[]
   Private $bDone As Boolean
   Private $bFailed As Boolean
-  Private $bReady As Boolean                            ' built: a ComboBox raises Click as its first item is chosen
   Private $hTop As Panel
   Private $hTitle As Label
   Private $hMessage As TextLabel
@@ -828,10 +831,10 @@ Class AuthBox
     Dim hRow, hText, hSpring As Panel
     Dim hIcon As PictureBox
     Dim hLabel As Label
-    Dim sName As String
     Dim hPicture As Picture
 
     Request = hReq
+    If hReq.Users.Count Then $sWho = hReq.Users[0]
     $aColours = aColours
     $hWin = New Window As "Win"
     $hWin.Title = "Authentication - gsh desktop"
@@ -890,13 +893,11 @@ Class AuthBox
     hLabel.Width = LabelWidth
     hLabel.Foreground = aColours[1]
     If hReq.Users.Count > 1 Then
-      $hWho = New ComboBox(hRow) As "Who"
-      $hWho.ReadOnly = True
+      $hWho = New Button(hRow) As "Who"                 ' not a ComboBox: its opened list is always in the theme's colours
+      $hWho.Text = $sWho & Arrow
       $hWho.Expand = True
-      For Each sName In hReq.Users
-        $hWho.Add(sName)
-      Next
-      $hWho.Index = 0
+      $hWho.Background = aColours[3]
+      $hWho.Foreground = aColours[1]
     Else
       hLabel = New Label(hRow)
       hLabel.Expand = True
@@ -952,7 +953,6 @@ Class AuthBox
 
     Fit()
     Place()
-    $bReady = True
     $hWin.Show
     $hWin.Activate
     StartHelper()
@@ -1030,9 +1030,7 @@ Class AuthBox
 
   Private Sub Who() As String
 
-    If $hWho Then Return $hWho.Text
-    If Request.Users.Count > 0 Then Return Request.Users[0]
-    Return ""
+    Return $sWho
 
   End
 
@@ -1129,7 +1127,43 @@ Catch
 
   Public Sub Who_Click()
 
-    If Not $bReady Then Return
+    Dim hButton As Button
+    Dim hFrame As Panel
+    Dim sName As String
+    Dim iPicked As Integer
+
+    $hList = New Window As "List"
+    $hList.Border = False
+    $hList.Arrangement = Arrange.Vertical
+    $hList.Padding = 1                                  ' the edge: the window's own colour
+    $hList.Margin = True
+    $hList.Background = $aColours[4]
+    hFrame = New Panel($hList)
+    hFrame.Expand = True
+    hFrame.Background = $aColours[3]
+    hFrame.Arrangement = Arrange.Vertical
+    For Each sName In Request.Users
+      hButton = New Button(hFrame) As "Pick"
+      hButton.Text = sName
+      hButton.Tag = sName
+      If sName = Who() Then $hPicked = hButton
+      hButton.Border = False
+      hButton.Height = RowHeight
+      hButton.Background = $aColours[3]
+      hButton.Foreground = $aColours[1]
+    Next
+    $hList.Resize($hWho.W, Request.Users.Count * RowHeight + 2)
+    iPicked = $hList.ShowPopup($hWho.ScreenX, $hWho.ScreenY + $hWho.H + 1)
+    $hList = Null
+    $hPicked = Null
+    If $bDone Then Return                               ' withdrawn meanwhile
+    If iPicked > 0 Then sName = Request.Users[iPicked - 1]
+    If iPicked = 0 Or If sName = Who() Then             ' closed without a choice, or the same one
+      If $hField.Enabled Then $hField.SetFocus
+      Return
+    Endif
+    $sWho = sName
+    $hWho.Text = $sWho & Arrow
     $hField.Text = ""
     $hField.Enabled = False
     $hOk.Enabled = False
@@ -1138,6 +1172,28 @@ Catch
 Catch
     MMain.Problem("error in the box: " & Error.Text & " (" & Error.Where & ")")
     Finish(False)
+
+  End
+
+  '' The keys go to the box, not to a list without a frame: the chosen user's button takes them
+  Public Sub List_Show()
+
+    If $hPicked Then $hPicked.SetFocus
+
+  End
+
+  Public Sub List_KeyPress()
+
+    If Key.Code = Key.Escape Then
+      Stop Event
+      $hList.Close(0)
+    Endif
+
+  End
+
+  Public Sub Pick_Click()
+
+    If $hList Then $hList.Close(Request.Users.Find(Last.Tag) + 1)
 
   End
 
@@ -1162,6 +1218,7 @@ Catch
     $bDone = True
     StopHelper()
     $hField.Text = ""
+    If $hList Then $hList.Close(0)
     $hWin.Close
     MMain.Done(Request, bOk)
 
@@ -1174,6 +1231,7 @@ Catch
     $bDone = True
     StopHelper()
     $hField.Text = ""
+    If $hList Then $hList.Close(0)
     $hWin.Close
 
   End

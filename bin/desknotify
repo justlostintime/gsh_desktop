@@ -604,6 +604,10 @@ Class NotePopup
   Public Id As Integer
   Public Win As Window
 
+  Private Const Pad As Integer = 12                     ' around the edges, and between the icon and the text
+  Private Const RowGap As Integer = 10                  ' between the text and the buttons, and between the buttons
+  Private Const StripeWidth As Integer = 4
+
   Private $hStripe As Panel
   Private $hIcon As PictureBox
   Private $hText As TextLabel
@@ -615,7 +619,7 @@ Class NotePopup
 
   Public Sub _new(iId As Integer)
 
-    Dim hRight As Panel
+    Dim hInner, hRight As Panel
 
     Id = iId
     Win = New Window As "Win"
@@ -627,25 +631,31 @@ Class NotePopup
     Win.TakeFocus = False                               ' never takes the keyboard from the window you work in
     Win.Resizable = False
     Win.Arrangement = Arrange.Horizontal
-    Win.Padding = 10
-    Win.Spacing = True
     Try X11.SetWindowProperty(Win.Handle, "_NET_WM_WINDOW_TYPE", "ATOM", [X11.InternAtom("_NET_WM_WINDOW_TYPE_NOTIFICATION", True)])
 
     $hStripe = New Panel(Win)                           ' a red edge on a critical one
-    $hStripe.Width = 4
+    $hStripe.Width = StripeWidth
     $hStripe.Visible = False
-    $hIcon = New PictureBox(Win) As "Body"
+    hInner = New Panel(Win) As "Body"
+    hInner.Expand = True
+    hInner.Arrangement = Arrange.Horizontal
+    hInner.Padding = Pad
+    hInner.Margin = True                                ' Padding around the edges too, not only between icon and text
+    hInner.Spacing = True
+    $hIcon = New PictureBox(hInner) As "Body"
     $hIcon.Resize(MMain.IconSize, MMain.IconSize)
     $hIcon.Alignment = Align.Top
-    hRight = New Panel(Win)
+    hRight = New Panel(hInner)
     hRight.Expand = True
     hRight.Arrangement = Arrange.Vertical
+    hRight.Padding = RowGap
     hRight.Spacing = True
     $hText = New TextLabel(hRight) As "Body"
     $hText.Alignment = Align.TopLeft
     $hText.Wrap = True
     $hButtons = New Panel(hRight)
     $hButtons.Arrangement = Arrange.Horizontal
+    $hButtons.Padding = RowGap
     $hButtons.Spacing = True
 
     $hTimer = New Timer As "Expire"
@@ -671,7 +681,9 @@ Class NotePopup
     If sBody Then sText &= "<br>" & Markup(sBody)
     $hText.Foreground = aColours[1]
     $hText.Text = sText
-    iTextWidth = MMain.PopupWidth - 20 - IIf($hIcon.Visible, MMain.IconSize + 8, 0) - IIf(bCritical, 12, 0)
+    iTextWidth = MMain.PopupWidth - 2 * Pad
+    If $hIcon.Visible Then iTextWidth -= MMain.IconSize + Pad
+    If bCritical Then iTextWidth -= StripeWidth
     $hText.Width = iTextWidth
     $hText.Height = $hText.Font.RichTextHeight(sText, iTextWidth) + 4
 
@@ -696,9 +708,10 @@ Class NotePopup
     $hButtons.Height = IIf($hButtons.Children.Count > 0, 30, 0)
     $hButtons.Visible = $hButtons.Children.Count > 0
 
-    iHeight = $hText.Height + IIf($hButtons.Visible, $hButtons.Height + 6, 0)
+    iHeight = $hText.Height
+    If $hButtons.Visible Then iHeight += $hButtons.Height + RowGap
     If $hIcon.Visible Then iHeight = Max(iHeight, MMain.IconSize)
-    Win.Resize(MMain.PopupWidth, iHeight + 20)
+    Win.Resize(MMain.PopupWidth, iHeight + 2 * Pad)
 
     $iTimeout = iTimeout
     Restart()
