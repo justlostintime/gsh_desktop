@@ -853,6 +853,7 @@ Public Sub Searched_Kill()
   Next
   ShowRows($aRows)
   HowMany()
+  $hLook.Start()                                        ' (which are older versions, in the part not in view too)
   If $aRows.Count = 0 Then LookForOwner()
 
 End
