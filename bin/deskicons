@@ -16,12 +16,13 @@
 ''' name is already: a box asks to keep both (the new one as "name (2)"), replace it (the old one goes to the trash)
 ''' or skip it. Delete moves the selected ones to the trash, F2 renames, F5 refreshes, Ctrl+A selects all. A right
 ''' click on an icon: open, rename, move to trash; on empty space: new folder, new document, open the Desktop
-''' folder, a terminal there, the Gambas Playground, arrange by name, refresh, the background settings, the screens' layout (the gsh
-''' Settings window's Appearance and Displays pages).
+''' folder, a terminal there, the Gambas Playground (when its package gsh-app-playground is installed), arrange by
+''' name, refresh, the background settings, the screens' layout (the gsh Settings window's Appearance and Displays
+''' pages).
 '''
 ''' Places are kept in ~/.gshdesktop/config/deskicons.conf (Icons/Names, Icons/Places). The first time, the places
-''' caja had are taken over where they are on a screen and free. The Gambas Playground's icon is put on the desktop once
-''' (Icons/Playground remembers it): deleted, it stays away.
+''' caja had are taken over where they are on a screen and free. The Gambas Playground's icon, when it is installed, is
+''' put on the desktop once (Icons/Playground remembers it): deleted, it stays away.
 '''
 ''' The background is MATE's (org.mate.background: a picture, how it is placed, a colour around it); a screen can have a
 ''' picture of its own, by its connector, in the same file: Picture/<connector> (a file, or "none": only the colour) and

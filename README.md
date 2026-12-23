@@ -401,16 +401,13 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   **Restart it** stops a running program and starts it again with the file now in use. Closing with changes asks:
   save and close, close without saving, or cancel. The icon's menu: show the list, start with the desktop or not,
   quit. `gsh_assets --show` opens the list, `gsh_assets -q` stops it.
-- `bin/gsh_playground` - Gambas Playground: browse, change and run the 108 examples of the Gambas Playground, a site
-  that is gone (its examples, most of them by Charlie Ogier: github.com/justlostintime/gambas-playground-examples). The list at the left is from A to
-  Z or in a suggested learning order, with a search box, and shows how often you ran each; the code is in the middle, its result at the right. **Run**
-  (F5) clears the result and runs the code with `gsh -c`, in a terminal: colours work, and code that asks for something
-  gets what is typed there. An error names its line in the editor. **Stop** (Esc) ends a run with all it started; after
-  2 minutes it is ended in any case. **Reset** removes your copy with its changes and shows the original again.
-  **Help** (F1) explains it and lists the keys. Your copies are in `~/.gsh_desktop_playground`, the originals seen once
-  in `~/.cache/gsh-desktop/playground` (they work without a connection). The code runs as you and can do all that you
-  can do. Started from the applications menu (`share/applications/gsh-playground.desktop`, Development), the menu of a
-  right click on the desktop, or its icon there: deskicons makes it once for each user; deleted, it stays away.
+- **Optional apps** are packages of their own, named `gsh-app-<name>`, in the same PPA. Each one follows these names:
+  package `gsh-app-<name>`, command `gsh_<name>`, menu entry `gsh-<name>.desktop`, settings
+  `~/.gshdesktop/config/gsh_<name>.conf`. The desktop's package recommends some of them: apt installs those with it, and
+  they can be removed without removing the desktop.
+  - `gsh-app-playground` - Gambas Playground: browse, change and run 108 small Gambas programs, most of them by Charlie
+    Ogier (its source: github.com/justlostintime/gambas-playground-examples). When it is installed, the menu of a right
+    click on the desktop has it, and deskicons puts its icon on the desktop once for each user; deleted, it stays away.
 - `share/xsessions/gshdesktop.desktop` - the "gsh desktop" choice at the login screen (it starts desksession;
   its desktop name `GSH`),
   installed by root to `/usr/share/xsessions`; `share/icons/gsh-desktop.svg` is its icon there, installed to
@@ -462,7 +459,6 @@ Everything the desktop keeps is in `~/.gshdesktop`:
     and saves each change a program makes there. `Log/Level`: how much every program logs (below).
   - `desklaunch.conf` - the launcher's: where it opens, pinned programs, use counts
   - `deskpanel.conf` - the panel's: screen, position, size, background, clock, session items
-  - `gsh_playground.conf` - the Gambas Playground's window, list order and last example
   - `deskicons.conf` - the desktop's: where each icon is
   - `desknotify.conf` - the notification pop-ups': time shown, corner
   Support scripts keep their settings here too, as `config/<script>.conf`: read with a default

@@ -16,7 +16,8 @@
 #   share/icons/gsh-desktop.svg  -> /usr/share/icons/hicolor/scalable/apps, and the login screen's badge
 #   share/xdg-desktop-portal/*   -> /usr/share/xdg-desktop-portal: the portals for the desktop name GSH
 # It needs gsh from its PPA (which brings gb.scripter and shmmem) and Gambas 3.22 or later (the openSUSE build
-# service's home:gambas packages; Ubuntu's own 3.19 is too old).
+# service's home:gambas packages; Ubuntu's own 3.19 is too old). It recommends optional apps (packages gsh-app-<name>,
+# built in their own repositories): apt installs them with it, and they can be removed.
 #
 # Copyright (C) 2026 Brian G
 # This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -82,6 +83,7 @@ Priority: optional
 Homepage: https://github.com/justlostintime/gsh_desktop
 Installed-Size: $(du -sk "$ROOT/usr" "$ROOT/etc" | awk '{s += $1} END {print s}')
 Depends: $DEPENDS
+Recommends: gsh-app-playground
 Description: the gsh desktop: an X11 desktop written as gsh scripts
  A whole desktop for X11, written in Gambas and run by gsh: its own session manager, window manager, panel,
  applications menu, launcher, desktop icons, notifications, screensaver and lock, settings daemon, password box and
