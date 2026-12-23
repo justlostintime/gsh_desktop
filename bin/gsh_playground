@@ -4,7 +4,7 @@
 ''' Usage:  gsh_playground        open the window (or bring the open one to the front)
 '''         gsh_playground -q     close it
 '''
-''' The list at the left has the examples, from A to Z or in a suggested learning order (the button above it), with a
+''' The list at the left has the examples, from A to Z or in a suggested learning order (the tick box above it), with a
 ''' search box. A click opens one: its code is in the middle, what it prints at the right.
 '''   Run (F5)   saves the code, clears the result and runs it. Errors name the line in the editor. A run is stopped
 '''              after 2 minutes, or by Stop.
@@ -54,7 +54,7 @@ Private $sPidFile As String
 Private $hConf As Settings
 Private $hWin As Window
 Private $hSplit As HSplit
-Private $hOrder As Button
+Private $hOrder As CheckBox
 Private $hFind As TextBox
 Private $hList As TreeView
 Private $hDone As Label                                 ' under the list: how many you ran
@@ -210,8 +210,12 @@ Private Sub MakeWindow()
 
   hPane = MakePane()                                    ' the list
   hRow = MakeRow(hPane)
-  $hOrder = MakeButton(hRow, "Show Suggested Learning Order", "Order")
+  $hOrder = New CheckBox(hRow) As "Order"
   $hOrder.Expand = True
+  $hOrder.Text = "Suggested Learning Order"
+  $hOrder.Foreground = $iFore
+  $hOrder.Tooltip = "Ticked: by topic, from first steps to harder problems. Not ticked: from A to Z"
+  $hOrder.Value = $bLearning
   $hFind = New TextBox(hPane) As "Find"
   $hFind.Height = 30
   $hFind.Placeholder = "Search"
@@ -261,7 +265,6 @@ Private Sub MakeWindow()
   aLayout = $hConf["Window/Layout", [22, 42, 36]]
   If Not aLayout Or If aLayout.Count <> 3 Then aLayout = [22, 42, 36]
   $hSplit.Layout = aLayout
-  ShowOrder()
   $hWin.Center()
   $hWin.Show()
 
@@ -324,12 +327,6 @@ End
 Public Sub Bar_Click()
 
   Select Case Last.Tag
-    Case "Order"
-      $bLearning = Not $bLearning
-      $hConf["List/Order"] = "alphabet"
-      If $bLearning Then $hConf["List/Order"] = "learning"
-      ShowOrder()
-      Fill()
     Case "Run"
       RunIt()
     Case "Stop"
@@ -342,15 +339,13 @@ Public Sub Bar_Click()
 
 End
 
-Private Sub ShowOrder()
+Public Sub Order_Click()
 
-  If $bLearning Then
-    $hOrder.Text = "Show A to Z"
-    $hOrder.Tooltip = "The list is in a suggested learning order"
-  Else
-    $hOrder.Text = "Show Suggested Learning Order"
-    $hOrder.Tooltip = "The list is in alphabetical order"
-  Endif
+  If $hOrder.Value = $bLearning Then Return             ' set by us, not clicked
+  $bLearning = $hOrder.Value
+  $hConf["List/Order"] = "alphabet"
+  If $bLearning Then $hConf["List/Order"] = "learning"
+  Fill()
 
 End
 
@@ -1103,9 +1098,9 @@ Private Sub HelpText() As String
 
   aText.Add("HOW TO USE IT")
   aText.Add("")
-  aText.Add("1. Choose an example in the list at the left. The button above the list")
-  aText.Add("   changes between A to Z and a suggested learning order, from first steps")
-  aText.Add("   to harder problems. Type in the search box to find one by its name.")
+  aText.Add("1. Choose an example in the list at the left. Tick Suggested Learning Order")
+  aText.Add("   to see them by topic, from first steps to harder problems; without the")
+  aText.Add("   tick they are from A to Z. The search box finds one by its name.")
   aText.Add("2. Read the code in the middle. Change it as you like.")
   aText.Add("3. Press Run. What the code prints appears at the right, which is cleared")
   aText.Add("   before each run.")
