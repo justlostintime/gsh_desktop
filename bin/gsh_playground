@@ -210,7 +210,7 @@ Private Sub MakeWindow()
 
   hPane = MakePane()                                    ' the list
   hRow = MakeRow(hPane)
-  $hOrder = MakeButton(hRow, "Learning Order", "Order")
+  $hOrder = MakeButton(hRow, "Show Suggested Learning Order", "Order")
   $hOrder.Expand = True
   $hFind = New TextBox(hPane) As "Find"
   $hFind.Height = 30
@@ -348,7 +348,7 @@ Private Sub ShowOrder()
     $hOrder.Text = "Show A to Z"
     $hOrder.Tooltip = "The list is in a suggested learning order"
   Else
-    $hOrder.Text = "Show Learning Order"
+    $hOrder.Text = "Show Suggested Learning Order"
     $hOrder.Tooltip = "The list is in alphabetical order"
   Endif
 
