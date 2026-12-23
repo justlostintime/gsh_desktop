@@ -1,0 +1,1819 @@
+'' gambas-farm: finds and installs programs from the Gambas software farm; a round dial with the newest one.
+''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock. The dial shows the
+''' newest program on the farm, gambasfarm.org, and how many of your programs from there have a newer version. A click
+''' opens the Gambas Farm window: choose a kind at the left or type a word, click a program to read about it, and
+''' install it, run it, bring it up to date or remove it. "Download" only fetches the source, into your Downloads
+''' folder. The farm has the source of programs: installing checks it, compiles it here and puts it in the
+''' applications menu, in your own folders, no administrator needed (the script farm-install beside this file does
+''' it). The Gambas editor uses the same folders: what one installs the other knows.
+'''
+''' Anybody can publish on the farm, and a program can do all that you can do: install what you trust. Some old
+''' programs no longer compile, or need a part of Gambas that is gone: then nothing is changed and the toy says why.
+'''
+''' No account is needed. With one (made in the Gambas editor's Software Farm) you can log in and vote for programs.
+''' The password is kept in the desktop's keyring when you ask for it, never in a file, and is sent only over https.
+''' What the farm says and its little pictures are kept in ~/.cache/gsh-desktop/gambas-farm; the farm is asked every 6
+''' hours, and for what you look at in the window. Of you it is told what you search, get and vote for, and to look
+''' for newer versions the names of programs installed from it.
+'
+' toy-option: Size | number | 220 | Width | 140, 500, pixels
+' toy-option: Check | tick | yes | Look for new programs and newer versions every 6 hours
+' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
+' toy-option: SeeThrough | number | 16 | Plate see-through | 0, 100, percent (100: no plate)
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3"
+
+Private Const PinkLine As Integer = &HE57FC0
+Private Const RowHigh As Integer = 58
+Private Const CheckEvery As Integer = 21600             ' seconds: 6 hours
+Private Const KeepInfo As Integer = 43200               ' what the farm said of a program is asked again after 12 hours
+Private Const Kinds As String = "All Programs=,Installed=*,Games=Game,Utilities=Utility,Graphics=Graphics,Sound=Audio,Video=Video,Network=Network,Office=Office,Education=Education,Development=Development,Databases=Database,System=System,Examples=Example,Libraries=library"
+
+Private $hHost As Object
+Private $iSee As Integer
+Private $bFaint As Boolean                              ' the plate so see-through that letters need an edge
+Private $bDark As Boolean
+Private $iInk As Integer
+Private $iPlate As Integer
+Private $iDim As Integer
+
+Private $cItem As New Collection                        ' a program's number on the farm -> what the farm says of it
+Private $cIcon As New Collection                        ' -> its picture
+Private $cMine As New Collection                        ' installed: "vendor/name" (vendor in small letters) -> its version
+Private $cNewer As New Collection                       ' of those: -> the number of a newer one
+Private $sNewest As String                              ' the number of the newest program, for the dial
+Private $iTicks As Integer
+
+Private $hCheck As Process                              ' the check every 6 hours, in steps
+Private $iCheck As Integer
+Private $hSearch As Process
+Private $sSearched As String
+Private $hInfo As Process                               ' what the farm says of the programs in view
+Private $aInfo As New String[]
+Private $hIcons As Process
+Private $aIcons As New String[]
+Private $cNoIcon As New Collection                      ' asked for, there was none
+Private $hShot As Process
+Private $sShot As String
+Private $hWork As Process                               ' farm-install
+Private $sWork As String                                ' its answer
+Private $sWorkFor As String                             ' the program's number
+Private $sWorkDoes As String                            ' install, fetch, remove
+Private $hSign As Process                               ' logging in, voting
+Private $sSign As String
+Private $sSignDoes As String
+
+Private $sLogin As String
+Private $sPass As String
+
+Private $hWin As Window
+Private $hKinds As ListBox
+Private $hTyped As TextBox
+Private $hSort As Button
+Private $bMost As Boolean                               ' the most downloaded first
+Private $hList As GridView
+Private $hSays As Label
+Private $hWho As Button
+Private $aRows As New String[]                          ' the numbers shown; "=vendor/name": installed, not found on the farm
+Private $sChosen As String
+Private $hSoon As Timer
+Private $hLook As Timer
+Private $hAbout As Panel
+Private $hPicture As PictureBox
+Private $hNamed As Label
+Private $hBy As Label
+Private $hScreen As PictureBox
+Private $hText As TextArea
+Private $hButtons As Panel
+Private $hMore As Panel
+Private $sAsk As String                                 ' the question that waits for a click: install, remove
+Private $sTrouble As String                             ' what went wrong with the chosen one
+Private $hLogWin As Window
+Private $hLogName As TextBox
+Private $hLogPass As TextBox
+Private $hLogKeep As CheckBox
+Private $hLogSays As Label
+
+Public Sub Start(hHost As Object)
+
+  $hHost = hHost
+  $sLogin = Text($hHost.Setting("Login"))
+  If Not IsDir(CacheDir()) Then Exec ["mkdir", "-p", CacheDir()] Wait
+  Changed()
+  LookAtMine()
+  ReadCheck()
+
+End
+
+Public Sub Stop()
+
+  Dim hOne As Process
+
+  If $hWin Then $hWin.Close()
+  For Each hOne In [$hCheck, $hSearch, $hInfo, $hIcons, $hShot, $hSign]    ' (not farm-install: it ends its work)
+    If hOne Then Try hOne.Kill()
+  Next
+
+End
+
+Public Sub Changed()
+
+  Dim iSize As Integer = Max(140, Min(500, $hHost.Setting("Size")))
+
+  $iSee = Max(0, Min(100, $hHost.Setting("SeeThrough")))
+  $bFaint = $iSee >= 50
+  Select Case $hHost.Setting("Colours")
+    Case "dark"
+      $bDark = True
+    Case "light"
+      $bDark = False
+    Case Else
+      $bDark = $hHost.Dark()
+  End Select
+  If $bDark Then
+    $iInk = &HF0F0F0
+    $iPlate = &H242424
+  Else
+    $iInk = &H202020
+    $iPlate = &HF6F6F6
+  Endif
+  $iDim = Color.Merge($iInk, $iPlate, 0.3)
+  If $bFaint Then $iDim = $iInk
+  $hHost.Resize(iSize, iSize)
+  $hHost.Every(10000)
+  $hHost.Redraw()
+
+End
+
+'' Every 10 seconds: is it time to ask the farm? (not at once at the login, the network may not be there yet)
+Public Sub Tick()
+
+  Inc $iTicks
+  If $iTicks < 2 Then Return
+  If Not $hHost.Setting("Check") Then Return
+  If $hCheck Or If Age(CacheDir() &/ "newest") < CheckEvery Then Return
+  If $iTicks Mod 30 <> 2 And If Exist(CacheDir() &/ "newest.new") Then Return    ' it did not answer: again after 5 minutes
+  Check()
+
+End
+
+Private Sub Text(vValue As Variant) As String
+
+  If IsNull(vValue) Then Return ""
+  Return CStr(vValue)
+
+End
+
+Private Sub CacheDir() As String
+
+  Return User.Home &/ ".cache/gsh-desktop/gambas-farm"
+
+End
+
+'' How many seconds ago a file was written; very many when there is none
+Private Sub Age(sPath As String) As Integer
+
+  If Not Exist(sPath) Then Return 1000000000
+  Return Max(0, DateDiff(Stat(sPath).LastModified, Now, gb.Second))
+
+End
+
+' ---------------------------------------------------------------- talking to the farm
+
+'' https always; another server only for tests, on this computer
+Private Sub Server() As String
+
+  Dim sOther As String = Text($hHost.Setting("Server"))
+
+  If sOther Begins "https://" Or If sOther Begins "http://127.0.0.1:" Then Return sOther
+  Return "https://gambasfarm.org"
+
+End
+
+'' One request for curl, in the words of its configuration file (given on its input: a password is not seen in the list of programs)
+Private Sub Request(sWhat As String, aData As String[], sFile As String, bWho As Boolean) As String
+
+  Dim sText, sData As String
+
+  sText = "url = " & Quoted(Server() &/ "farm" &/ sWhat) & "\n"
+  sText &= "silent\nshow-error\nfail\nconnect-timeout = 20\nmax-time = 90\nmax-filesize = 20000000\n"
+  If bWho And If $sPass Then
+    sText &= "data-urlencode = " & Quoted("login=" & $sLogin) & "\n"
+    sText &= "data-urlencode = " & Quoted("password=" & $sPass) & "\n"
+  Else
+    sText &= "data = \"login=\"\ndata = \"password=\"\n"
+  Endif
+  For Each sData In aData
+    sText &= "data-urlencode = " & Quoted(sData) & "\n"
+  Next
+  If sFile Then sText &= "output = " & Quoted(sFile) & "\n"
+  Return sText
+
+End
+
+Private Sub Quoted(sText As String) As String
+
+  Return "\"" & Replace(Replace(Replace(sText, "\\", "\\\\"), "\"", "\\\""), "\n", "\\n") & "\""
+
+End
+
+Private Sub SearchRequest(sSort As String, sVendor As String, sWord As String, sTag As String, sFile As String) As String
+
+  Return Request("search", ["sort=" & sSort, "vendor=" & sVendor, "filter=" & sWord, "tags=" & sTag], sFile, False)
+
+End
+
+'' Give curl its requests; it asks for four at a time
+Private Sub Send(hCurl As Process, aRequests As String[])
+
+  Print #hCurl, "parallel\nparallel-max = 4\n" & aRequests.Join("next\n");
+  hCurl.CloseInput()
+
+End
+
+'' The numbers in an answer to a search; Null when it is no answer
+Private Sub Numbers(sAnswer As String) As String[]
+
+  Dim sLine As String
+
+  If sAnswer Not Begins "10 OK" Then Return Null
+  For Each sLine In Split(Replace(sAnswer, "\r", ""), "\n")
+    If sLine Begins "Result=" Then Return Split(Trim(Mid(sLine, 8)), ",", "", True)
+  Next
+  Return None()
+
+End
+
+Private Sub None() As String[]
+
+  Dim aNone As New String[]
+
+  Return aNone
+
+End
+
+Private Sub InfoPath(sId As String) As String
+
+  Return CacheDir() &/ sId & ".info"
+
+End
+
+Private Sub IconPath(sId As String) As String
+
+  Return CacheDir() &/ sId & ".png"
+
+End
+
+'' What the farm said of a program, from its file; False: there is none yet
+Private Sub Known(sId As String) As Boolean
+
+  Dim cItem As New Collection
+  Dim sAnswer, sLine, sValue As String
+  Dim i As Integer
+
+  If $cItem.Exist(sId) Then Return True
+  If Not Exist(InfoPath(sId)) Then Return False
+  Try sAnswer = File.Load(InfoPath(sId))
+  If sAnswer Not Begins "10 OK" Then Return False
+  For Each sLine In Split(Replace(sAnswer, "\r", ""), "\n")
+    i = InStr(sLine, "=")
+    If i = 0 Then Continue
+    sValue = Trim(Mid(sLine, i + 1))
+    If sValue Begins "\"" Then Try sValue = UnQuote(sValue)
+    cItem[Trim(Left(sLine, i - 1))] = sValue
+  Next
+  If Not cItem["Name"] Or If Not cItem["Vendor"] Then Return False
+  cItem["Full"] = cItem["Version"] & "." & cItem["Release"]
+  cItem["Key"] = LCase(cItem["Vendor"]) &/ cItem["Name"]
+  $cItem[sId] = cItem
+  Return True
+
+End
+
+'' Asked for and answered: the new file takes the old one's place
+Private Sub Arrived(sId As String) As Boolean
+
+  Dim sPath As String = InfoPath(sId)
+  Dim sAnswer As String
+
+  If Not Exist(sPath & ".new") Then Return False
+  Try sAnswer = File.Load(sPath & ".new")
+  If sAnswer Begins "10 OK" Then
+    Try Kill sPath
+    Move sPath & ".new" To sPath
+    $cItem[sId] = Null
+    Return Known(sId)
+  Endif
+  Try Kill sPath & ".new"
+
+End
+
+' ---------------------------------------------------------------- what is installed
+
+'' The programs in the folders the Gambas editor and this toy install to
+Private Sub LookAtMine()
+
+  Dim sSources As String = SourceDir()
+  Dim sVendor, sName, sLine, sVersion, sPath As String
+
+  $cMine.Clear()
+  If Not IsDir(sSources) Then Return
+  For Each sVendor In Dir(sSources, "*", gb.Directory)
+    For Each sName In Dir(sSources &/ sVendor, "*", gb.Directory)
+      sPath = sSources &/ sVendor &/ sName
+      If Stat(sPath).Link Then Continue                 ' (the list of examples)
+      If sName Ends "~" Or If Not Exist(sPath &/ ".project") Then Continue
+      sVersion = ""
+      If Exist(sPath &/ ".version") Then
+        Try sVersion = Split(Trim(File.Load(sPath &/ ".version")), " ")[0]
+      Else
+        For Each sLine In Split(File.Load(sPath &/ ".project"), "\n")
+          If sLine Begins "Version=" Then sVersion = Trim(Mid(sLine, 9))
+        Next
+      Endif
+      If Not sVersion Then sVersion = "?"
+      $cMine[sVendor &/ sName] = sVersion
+    Next
+  Next
+
+End
+
+Private Sub DataDir() As String
+
+  If Env["XDG_DATA_HOME"] Then Return Env["XDG_DATA_HOME"]
+  Return User.Home &/ ".local/share"
+
+End
+
+Private Sub SourceDir() As String
+
+  Return DataDir() &/ "gambas3/src"
+
+End
+
+Private Sub ProgramPath(sKey As String) As String
+
+  Return DataDir() &/ "gambas3/bin" &/ sKey & ".gambas"
+
+End
+
+'' library, component, console or program, from its .project file
+Private Sub KindOf(sKey As String) As String
+
+  Dim sLine As String
+  Dim sKind As String = "console"
+
+  For Each sLine In Split(File.Load(SourceDir() &/ sKey &/ ".project"), "\n")
+    If LCase(sLine) = "type=library" Then Return "library"
+    If LCase(sLine) = "type=component" Then Return "component"
+    If sLine Like "Component=gb.{gui,qt,gtk,form,sdl}*" And If Not (sLine Like "Component=gb.sdl{2,}.{audio,sound}*") Then sKind = "program"
+  Next
+  Return sKind
+
+Catch
+  Return "program"
+
+End
+
+'' The number of the farm's version that is newer than the installed one, else ""
+Private Sub Newer(sKey As String) As String
+
+  Dim sId As String = Text($cNewer[sKey])
+
+  If Not sId Or If Not $cMine[sKey] Or If Not Known(sId) Then Return ""
+  If Comp($cItem[sId]["Full"], $cMine[sKey], gb.Natural) > 0 Then Return sId
+
+End
+
+Private Sub HowManyNewer() As Integer
+
+  Dim i As Integer
+  Dim sVersion As String
+
+  For Each sVersion In $cMine
+    If Newer($cMine.Key) Then Inc i
+  Next
+  Return i
+
+End
+
+' ---------------------------------------------------------------- the check: the newest program, newer versions
+
+'' Step 1: search for the newest, and for each installed program by its name; step 2: read about all that was found;
+'' step 3: the newest one's picture
+Private Sub Check()
+
+  Dim aRequests As New String[]
+  Dim sVersion, sKey As String
+  Dim i As Integer
+
+  If $hCheck Then Return
+  LookAtMine()
+  aRequests.Add(SearchRequest("date", "", "", "", CacheDir() &/ "newest.new"))
+  File.Save(CacheDir() &/ "newest.new", "")
+  For Each sVersion In $cMine
+    sKey = $cMine.Key
+    aRequests.Add(SearchRequest("date", File.Dir(sKey), File.Name(sKey), "", CacheDir() &/ "mine-" & CStr(i)))
+    Inc i
+  Next
+  $iCheck = 1
+  $hCheck = Exec ["curl", "-K", "-"] For Read Write As "Checked"
+  Send($hCheck, aRequests)
+
+End
+
+Public Sub Checked_Read()
+
+  Dim sText As String
+
+  sText = Read #Last, -65536                            ' (nothing: the answers go to files)
+
+End
+
+Public Sub Checked_Error(sText As String)
+
+End
+
+Public Sub Checked_Kill()
+
+  Dim aWant As New String[]
+  Dim aRequests As New String[]
+  Dim aFound As String[]
+  Dim sPath, sId As String
+
+  $hCheck = Null
+  Select Case $iCheck
+    Case 1
+      Try aFound = Numbers(File.Load(CacheDir() &/ "newest.new"))
+      If Not aFound Or If aFound.Count = 0 Then
+        ForgetMine()
+        Return                                          ' no network, or the farm is down: later
+      Endif
+      aWant.Add(aFound[0])
+      For Each sPath In Dir(CacheDir(), "mine-*")
+        aFound = Null
+        Try aFound = Numbers(File.Load(CacheDir() &/ sPath))
+        If Not aFound Then Continue
+        If aFound.Count > 12 Then aFound.Resize(12)     ' (a name that is an ordinary word)
+        For Each sId In aFound
+          If Not aWant.Exist(sId) Then aWant.Add(sId)
+        Next
+      Next
+      ForgetMine()
+      File.Save(CacheDir() &/ "newest.new", aWant.Join("\n"))
+      For Each sId In aWant
+        aRequests.Add(Request("get", ["id=" & sId], InfoPath(sId) & ".new", True))
+      Next
+    Case 2
+      Try aWant = Split(File.Load(CacheDir() &/ "newest.new"), "\n", "", True)
+      For Each sId In aWant
+        Arrived(sId)
+      Next
+      If aWant.Count = 0 Or If Not Known(aWant[0]) Then Return
+      Try Kill CacheDir() &/ "newest"
+      Move CacheDir() &/ "newest.new" To CacheDir() &/ "newest"
+      aRequests.Add(Request("get?icon", ["id=" & aWant[0]], IconPath(aWant[0]), False))
+    Case 3
+      ReadCheck()
+      If $hWin Then
+        If Chosen() = "*" Then ShowMine()
+        $hList.Refresh()
+      Endif
+      Return
+  End Select
+  Inc $iCheck
+  $hCheck = Exec ["curl", "-K", "-"] For Read Write As "Checked"
+  Send($hCheck, aRequests)
+
+End
+
+Private Sub ForgetMine()
+
+  Dim sPath As String
+
+  For Each sPath In Dir(CacheDir(), "mine-*")
+    Try Kill CacheDir() &/ sPath
+  Next
+
+End
+
+'' What the last check found
+Private Sub ReadCheck()
+
+  Dim aFound As New String[]
+  Dim sId, sKey As String
+
+  If Exist(CacheDir() &/ "newest") Then Try aFound = Split(File.Load(CacheDir() &/ "newest"), "\n", "", True)
+  If aFound.Count = 0 Then Return
+  $sNewest = aFound[0]
+  $cIcon[$sNewest] = Null
+  $cNewer.Clear()
+  For Each sId In aFound
+    If Not Known(sId) Then Continue
+    sKey = $cItem[sId]["Key"]
+    If Not $cMine.Exist(sKey) Then Continue
+    If $cNewer.Exist(sKey) And If Comp($cItem[$cNewer[sKey]]["Full"], $cItem[sId]["Full"], gb.Natural) >= 0 Then Continue
+    $cNewer[sKey] = sId
+  Next
+  $hHost.Redraw()
+
+End
+
+' ---------------------------------------------------------------- the window
+
+Public Sub Click()
+
+  Dim hAll, hRow, hMiddle As Panel
+  Dim aRoom As Integer[] = $hHost.Room()
+  Dim sKind As String
+  Dim iW, iH, iX, iY As Integer
+
+  If $hWin Then
+    $hWin.Activate()
+    $hTyped.SetFocus()
+    Return
+  Endif
+  iW = Min(1040, aRoom[2] - 40)
+  iH = Min(660, aRoom[3] - 60)
+  $hSoon = New Timer As "Soon"
+  $hSoon.Delay = 400
+  $hLook = New Timer As "Look"
+  $hLook.Delay = 80
+  $hWin = New Window As "Farm"
+  $hWin.Title = "Gambas Farm"
+  $hWin.Arrangement = Arrange.Fill
+  $hWin.Resize(iW, iH)
+  hAll = New Panel($hWin)
+  hAll.Arrangement = Arrange.Vertical
+  hAll.Padding = 12
+  hAll.Margin = True
+  hAll.Spacing = True
+
+  hRow = NewRow(hAll, 32)
+  $hTyped = New TextBox(hRow) As "Typed"
+  $hTyped.Expand = True
+  $hTyped.Placeholder = "Search the farm"
+  $hSort = NewButton(hRow, "", "Sorted", 160)
+  $hSort.Tooltip = "Click to change the order"
+
+  hRow = New Panel(hAll)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Expand = True
+  $hKinds = New ListBox(hRow) As "Kinds"
+  $hKinds.Width = 150
+  For Each sKind In Split(Kinds)
+    $hKinds.Add(Split(sKind, "=")[0])
+  Next
+  hMiddle = New Panel(hRow)
+  hMiddle.Arrangement = Arrange.Fill
+  hMiddle.Expand = True
+  $hList = New GridView(hMiddle) As "Programs"
+  $hList.Mode = Select.Single
+  $hList.Header = GridView.None
+  $hList.Grid = False
+  $hList.ScrollBar = Scroll.Vertical
+  $hList.Columns.Count = 2
+  $hList.Columns[0].Width = 60
+  $hList.Columns[1].Expand = True
+
+  $hAbout = New Panel(hRow)
+  $hAbout.Arrangement = Arrange.Vertical
+  $hAbout.Spacing = True
+  $hAbout.Width = 330
+  MakeAbout()
+
+  hRow = NewRow(hAll, 32)
+  $hSays = New Label(hRow)
+  $hSays.Expand = True
+  $hWho = NewButton(hRow, "", "Who", 160)
+  NewButton(hRow, "Close", "FarmClose", 110).Cancel = True    ' Escape
+
+  iX = Max(aRoom[0], Min($hHost.X() - iW \ 2, aRoom[0] + aRoom[2] - iW - 10))
+  iY = Max(aRoom[1] + 30, Min($hHost.Y(), aRoom[1] + aRoom[3] - iH - 10))
+  $hWin.Move(iX, iY)
+  LookAtMine()
+  ReadPassword()
+  ShowWho()
+  ShowSort()
+  $hKinds.Index = 0
+  $hWin.Show()
+  $hWin.Activate()
+  $hTyped.SetFocus()
+  Search()
+  If Age(CacheDir() &/ "newest") > 600 Then Check()
+
+End
+
+Private Sub NewRow(hParent As Container, iHigh As Integer) As Panel
+
+  Dim hRow As Panel
+
+  hRow = New Panel(hParent)
+  hRow.Arrangement = Arrange.Horizontal
+  hRow.Spacing = True
+  hRow.Height = iHigh
+  Return hRow
+
+End
+
+'' A button; its Tag says what it does, one handler for all
+Private Sub NewButton(hParent As Container, sText As String, sDoes As String, iWide As Integer) As Button
+
+  Dim hButton As Button
+
+  hButton = New Button(hParent) As "Farmed"
+  hButton.Text = sText
+  hButton.Tag = sDoes
+  hButton.Width = iWide
+  hButton.Foreground = Color.ButtonForeground
+  Return hButton
+
+End
+
+Private Sub MakeAbout()
+
+  Dim hRow, hBox As Panel
+
+  hRow = NewRow($hAbout, 64)
+  $hPicture = New PictureBox(hRow)
+  $hPicture.Width = 64
+  $hPicture.Alignment = Align.Center
+  hBox = New Panel(hRow)
+  hBox.Arrangement = Arrange.Vertical
+  hBox.Expand = True
+  $hNamed = New Label(hBox)
+  $hNamed.Font = Font["Bold,+3"]
+  $hNamed.Height = 32
+  $hBy = New Label(hBox)
+  $hBy.Height = 26
+  $hScreen = New PictureBox($hAbout)
+  $hScreen.Height = 190
+  $hScreen.Alignment = Align.Center
+  $hText = New TextArea($hAbout)
+  $hText.Expand = True
+  $hText.ReadOnly = True
+  $hText.Wrap = True
+  $hText.Border = False
+  $hText.ScrollBar = Scroll.Vertical
+  $hButtons = NewRow($hAbout, 32)
+  $hMore = NewRow($hAbout, 32)
+  ShowAbout()
+
+End
+
+Public Sub Farm_Close()
+
+  If $hLogWin Then $hLogWin.Close()
+  $hSoon.Stop()
+  $hLook.Stop()
+  $hWin = Null
+  $hList = Null
+  $sAsk = ""
+  $sTrouble = ""
+  $sChosen = ""
+
+End
+
+Private Sub Chosen() As String
+
+  If $hKinds.Index < 0 Then Return ""
+  Return Split(Split(Kinds)[$hKinds.Index], "=")[1]
+
+End
+
+Public Sub Kinds_Click()
+
+  Search()
+
+End
+
+Public Sub Typed_Change()
+
+  $hSoon.Restart()
+
+End
+
+Public Sub Typed_Activate()
+
+  Search()
+
+End
+
+Public Sub Soon_Timer()
+
+  $hSoon.Stop()
+  Search()
+
+End
+
+Private Sub ShowSort()
+
+  $hSort.Text = "Newest first"
+  If $bMost Then $hSort.Text = "Most downloaded"
+
+End
+
+'' Fill the list: from what is installed, or by asking the farm
+Private Sub Search()
+
+  Dim sSort As String = "date"
+
+  If Not $hWin Then Return
+  $hSoon.Stop()
+  $hSort.Visible = Chosen() <> "*"
+  If $hSearch Then
+    Try $hSearch.Kill()
+    $hSearch = Null
+  Endif
+  If Chosen() = "*" Then
+    ShowMine()
+    Return
+  Endif
+  If $bMost Then sSort = "download"
+  $sSearched = ""
+  $hSearch = Exec ["curl", "-K", "-"] For Read Write As "Searched"
+  Send($hSearch, [SearchRequest(sSort, "", Trim($hTyped.Text), Chosen(), "")])
+  Say("Asking the farm...")
+
+End
+
+Public Sub Searched_Read()
+
+  Dim sText As String
+
+  sText = Read #Last, -65536
+  If Last = $hSearch Then $sSearched &= sText
+
+End
+
+Public Sub Searched_Error(sText As String)
+
+End
+
+Public Sub Searched_Kill()
+
+  Dim aFound As String[]
+  Dim sId As String
+
+  If Last <> $hSearch Then Return
+  Try $sSearched &= Read #Last, -65536
+  $hSearch = Null
+  If Not $hWin Then Return
+  aFound = Numbers($sSearched)
+  If Not aFound Then
+    Say("The farm does not answer. Is the Internet there?")
+    ShowRows(None())
+    Return
+  Endif
+  $aRows = New String[]
+  For Each sId In aFound
+    If Not IsInteger(sId) Then Continue
+    If Known(sId) And If $cItem[sId]["LastVersion"] = "0" Then Continue
+    $aRows.Add(sId)
+  Next
+  ShowRows($aRows)
+  HowMany()
+
+End
+
+Private Sub HowMany()
+
+  If $aRows.Count = 0 Then
+    If Chosen() = "*" Then
+      Say("Nothing from the farm is installed.")
+    Else
+      Say("Nothing found.")
+    Endif
+  Else If $aRows.Count = 1 Then
+    Say("One program")
+  Else
+    Say(CStr($aRows.Count) & " programs")
+  Endif
+
+End
+
+Private Sub Say(sText As String)
+
+  If $hWin Then $hSays.Text = sText
+
+End
+
+Private Sub ShowRows(aRows As String[])
+
+  $aRows = aRows
+  $hList.Rows.Count = 0
+  $hList.Rows.Height = RowHigh
+  $hList.Rows.Count = $aRows.Count
+  $hList.ScrollY = 0
+  If $sChosen And If Not $aRows.Exist($sChosen) Then Choose_("")
+  $hList.Refresh()
+
+End
+
+'' The installed ones: those with a newer version first; what the farm no longer has is there too
+Private Sub ShowMine()
+
+  Dim aRows As New String[]
+  Dim aNewer As New String[]
+  Dim aKeys As String[]
+  Dim sKey, sVersion, sId, sWord As String
+
+  LookAtMine()
+  sWord = LCase(Trim($hTyped.Text))
+  aKeys = New String[]
+  For Each sVersion In $cMine
+    aKeys.Add($cMine.Key)
+  Next
+  aKeys.Sort(gb.IgnoreCase)
+  For Each sKey In aKeys
+    If sWord And If InStr(LCase(sKey), sWord) = 0 Then Continue
+    sId = Text($cNewer[sKey])
+    If Not sId Then sId = "=" & sKey
+    If Newer(sKey) Then
+      aNewer.Add(sId)
+    Else
+      aRows.Add(sId)
+    Endif
+  Next
+  aNewer.Insert(aRows)
+  ShowRows(aNewer)
+  HowMany()
+
+End
+
+Private Sub KeyOf(sId As String) As String
+
+  If sId Begins "=" Then Return Mid(sId, 2)
+  If Known(sId) Then Return $cItem[sId]["Key"]
+
+End
+
+Public Sub Programs_Data({Row} As Integer, {Column} As Integer)
+
+  Dim sId, sKey, sLine, sMark As String
+  Dim cItem As Collection
+
+  If {Row} > $aRows.Max Then Return
+  sId = $aRows[{Row}]
+  sKey = KeyOf(sId)
+  If {Column} = 0 Then
+    $hList.Data.Alignment = Align.Center
+    If IconOf(sId) Then $hList.Data.Picture = $cIcon[sId]
+    If Not sKey Then $hLook.Start()
+    Return
+  Endif
+  If Not sKey Then
+    $hList.Data.Text = "..."
+    $hList.Data.Foreground = Color.Merge(Color.TextForeground, Color.TextBackground, 0.5)
+    $hLook.Start()
+    Return
+  Endif
+  If $cMine.Exist(sKey) Then
+    sMark = "   <font color=\"#6FBF73\">installed</font>"
+    If Newer(sKey) Then sMark = "   <font color=\"#E57FC0\">newer version</font>"
+  Endif
+  If sId Begins "=" Then
+    $hList.Data.RichText = "<b>" & Html(File.Name(sKey)) & "</b> " & Html($cMine[sKey]) & sMark & "<br><small>" & Html(File.Dir(sKey)) & "</small>"
+    Return
+  Endif
+  cItem = $cItem[sId]
+  sLine = Split(cItem["Description"] & "\n", "\n")[0]
+  sLine = cItem["Vendor"] & If_(sLine, "  -  " & sLine)
+  sLine = Fitting(sLine, $hList.Columns[1].Width - 28)
+  $hList.Data.RichText = "<b>" & Html(cItem["Name"]) & "</b> " & Html(cItem["Full"]) & sMark & "<br><small>" & Html(sLine) & "</small>"
+  If Not IconOf(sId) And If Not $cNoIcon.Exist(sId) Then $hLook.Start()
+
+End
+
+Private Sub If_(sTest As String, sText As String) As String
+
+  If sTest Then Return sText
+
+End
+
+Private Sub Fitting(sText As String, iWide As Integer) As String
+
+  Dim iLetters As Integer = String.Len(sText)
+
+  If $hList.Font.TextWidth(sText) * 0.92 <= iWide Then Return sText
+  While iLetters > 1 And $hList.Font.TextWidth(String.Left(sText, iLetters) & "...") * 0.92 > iWide
+    iLetters -= 3
+  Wend
+  Return String.Left(sText, Max(1, iLetters)) & "..."
+
+End
+
+'' Its picture is in $cIcon, 44 high
+Private Sub IconOf(sId As String) As Boolean
+
+  Dim hImage As Image
+
+  If $cIcon.Exist(sId) Then Return True
+  If sId Begins "=" Or If Not Exist(IconPath(sId)) Then Return False
+  Try hImage = Image.Load(IconPath(sId))
+  If Not hImage Or If hImage.Width < 1 Or If hImage.Height < 1 Then
+    $cNoIcon[sId] = True
+    Return False
+  Endif
+  $cIcon[sId] = Within(hImage, 44, 44).Picture
+  Return True
+
+End
+
+Private Sub Within(hImage As Image, iW As Integer, iH As Integer) As Image
+
+  Dim fScale As Float = Min(iW / hImage.Width, iH / hImage.Height)
+
+  Return hImage.Stretch(Max(1, CInt(hImage.Width * fScale)), Max(1, CInt(hImage.Height * fScale)))
+
+End
+
+'' A moment after rows without words or pictures were shown: ask for those in view
+Public Sub Look_Timer()
+
+  Dim aRequests As New String[]
+  Dim i, iFirst, iLast As Integer
+  Dim sId As String
+
+  $hLook.Stop()
+  If Not $hWin Or If $aRows.Count = 0 Then Return
+  iFirst = Max(0, $hList.ScrollY \ RowHigh)
+  iLast = Min($aRows.Max, ($hList.ScrollY + $hList.ClientHeight) \ RowHigh + 4)
+  If Not $hInfo Then
+    $aInfo = New String[]
+    For i = iFirst To iLast
+      sId = $aRows[i]
+      If sId Begins "=" Or If Known(sId) Then Continue
+      $aInfo.Add(sId)
+      aRequests.Add(Request("get", ["id=" & sId], InfoPath(sId) & ".new", True))
+    Next
+    If $aInfo.Count Then
+      $hInfo = Exec ["curl", "-K", "-"] For Read Write As "Info"
+      Send($hInfo, aRequests)
+    Endif
+  Endif
+  If $hIcons Then Return
+  aRequests = New String[]
+  $aIcons = New String[]
+  For i = iFirst To iLast
+    sId = $aRows[i]
+    If sId Begins "=" Or If Not Known(sId) Or If $cNoIcon.Exist(sId) Or If Exist(IconPath(sId)) Then Continue
+    $aIcons.Add(sId)
+    aRequests.Add(Request("get?icon", ["id=" & sId], IconPath(sId) & ".new", False))
+  Next
+  If $aIcons.Count = 0 Then Return
+  $hIcons = Exec ["curl", "-K", "-"] For Read Write As "Icons"
+  Send($hIcons, aRequests)
+
+End
+
+Public Sub Info_Read()
+
+  Dim sText As String
+
+  sText = Read #Last, -65536
+
+End
+
+Public Sub Info_Error(sText As String)
+
+End
+
+Public Sub Info_Kill()
+
+  Dim sId As String
+  Dim i, iGot As Integer
+  Dim bGone As Boolean
+
+  $hInfo = Null
+  For Each sId In $aInfo
+    If Not Arrived(sId) Then Continue
+    Inc iGot
+    If $cItem[sId]["LastVersion"] <> "0" Then Continue
+    i = $aRows.Find(sId)                                ' an older version of one that is in the list too
+    If i < 0 Or If Chosen_() Then Continue
+    $aRows.Remove(i)
+    bGone = True
+  Next
+  If Not $hWin Then Return
+  If bGone Then
+    $hList.Rows.Count = $aRows.Count
+    HowMany()
+  Endif
+  If $aInfo.Exist($sChosen) Then ShowAbout()
+  $hList.Refresh()
+  If iGot Then $hLook.Start()                           ' (none: no network; the next look at the list asks again)
+
+End
+
+'' The installed ones are shown (their farm version may be an old one, it stays)
+Private Sub Chosen_() As Boolean
+
+  If Not $hWin Then Return True
+  Return Chosen() = "*"
+
+End
+
+Public Sub Icons_Read()
+
+  Dim sText As String
+
+  sText = Read #Last, -65536
+
+End
+
+Public Sub Icons_Error(sText As String)
+
+End
+
+Public Sub Icons_Kill()
+
+  Dim sId As String
+
+  $hIcons = Null
+  For Each sId In $aIcons
+    If Exist(IconPath(sId) & ".new") And If Stat(IconPath(sId) & ".new").Size Then
+      Try Move IconPath(sId) & ".new" To IconPath(sId)
+    Else
+      Try Kill IconPath(sId) & ".new"
+      $cNoIcon[sId] = True
+    Endif
+  Next
+  If Not $hWin Then Return
+  $hList.Refresh()
+  If $aIcons.Exist($sChosen) Then ShowAbout()
+  $hLook.Start()
+
+End
+
+' ---------------------------------------------------------------- one program
+
+Public Sub Programs_Click()
+
+  If $hList.Row >= 0 And If $hList.Row <= $aRows.Max Then Choose_($aRows[$hList.Row])
+
+End
+
+Public Sub Programs_Select()
+
+  Programs_Click()
+
+End
+
+Private Sub Choose_(sId As String)
+
+  If sId = $sChosen Then Return
+  $sChosen = sId
+  $sAsk = ""
+  $sTrouble = ""
+  If $hShot Then
+    Try $hShot.Kill()
+    $hShot = Null
+  Endif
+  Try Kill CacheDir() &/ "screenshot"
+  $sShot = ""
+  $hScreen.Picture = Null
+  $hScreen.Hide()
+  ShowAbout()
+  If Not sId Or If sId Begins "=" Then Return
+  If Age(InfoPath(sId)) > KeepInfo And If Not $hInfo Then      ' what is known of it is old: ask again
+    $aInfo = [sId]
+    $hInfo = Exec ["curl", "-K", "-"] For Read Write As "Info"
+    Send($hInfo, [Request("get", ["id=" & sId], InfoPath(sId) & ".new", True)])
+  Endif
+  $sShot = sId
+  $hShot = Exec ["curl", "-K", "-"] For Read Write As "Shot"
+  Send($hShot, [Request("get?screenshot", ["id=" & sId], CacheDir() &/ "screenshot", False)])
+
+End
+
+Public Sub Shot_Read()
+
+  Dim sText As String
+
+  sText = Read #Last, -65536
+
+End
+
+Public Sub Shot_Error(sText As String)
+
+End
+
+Public Sub Shot_Kill()
+
+  Dim hImage As Image
+
+  If Last <> $hShot Then Return
+  $hShot = Null
+  If Not $hWin Or If $sShot <> $sChosen Then Return
+  Try hImage = Image.Load(CacheDir() &/ "screenshot")
+  Try Kill CacheDir() &/ "screenshot"
+  If Not hImage Or If hImage.Width < 8 Or If hImage.Height < 8 Then Return
+  $hScreen.Picture = Within(hImage, 326, 186).Picture
+  $hScreen.Show()
+
+End
+
+Private Sub SizeText(sBytes As String) As String
+
+  Dim fSize As Float
+
+  Try fSize = CFloat(sBytes)
+  If fSize >= 1048576 Then Return Format(fSize / 1048576, "0.0") & " MB"
+  Return CStr(Max(1, CInt(fSize / 1024))) & " KB"
+
+End
+
+'' The panel at the right: what it is, and the buttons for what can be done now
+Private Sub ShowAbout()
+
+  Dim cItem As Collection
+  Dim sKey, sText, sDate, sKind, sNewer As String
+
+  If Not $hWin Then Return
+  $hButtons.Children.Clear()
+  $hMore.Children.Clear()
+  $hPicture.Picture = Null
+  $hNamed.Text = ""
+  $hBy.Text = ""
+  $hText.Text = ""
+  $hButtons.Visible = $sChosen <> ""
+  $hMore.Visible = $sChosen <> ""
+  If Not $sChosen Then
+    $hText.Text = "Click a program to read about it."
+    Return
+  Endif
+  sKey = KeyOf($sChosen)
+  If Not sKey Then Return
+  If $sChosen Begins "=" Then
+    $hNamed.Text = File.Name(sKey)
+    $hBy.Text = $cMine[sKey] & " by " & File.Dir(sKey)
+    sText = "It is installed, but the farm was not asked about it yet, or does not have it."
+  Else
+    cItem = $cItem[$sChosen]
+    If IconOf($sChosen) Then $hPicture.Picture = $cIcon[$sChosen]
+    $hNamed.Text = cItem["Name"]
+    $hNamed.Tooltip = cItem["Name"]
+    $hBy.Text = cItem["Full"] & " by " & cItem["Vendor"]
+    sText = cItem["Description"]
+    sDate = Text(cItem["UploadDate"])
+    If Len(sDate) >= 8 Then Try sText &= "\n\nPublished: " & Format(Date(CInt(Left(sDate, 4)), CInt(Mid(sDate, 5, 2)), CInt(Mid(sDate, 7, 2))), "d mmmm yyyy")
+    sText &= "\nSize: " & SizeText(cItem["Size"]) & "\nDownloads: " & cItem["FullDownloadCount"]
+    If Text(cItem["VoteCount"]) <> "0" Then sText &= "\nVotes: " & cItem["VoteCount"]
+    If cItem["RequiredGambasVersion"] Then sText &= "\nFor Gambas " & cItem["RequiredGambasVersion"] & " or later"
+    If $cMine.Exist(sKey) Then sText &= "\nInstalled here: " & $cMine[sKey]
+    If cItem["Tags"] Then sText &= "\nTags: " & Replace(cItem["Tags"], ",", ", ")
+  Endif
+  If $sTrouble Then sText = $sTrouble & "\n\n----\n\n" & sText
+  If $sAsk = "install" Then
+    sText = "Install " & cItem["Name"] & " by " & cItem["Vendor"] & "?\n\nAnybody can publish on the farm, and nobody checks the programs. It will be able to do all that you can do, also with your files. Install it if you trust who made it."
+    If $cMine.Exist(sKey) Then sText &= "\n\nThe source of the version you have goes to the trash."
+  Else If $sAsk = "remove" Then
+    sText = "Remove " & $hNamed.Text & "?\n\nThe program and its entry in the applications menu are removed. Its source goes to the trash."
+  Endif
+  $hText.Text = sText
+  $hText.Pos = 0
+
+  If $hWork And If $sWorkFor = $sChosen Then Return      ' it is being worked on
+  If $sAsk = "install" Then
+    NewButton($hButtons, "Install", "InstallYes", 110)
+    NewButton($hButtons, "Cancel", "AskNo", 110)
+    Return
+  Else If $sAsk = "remove" Then
+    NewButton($hButtons, "Remove", "RemoveYes", 110)
+    NewButton($hButtons, "Cancel", "AskNo", 110)
+    Return
+  Endif
+  If $cMine.Exist(sKey) Then
+    sKind = KindOf(sKey)
+    sNewer = Newer(sKey)
+    If cItem And If Comp(cItem["Full"], $cMine[sKey], gb.Natural) > 0 Then sNewer = $sChosen
+    If sNewer Then NewButton($hButtons, "Update", "Install", 100)
+    If (sKind = "program" Or sKind = "console") And If Exist(ProgramPath(sKey)) Then NewButton($hButtons, "Run", "Run", 100)
+    NewButton($hButtons, "Remove", "Remove", 100)
+  Else
+    NewButton($hButtons, "Install", "Install", 110)
+  Endif
+  If Not cItem Then Return
+  NewButton($hMore, "Download", "Fetch", 100).Tooltip = "Only fetch its source, into your Downloads folder"
+  If cItem["URL"] And If Not (cItem["URL"] Like "*[ \"'<>]*") Then NewButton($hMore, "Web Page", "Page", 100).Tooltip = cItem["URL"]
+  If $sPass Then
+    If cItem["YourVote"] = "1" Then
+      NewButton($hMore, "Take Back Vote", "Vote", 120)
+    Else
+      NewButton($hMore, "Vote for It", "Vote", 100)
+    Endif
+  Endif
+
+End
+
+'' Every button of the window
+Public Sub Farmed_Click()
+
+  Dim sDoes As String = Last.Tag
+
+  Select Case sDoes
+    Case "FarmClose"
+      $hWin.Close()
+    Case "Sorted"
+      $bMost = Not $bMost
+      ShowSort()
+      Search()
+    Case "Who"
+      If $sPass Then
+        LogOut()
+      Else
+        LogIn()
+      Endif
+    Case "Install"
+      $sAsk = "install"
+      Soon("about")
+    Case "Remove"
+      $sAsk = "remove"
+      Soon("about")
+    Case "AskNo"
+      $sAsk = ""
+      Soon("about")
+    Case "InstallYes", "RemoveYes", "Fetch"
+      $sAsk = ""
+      Work(sDoes)
+    Case "Run"
+      RunIt()
+    Case "Page"
+      WebPage($cItem[$sChosen]["URL"])
+    Case "Vote"
+      Vote()
+    Case "LogYes"
+      TryLogin()
+    Case "LogNo"
+      $hLogWin.Close()
+  End Select
+
+End
+
+Private $hLater As Timer
+Private $sLater As String
+
+'' Show the panel again once the click is over (its button is deleted then)
+Private Sub Soon(sWhat As String)
+
+  $sLater = sWhat
+  $hLater = New Timer As "Later"
+  $hLater.Delay = 1
+  $hLater.Start()
+
+End
+
+Public Sub Later_Timer()
+
+  $hLater.Stop()
+  If $sLater = "mine" And If $hWin And If Chosen() = "*" Then ShowMine()
+  ShowAbout()
+  If $hWin Then $hList.Refresh()
+
+End
+
+' ---------------------------------------------------------------- install, download, remove, run
+
+Private Sub Work(sDoes As String)
+
+  Dim aCmd As String[] = ["gsh", "-u", "--", $hHost.Folder() &/ "farm-install"]
+  Dim cItem As Collection
+  Dim sKey As String = KeyOf($sChosen)
+  Dim sPath As String
+
+  If $hWork Then
+    Say("One at a time: wait until this one is done.")
+    Soon("about")
+    Return
+  Endif
+  $sTrouble = ""
+  $sWork = ""
+  $sWorkFor = $sChosen
+  $sWorkDoes = sDoes
+  If sDoes = "RemoveYes" Then
+    aCmd.Insert(["--remove", File.Dir(sKey), File.Name(sKey)])
+  Else
+    cItem = $cItem[$sChosen]
+    If sDoes = "Fetch" Then
+      Exec ["xdg-user-dir", "DOWNLOAD"] To sPath
+      sPath = Trim(sPath)
+      If Not sPath Or If sPath = User.Home Then sPath = User.Home &/ "Downloads"
+      aCmd.Insert(["--fetch", Server(), $sChosen, cItem["Checksum"], sPath])
+    Else
+      aCmd.Insert([Server(), $sChosen, cItem["Checksum"], cItem["Vendor"], cItem["Name"], Text(cItem["Tags"])])
+    Endif
+  Endif
+  $hWork = Exec aCmd For Read As "Worked"
+  Say("Starting...")
+  Soon("about")
+
+End
+
+Public Sub Worked_Read()
+
+  Dim sText, sLine As String
+
+  sText = Read #Last, -65536
+  $sWork &= sText
+  For Each sLine In Split($sWork, "\n")
+    If sLine Begins "step " Then sText = Mid(sLine, 6)
+  Next
+  Say(sText & " " & NameOf($sWorkFor) & "...")
+
+End
+
+Public Sub Worked_Error(sText As String)
+
+  $sWork &= sText
+
+End
+
+Private Sub NameOf(sId As String) As String
+
+  Return File.Name(KeyOf(sId))
+
+End
+
+Public Sub Worked_Kill()
+
+  Dim sText, sEnd, sLine As String
+  Dim i As Integer
+
+  Try $sWork &= Read #Last, -65536
+  $hWork = Null
+  For Each sLine In Split($sWork, "\n")
+    If sEnd Then
+      sEnd &= "\n" & sLine
+    Else If sLine Begins "done " Or If sLine Begins "missing " Or If sLine Begins "error " Then
+      sEnd = sLine
+    Endif
+  Next
+  sEnd = Trim(sEnd)
+  LookAtMine()
+  If sEnd Begins "done " Then
+    Select Case $sWorkDoes
+      Case "Fetch"
+        sText = "The source of " & NameOf($sWorkFor) & " is in " & Mid(sEnd, 6)
+      Case "RemoveYes"
+        sText = NameOf($sWorkFor) & " is removed."
+      Case Else
+        If $cItem.Exist($sWorkFor) Then $cNewer[KeyOf($sWorkFor)] = $sWorkFor
+        sText = NameOf($sWorkFor) & " is installed."
+        If sEnd = "done library" Then sText = NameOf($sWorkFor) & " is installed: a library, for Gambas programs to use."
+    End Select
+  Else If sEnd Begins "missing " Then
+    $sTrouble = MissingText(Split(Mid(sEnd, 9), " ", "", True))
+    sText = NameOf($sWorkFor) & " cannot be installed yet."
+  Else
+    $sTrouble = "It could not be installed. Nothing was changed."
+    If $sWorkDoes = "Fetch" Then $sTrouble = "It could not be downloaded."
+    If $sWorkDoes = "RemoveYes" Then $sTrouble = "It could not be removed."
+    i = InStr(sEnd, " ")
+    If i Then $sTrouble &= "\n\n" & Mid(sEnd, i + 1)
+    sText = NameOf($sWorkFor) & ": it did not work."
+  Endif
+  If $sWorkFor <> $sChosen Then
+    If $sTrouble Then sText &= " " & Replace(Left($sTrouble, 120), "\n", " ")
+    $sTrouble = ""
+  Endif
+  Say(sText)
+  $hHost.Redraw()
+  Soon("mine")
+
+End
+
+'' The parts of Gambas it needs: the packages they are in, or that they are gone for good
+Private Sub MissingText(aMissing As String[]) As String
+
+  Dim aGone As New String[]
+  Dim aPackage As New String[]
+  Dim sOne, sText As String
+
+  For Each sOne In aMissing
+    If sOne Like "gb.qt4*" Or If sOne = "gb.qt" Or If sOne Like "gb.qt.*" Or If sOne Like "gb.gtk.svg" Then
+      aGone.Add(sOne)
+    Else
+      aPackage.Add("gambas3-" & Replace(sOne, ".", "-"))
+    Endif
+  Next
+  If aGone.Count Then
+    sText = "It was made for an older Gambas: it needs " & aGone.Join(", ") & ", which today's Gambas no longer has. You can download its source and change it in the Gambas editor."
+  Else
+    sText = "It needs parts of Gambas that are not installed. Install them, then try again:\n\nsudo apt install " & aPackage.Join(" ")
+  Endif
+  Return sText & "\n\nNothing was changed."
+
+End
+
+'' Start a command as the desktop's other programs are started, not in the toy's colours
+Private Sub Launch(aWhat As String[])
+
+  Dim aCmd As String[] = ["setsid", "-f", "env", "-C", User.Home, "-u", "DESKTOYS_MODE", "-u", "DESKTOYS_SYSTEM_THEME", "-u", "GTK_THEME"]
+
+  If Env["DESKTOYS_SYSTEM_THEME"] Then aCmd.Add("GTK_THEME=" & Env["DESKTOYS_SYSTEM_THEME"])
+  aCmd.Insert(aWhat)
+  Exec aCmd
+
+End
+
+Private Sub RunIt()
+
+  Dim sKey As String = KeyOf($sChosen)
+
+  If KindOf(sKey) = "console" Then
+    InTerminal(ProgramPath(sKey))
+  Else
+    Launch([ProgramPath(sKey)])
+  Endif
+  Say(File.Name(sKey) & " is starting.")
+
+End
+
+'' In a terminal, which stays until Enter is pressed: what it printed can be read. Each terminal has its own way to be
+'' told a command with its arguments
+Private Sub InTerminal(sPath As String)
+
+  Dim aCmd As String[]
+  Dim sSet As String
+
+  Try Exec ["gsettings", "get", "org.mate.applications-terminal", "exec"] To sSet
+  sSet = Replace(Trim(sSet), "'", "")
+  If Not sSet Or If Not System.Find(sSet) Then sSet = "x-terminal-emulator"
+  Select Case File.Name(sSet)
+    Case "mate-terminal"
+      aCmd = [sSet, "-x"]
+    Case "gnome-terminal"
+      aCmd = [sSet, "--"]
+    Case Else
+      aCmd = [sSet, "-e"]
+  End Select
+  aCmd.Insert(["sh", "-c", "\"$0\"; echo; echo 'It has ended. Press Enter to close this.'; read x", sPath])
+  Launch(aCmd)
+
+End
+
+Private Sub WebPage(sUrl As String)
+
+  If sUrl Not Begins "http://" And If sUrl Not Begins "https://" Then sUrl = "http://" & sUrl
+  Launch(["xdg-open", sUrl])
+
+End
+
+' ---------------------------------------------------------------- the account
+
+Private Sub ShowWho()
+
+  If Not $hWin Then Return
+  $hWho.Text = "Log In..."
+  $hWho.Tooltip = "Only needed to vote"
+  If $sPass Then
+    $hWho.Text = "Log Out"
+    $hWho.Tooltip = "Logged in as " & $sLogin
+  Endif
+
+End
+
+Private Sub Ring_() As String[]
+
+  Return ["application", "gsh-desktop", "service", "gambasfarm.org", "login", $sLogin]
+
+End
+
+'' The password from the desktop's keyring, when it was to be remembered
+Private Sub ReadPassword()
+
+  Dim aCmd As String[] = ["secret-tool", "lookup"]
+  Dim sPass As String
+
+  If $sPass Or If Not $sLogin Or If Not System.Find("secret-tool") Then Return
+  aCmd.Insert(Ring_())
+  Try Exec aCmd To sPass
+  $sPass = sPass
+
+End
+
+Private Sub LogIn()
+
+  Dim hAll, hRow As Panel
+  Dim hSpring As Panel
+
+  If $hLogWin Then
+    $hLogWin.Activate()
+    Return
+  Endif
+  $hLogWin = New Window As "LogWin"
+  $hLogWin.Title = "Log In to the Gambas Farm"
+  $hLogWin.Arrangement = Arrange.Fill
+  $hLogWin.SkipTaskbar = True
+  $hLogWin.Stacking = Window.Above
+  $hLogWin.Resize(430, 252)
+  hAll = New Panel($hLogWin)
+  hAll.Arrangement = Arrange.Vertical
+  hAll.Padding = 14
+  hAll.Margin = True
+  hAll.Spacing = True
+  hRow = NewRow(hAll, 32)
+  LogLabel(hRow, "Name")
+  $hLogName = New TextBox(hRow) As "LogName"
+  $hLogName.Expand = True
+  $hLogName.Text = $sLogin
+  hRow = NewRow(hAll, 32)
+  LogLabel(hRow, "Password")
+  $hLogPass = New TextBox(hRow) As "LogPass"
+  $hLogPass.Expand = True
+  $hLogPass.Password = True
+  $hLogKeep = New CheckBox(hAll)
+  $hLogKeep.Height = 28
+  $hLogKeep.Text = "Remember me (in the desktop's keyring)"
+  $hLogKeep.Value = True
+  $hLogKeep.Visible = System.Find("secret-tool") <> ""
+  $hLogSays = New Label(hAll)
+  $hLogSays.Height = 44
+  $hLogSays.Text = "An account is made in the Gambas editor: Software Farm."
+  hRow = NewRow(hAll, 32)
+  hSpring = New Panel(hRow)
+  hSpring.Expand = True
+  NewButton(hRow, "Log In", "LogYes", 110).Default = True
+  NewButton(hRow, "Cancel", "LogNo", 110).Cancel = True
+  $hLogWin.Move($hWin.X + ($hWin.Width - 430) \ 2, $hWin.Y + 120)
+  $hLogWin.Show()
+  $hLogWin.Activate()
+  If $sLogin Then
+    $hLogPass.SetFocus()
+  Else
+    $hLogName.SetFocus()
+  Endif
+
+End
+
+Private Sub LogLabel(hRow As Panel, sText As String)
+
+  Dim hLabel As Label
+
+  hLabel = New Label(hRow)
+  hLabel.Text = sText
+  hLabel.Width = 90
+
+End
+
+Public Sub LogWin_Close()
+
+  If $hSign And If $sSignDoes = "login" Then
+    Try $hSign.Kill()
+    $hSign = Null
+    $sPass = ""
+  Endif
+  $hLogWin = Null
+
+End
+
+Private Sub TryLogin()
+
+  If $hSign Then Return
+  If Not Trim($hLogName.Text) Or If Not $hLogPass.Text Then
+    $hLogSays.Text = "Type your name and your password."
+    Return
+  Endif
+  $sLogin = Trim($hLogName.Text)
+  $sPass = $hLogPass.Text
+  $hLogSays.Text = "Asking the farm..."
+  $sSignDoes = "login"
+  $sSign = ""
+  $hSign = Exec ["curl", "-K", "-"] For Read Write As "Signed"
+  Send($hSign, [Request("ident", None(), "", True)])
+
+End
+
+Private Sub Vote()
+
+  Dim sVote As String = "1"
+
+  If $hSign Then Return
+  If $cItem[$sChosen]["YourVote"] = "1" Then sVote = "0"
+  $sSignDoes = "vote"
+  If sVote = "0" Then $sSignDoes = "back"
+  $sSign = ""
+  $hSign = Exec ["curl", "-K", "-"] For Read Write As "Signed"
+  Send($hSign, [Request("vote", ["id=" & $sChosen, "vote=" & sVote], "", True)])
+  Say("Sending your vote...")
+
+End
+
+Public Sub Signed_Read()
+
+  Dim sText As String
+
+  sText = Read #Last, -65536
+  If Last = $hSign Then $sSign &= sText
+
+End
+
+Public Sub Signed_Error(sText As String)
+
+End
+
+Public Sub Signed_Kill()
+
+  Dim sWhy As String
+
+  If Last <> $hSign Then Return
+  Try $sSign &= Read #Last, -65536
+  $hSign = Null
+  If $sSign Not Begins "10 OK" Then
+    sWhy = Trim(Split($sSign & "\n", "\n")[0])
+    If Not sWhy Then sWhy = "The farm does not answer."
+    If sWhy Begins "18 " Then sWhy = "The farm does not know this name and password."
+  Endif
+  If $sSignDoes = "login" Then
+    If sWhy Then
+      $sPass = ""
+      If $hLogWin Then $hLogSays.Text = sWhy
+      Return
+    Endif
+    KeepLogin($hLogKeep.Visible And $hLogKeep.Value)
+    $hLogWin.Close()
+    ShowWho()
+    Say("Logged in as " & $sLogin & ".")
+    AskAgain()
+    Return
+  Endif
+  If sWhy Then
+    Say("Your vote was not taken: " & sWhy)
+    Return
+  Endif
+  If $sSignDoes = "back" Then
+    Say("Your vote is taken back.")
+  Else
+    Say("Thank you, your vote is counted.")
+  Endif
+  AskAgain()
+
+End
+
+'' The chosen program again: its votes, and yours
+Private Sub AskAgain()
+
+  Dim sId As String
+
+  For Each sId In $aRows                                ' (what is known was said to somebody not logged in)
+    If sId = $sChosen Then Continue
+    If $cItem.Exist(sId) Then $cItem[sId]["YourVote"] = ""
+  Next
+  If Not $sChosen Or If $sChosen Begins "=" Then
+    Soon("about")
+    Return
+  Endif
+  If $hInfo Then Try $hInfo.Kill()
+  $aInfo = [$sChosen]
+  $hInfo = Exec ["curl", "-K", "-"] For Read Write As "Info"
+  Send($hInfo, [Request("get", ["id=" & $sChosen], InfoPath($sChosen) & ".new", True)])
+
+End
+
+Private Sub KeepLogin(bKeep As Boolean)
+
+  Dim aCmd As String[] = ["secret-tool", "store", "--label=Gambas Farm (gsh desktop)"]
+  Dim hKeep As Process
+
+  If Not bKeep Then
+    ForgetLogin()
+    Return
+  Endif
+  $hHost.Save("Login", $sLogin)
+  aCmd.Insert(Ring_())
+  hKeep = Exec aCmd For Write As "Kept"                 ' the password on its input: nobody sees it in the list of programs
+  Print #hKeep, $sPass;
+  hKeep.CloseInput()
+
+End
+
+Public Sub Kept_Kill()
+
+  If Last.Value Then Say("Logged in, but the keyring did not take the password: it is not remembered.")
+
+End
+
+Private Sub ForgetLogin()
+
+  Dim aCmd As String[] = ["secret-tool", "clear"]
+
+  $hHost.Save("Login", Null)
+  If Not System.Find("secret-tool") Then Return
+  aCmd.Insert(Ring_())
+  Exec aCmd
+
+End
+
+Private Sub LogOut()
+
+  ForgetLogin()
+  $sLogin = ""
+  $sPass = ""
+  ShowWho()
+  Say("Logged out, and forgotten here.")
+  Soon("about")
+
+End
+
+' ---------------------------------------------------------------- the dial
+
+Public Sub Draw(iW As Integer, iH As Integer)
+
+  Dim fX As Float = iW / 2
+  Dim fY As Float = iH / 2
+  Dim fR As Float = iW / 2 * 0.96
+  Dim iNewer As Integer = HowManyNewer()
+  Dim cItem As Collection
+  Dim hImage As Image
+  Dim sText As String
+
+  Paint.Antialias = True
+  Plate(fX, fY, fR)
+  Paint.Ellipse(fX - fR * 0.88, fY - fR * 0.88, fR * 1.76, fR * 1.76)
+  Paint.LineWidth = fR * 0.05
+  Paint.Background = Color.SetAlpha($iInk, 215)
+  If iNewer Then Paint.Background = PinkLine
+  Paint.Stroke()
+  Words("Gambas Farm", fX - fR * 0.6, fY - fR * 0.72, fR * 1.2, fR * 0.2, $iDim, Align.Center, fR * 0.125)
+  If $sNewest And If Known($sNewest) Then
+    cItem = $cItem[$sNewest]
+    If Exist(IconPath($sNewest)) Then Try hImage = Image.Load(IconPath($sNewest))
+    If hImage And If hImage.Width > 1 And If hImage.Height > 1 Then
+      hImage = Within(hImage, CInt(fR * 0.42), CInt(fR * 0.42))
+      Paint.Ellipse(fX - fR * 0.34, fY - fR * 0.52, fR * 0.68, fR * 0.66)    ' (many are dark, made for a light window)
+      Paint.Background = Color.SetAlpha(Color.Merge($iInk, $iPlate, 0.35), 110)
+      Paint.Fill()
+      Paint.DrawImage(hImage, fX - hImage.Width / 2, fY - fR * 0.19 - hImage.Height / 2)
+    Endif
+    Words(cItem["Name"], fX - fR * 0.76, fY + fR * 0.13, fR * 1.52, fR * 0.21, $iInk, Align.Center, fR * 0.165)
+    Words("new, by " & cItem["Vendor"], fX - fR * 0.7, fY + fR * 0.34, fR * 1.4, fR * 0.18, $iDim, Align.Center, fR * 0.12)
+  Else
+    Words("Click to look", fX - fR * 0.7, fY - fR * 0.1, fR * 1.4, fR * 0.22, $iDim, Align.Center, fR * 0.16)
+  Endif
+  If iNewer = 1 Then
+    sText = "1 update"
+  Else If iNewer Then
+    sText = CStr(iNewer) & " updates"
+  Endif
+  If sText Then Words(sText, fX - fR * 0.45, fY + fR * 0.56, fR * 0.9, fR * 0.2, PinkLine, Align.Center, fR * 0.135)
+
+End
+
+'' The round plate with the clock's rim
+Private Sub Plate(fX As Float, fY As Float, fR As Float)
+
+  If $iSee >= 100 Then Return
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.Background = Color.SetAlpha($iPlate, $iSee * 255 \ 100)
+  Paint.Fill()
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.LineWidth = Max(1, fR * 0.03)
+  Paint.Background = Color.Merge($iInk, $iPlate, 0.4)
+  Paint.Stroke()
+
+End
+
+'' A font whose letters are so many pixels high
+Private Sub SizedFont(fHigh As Float) As Font
+
+  Dim hFont As Font = Font["20"]
+
+  hFont.Size = Max(5, 20 * fHigh * 1.2 / hFont.TextHeight("Wg"))
+  Return hFont
+
+End
+
+'' Text in a box, so many pixels high; too long: cut off, or all of it smaller; with a faint plate an edge around the letters
+Private Sub Words(sText As String, fX As Float, fY As Float, fW As Float, fH As Float, iColour As Integer, iAlign As Integer, fHigh As Float, Optional bAll As Boolean)
+
+  Dim hFont As Font = SizedFont(fHigh)
+  Dim iX, iY As Integer
+
+  If bAll And If hFont.TextWidth(sText) > fW Then hFont.Size = Max(5, hFont.Size * fW / hFont.TextWidth(sText) - 0.2)
+  Paint.Font = hFont
+  If Not bAll And If hFont.TextWidth(sText) > fW Then
+    While Len(sText) > 1 And hFont.TextWidth(sText & "...") > fW
+      sText = String.Left(sText, String.Len(sText) - 1)
+    Wend
+    sText &= "..."
+  Endif
+  If $bFaint Then
+    Paint.Background = Color.SetAlpha($iPlate, 90)
+    For iX = -1 To 1
+      For iY = -1 To 1
+        If iX <> 0 Or iY <> 0 Then Paint.DrawText(sText, fX + iX, fY + iY, fW, fH, iAlign)
+      Next
+    Next
+  Endif
+  Paint.Background = iColour
+  Paint.DrawText(sText, fX, fY, fW, fH, iAlign)
+
+End

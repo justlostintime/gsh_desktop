@@ -1,0 +1,405 @@
+#!/usr/bin/env -S gsh -u --
+'' farm-install: installs a program from the Gambas software farm for the gambas-farm toy, or removes it.
+''' The gambas-farm toy starts it; it is no toy itself.
+'''
+'''   farm-install SERVER ID CHECKSUM VENDOR NAME TAGS         download, check, compile and install
+'''   farm-install --fetch SERVER ID CHECKSUM FOLDER           only download and check the source, into FOLDER
+'''   farm-install --remove VENDOR NAME                        take it away again
+'''
+''' The farm has the source of programs. It is unpacked and compiled in a folder of its own, and only when that went
+''' well is anything installed, in the places the Gambas editor uses for the farm too, so both know the same programs:
+'''   ~/.local/share/gambas3/src/<vendor>/<name>               its source
+'''   ~/.local/share/gambas3/bin/<vendor>/<name>.gambas        the program
+'''   ~/.local/share/gambas3/lib/<vendor>/<name>:<versions>.gambas     a library
+'''   ~/.local/share/applications/gambas-<vendor>-<name>.desktop       its entry in the applications menu
+''' The source of a version that is replaced or removed goes to the trash.
+'''
+''' It prints a line for each step ("step Compiling"), and at the end one of
+'''   done <what>                       program, console (it runs in a terminal), library or the file fetched
+'''   missing <component> ...           Gambas components it needs that are not installed; nothing was changed
+'''   error <why>                       nothing was changed; the lines after it are the compiler's
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Private Const Categories As String = "AudioVideo,Audio,Video,Development,Education,Game,Graphics,Network,Office,Settings,System,Utility"
+Private Const MostBytes As String = "268435456"         ' (the farm takes 128 MB at most)
+
+Private $sWork As String                                ' the folder it is unpacked and compiled in
+
+Public Sub Main()
+
+  Select Case Args.Count
+    Case 7
+      Install(Args[1], Args[2], Args[3], Args[4], Args[5], Args[6])
+    Case 6
+      If Args[1] = "--fetch" Then Fetch(Args[2], Args[3], Args[4], Args[5])
+    Case 4
+      If Args[1] = "--remove" Then Remove(Args[2], Args[3])
+    Case Else
+      Print "farm-install SERVER ID CHECKSUM VENDOR NAME TAGS"
+      Print "farm-install --fetch SERVER ID CHECKSUM FOLDER"
+      Print "farm-install --remove VENDOR NAME"
+      Quit 1
+  End Select
+  CleanUp()
+
+Catch
+  CleanUp()
+  Tell("error " & Error.Text)
+  Quit 1
+
+End
+
+' The toy may be gone (another colour mode): it is finished all the same
+Private Sub Tell(sText As String)
+
+  Try Print sText
+  Try Flush
+
+End
+
+Private Sub CleanUp()
+
+  If $sWork Then Exec ["rm", "-rf", $sWork] Wait
+  $sWork = ""
+
+End
+
+Private Sub DataDir() As String
+
+  If Env["XDG_DATA_HOME"] Then Return Env["XDG_DATA_HOME"]
+  Return User.Home &/ ".local/share"
+
+End
+
+'' A name from the farm becomes a folder's and a file's name, and is written in a menu entry: nothing that could lead elsewhere
+Private Sub CheckName(sName As String)
+
+  Dim i As Integer
+  Dim sLetter As String
+
+  If Not sName Or If Len(sName) > 100 Or If sName Begins "." Or If sName Begins "-" Then Error.Raise("Its name cannot be used: " & sName)
+  For i = 1 To Len(sName)
+    sLetter = Mid(sName, i, 1)
+    If Asc(sLetter) < 32 Or If InStr("/\\\"'`$%;|&<>*?:", sLetter) Then Error.Raise("Its name cannot be used: " & sName)
+  Next
+
+End
+
+'' The archive, downloaded into the folder and checked; its path
+Private Sub Download(sServer As String, sId As String, sSum As String, sFolder As String) As String
+
+  Dim hFound As Process
+  Dim sPath, sGot, sName As String
+  Dim aName As String[]
+
+  If sServer Not Begins "https://" And If sServer Not Begins "http://127.0.0.1:" Then Error.Raise("The farm's address must begin with https://")
+  sPath = sFolder &/ "farm-download"
+  Tell("step Downloading")
+  hFound = Exec ["curl", "-sS", "--fail", "--max-filesize", MostBytes, "--connect-timeout", "20", "--speed-limit", "200", "--speed-time", "60", "-D", sPath & ".headers", "-o", sPath, "--data-urlencode", "id=" & sId, sServer &/ "farm/download"] Wait
+  If hFound.Value Then Error.Raise("It could not be downloaded (curl's error " & CStr(hFound.Value) & ")")
+  Tell("step Checking")
+  Exec ["sha256sum", sPath] To sGot
+  If Not sSum Or If LCase(Left(sGot, 64)) <> LCase(sSum) Then Error.Raise("What was downloaded is not what the farm says it is (its checksum is another)")
+  For Each sName In Split(File.Load(sPath & ".headers"), "\n")
+    If LCase(sName) Not Begins "content-disposition:" Then Continue
+    aName = Split(sName, "\"")
+    If aName.Count > 1 Then sGot = File.Name(aName[1])
+  Next
+  Kill sPath & ".headers"
+  If sGot Not Ends ".tar.bz2" And If sGot Not Ends ".tar.gz" And If sGot Not Ends ".tar.xz" Then sGot = "source.tar.bz2"
+  If sGot Begins "." Then sGot = "source.tar.bz2"
+  sName = Unused(sFolder &/ sGot)
+  Move sPath To sName
+  Return sName
+
+End
+
+'' name.tar.bz2, or name-2.tar.bz2 when there is one already
+Private Sub Unused(sPath As String) As String
+
+  Dim iDot As Integer = RInStr(sPath, ".tar.")
+  Dim sTry As String = sPath
+  Dim i As Integer = 1
+
+  While Exist(sTry)
+    Inc i
+    sTry = Left(sPath, iDot - 1) & "-" & CStr(i) & Mid(sPath, iDot)
+  Wend
+  Return sTry
+
+End
+
+Private Sub MakeWork()
+
+  Dim sPath As String
+
+  Exec ["mktemp", "-d", "-t", "farm-install-XXXXXX"] To sPath
+  $sWork = Trim(sPath)
+  If Not IsDir($sWork) Then
+    $sWork = ""
+    Error.Raise("There is no room for temporary files")
+  Endif
+
+End
+
+Private Sub Fetch(sServer As String, sId As String, sSum As String, sFolder As String)
+
+  Dim sPath, sTo As String
+
+  MakeWork()
+  sPath = Download(sServer, sId, sSum, $sWork)
+  If Not IsDir(sFolder) Then Exec ["mkdir", "-p", sFolder] Wait
+  sTo = Unused(sFolder &/ File.Name(sPath))
+  Copy sPath To sTo
+  Tell("done " & sTo)
+
+End
+
+'' The lines of a .project file: key (small letters) -> value; "component" -> all of them, with commas
+Private Sub ReadProject(sPath As String) As Collection
+
+  Dim cProject As New Collection
+  Dim sLine, sKey, sValue As String
+  Dim i As Integer
+
+  For Each sLine In Split(File.Load(sPath), "\n")
+    i = InStr(sLine, "=")
+    If i = 0 Or If sLine Begins "#" Then Continue
+    sKey = LCase(Trim(Left(sLine, i - 1)))
+    sValue = Trim(Mid(sLine, i + 1))
+    If sKey = "component" And If cProject[sKey] Then sValue = cProject[sKey] & "," & sValue
+    cProject[sKey] = sValue
+  Next
+  Return cProject
+
+End
+
+Private Sub Yes(cProject As Collection, sKey As String) As Boolean
+
+  Return cProject[sKey] = "1" Or cProject[sKey] = "-1"
+
+End
+
+Private Sub MakeDir(sDir As String)
+
+  Exec ["mkdir", "-p", sDir] Wait
+  If Not IsDir(sDir) Then Error.Raise("The folder " & sDir & " cannot be made")
+
+End
+
+'' To the trash; a link goes there itself, not what it points to
+Private Sub Trash(sPath As String)
+
+  Dim hDone As Process
+
+  If Not Exist(sPath) Then Return
+  hDone = Exec ["gio", "trash", sPath] Wait
+  If hDone.Value Then Error.Raise(sPath & " could not be put in the trash")
+
+End
+
+Private Sub Install(sServer As String, sId As String, sSum As String, sVendor As String, sName As String, sTags As String)
+
+  Dim sData As String = DataDir() &/ "gambas3"
+  Dim sLow As String = LCase(sVendor)
+  Dim sArchive, sDir, sOut, sComp, sKind, sMissing, sBin, sSource, sNew, sMenu, sLibrary, sMax, sLine As String
+  Dim cProject As Collection
+  Dim aCmd As String[]
+  Dim hDone As Process
+  Dim bWindows As Boolean
+
+  CheckName(sVendor)
+  CheckName(sName)
+  MakeWork()
+  sArchive = Download(sServer, sId, sSum, $sWork)
+
+  Tell("step Unpacking")
+  sDir = $sWork &/ "unpacked"
+  Mkdir sDir
+  hDone = Exec ["tar", "--no-same-owner", "--no-same-permissions", "-C", sDir, "-xf", sArchive] Wait
+  If hDone.Value Then Error.Raise("The source could not be unpacked")
+  sDir &/= sName
+  If Not Exist(sDir &/ ".project") Then
+    For Each sLine In Dir($sWork &/ "unpacked", "*", gb.Directory)
+      If Exist($sWork &/ "unpacked" &/ sLine &/ ".project") Then sDir = $sWork &/ "unpacked" &/ sLine
+    Next
+  Endif
+  If Not Exist(sDir &/ ".project") Then Error.Raise("There is no Gambas project in it")
+
+  cProject = ReadProject(sDir &/ ".project")
+  Select Case LCase(cProject["type"])
+    Case "library"
+      sKind = "library"
+    Case "component"
+      Error.Raise("This is a component of Gambas itself, for programmers: install it with the Gambas editor")
+    Case Else
+      sKind = "program"
+  End Select
+  For Each sComp In Split(cProject["component"], ",", "", True)
+    If sComp Not Begins "gb." Then Continue
+    If Not Exist(Component.Path &/ sComp & ".component") Then sMissing &= " " & sComp
+    If sComp Like "gb.gui*" Or If sComp Like "gb.qt*" Or If sComp Like "gb.gtk*" Or If sComp Like "gb.form*" Or If sComp Like "gb.sdl" Or If sComp Like "gb.sdl2" Then bWindows = True
+  Next
+  If sMissing Then
+    Tell("missing" & sMissing)
+    Return
+  Endif
+  If sKind = "program" And If Not bWindows Then sKind = "console"
+
+  Tell("step Compiling")
+  aCmd = ["gbc3", "-a", "-g", "-x"]
+  If Yes(cProject, "translate") And If System.Find("msgfmt") Then aCmd.Add("-t")
+  If Yes(cProject, "controlpublic") Then aCmd.Insert(["-f", "public-control"])
+  If Yes(cProject, "modulepublic") Then aCmd.Insert(["-f", "public-module"])
+  aCmd.Add(sDir)
+  sOut = Said(aCmd)
+  If sOut Then Error.Raise("It does not compile here\n" & Replace(sOut, sDir & "/", ""))
+  sBin = $sWork &/ "program.gambas"
+  sOut = Said(["gba3", "-o", sBin, sDir])
+  If sOut Or If Not Exist(sBin) Then Error.Raise("The program could not be made\n" & sOut)
+
+  Tell("step Installing")
+  sSource = sData &/ "src" &/ sLow &/ sName
+  MakeDir(sData &/ "src" &/ sLow)
+  MakeDir(sData &/ "bin" &/ sLow)
+  sNew = sData &/ "src" &/ sLow &/ "." & sName & ".new"
+  Exec ["rm", "-rf", sNew] Wait
+  hDone = Exec ["mv", sDir, sNew] Wait
+  If hDone.Value Then Error.Raise("Its source could not be put in " & sSource)
+  Trash(sSource)
+  Move sNew To sSource
+  PutProgram(sBin, sData &/ "bin" &/ sLow &/ sName & ".gambas")
+  If sKind = "library" Then
+    sMax = ""
+    If Exist(sSource &/ ".component") Then sMax = ReadProject(sSource &/ ".component")["compatibleuntil"]
+    sLibrary = LibraryFile(sName, cProject["version"], sMax)
+    MakeDir(sData &/ "lib" &/ sLow)
+    PutProgram(sBin, sData &/ "lib" &/ sLow &/ sLibrary)
+  Else
+    MakeDir(DataDir() &/ "applications")
+    sMenu = MenuFile(sLow, sName)
+    File.Save(sMenu, MenuEntry(cProject, sSource, sData &/ "bin" &/ sLow &/ sName & ".gambas", sName, sTags, sKind = "console"))
+  Endif
+  If sLow <> "example" And If Split(LCase(sTags)).Exist("example") Then    ' the editor's list of examples
+    MakeDir(sData &/ "src/example")
+    If Not Exist(sData &/ "src/example" &/ sName) Then Try Link ".." &/ sLow &/ sName To sData &/ "src/example" &/ sName
+  Endif
+  Tell("done " & sKind)
+
+End
+
+'' What a command says when it fails; "" when all is well
+Private Sub Said(aCmd As String[]) As String
+
+  Dim aShell As String[] = ["sh", "-c", "\"$@\" > \"$0\" 2>&1", $sWork &/ "said"]
+  Dim hDone As Process
+  Dim sText As String
+
+  aShell.Insert(aCmd)
+  hDone = Exec aShell Wait
+  If hDone.Value = 0 Then Return ""
+  sText = Trim(File.Load($sWork &/ "said"))
+  If Not sText Then sText = aCmd[0] & " ended with " & CStr(hDone.Value)
+  Return Left(sText, 4000)
+
+End
+
+'' A running program keeps its old file: the new one is put beside it and takes its name
+Private Sub PutProgram(sFrom As String, sTo As String)
+
+  Dim hDone As Process
+
+  Try Kill sTo & ".new"
+  Copy sFrom To sTo & ".new"
+  Exec ["chmod", "755", sTo & ".new"] Wait
+  hDone = Exec ["mv", "-f", sTo & ".new", sTo] Wait
+  If hDone.Value Then Error.Raise(sTo & " cannot be written")
+
+End
+
+'' name:1.2-1.4.gambas, as the editor names it: its version, and the last one it stands in for
+Private Sub LibraryFile(sName As String, sVersion As String, sMax As String) As String
+
+  If Not sMax Then sMax = sVersion
+  Return sName & ":" & TwoParts(sVersion) & "-" & TwoParts(sMax) & ".gambas"
+
+End
+
+Private Sub TwoParts(sVersion As String) As String
+
+  Dim aPart As String[] = Split(sVersion, ".")
+
+  If aPart.Count < 2 Then Return CStr(CInt(aPart[0])) & ".0"
+  Return CStr(CInt(aPart[0])) & "." & CStr(CInt(aPart[1]))
+
+End
+
+Private Sub MenuFile(sLow As String, sName As String) As String
+
+  Return DataDir() &/ "applications/gambas-" & sLow & "-" & sName & ".desktop"
+
+End
+
+Private Sub OneLine(sText As String) As String
+
+  Return Trim(Replace(Replace(Replace(sText, "\n", " "), "\r", " "), "\\", "\\\\"))
+
+End
+
+Private Sub MenuEntry(cProject As Collection, sSource As String, sProgram As String, sName As String, sTags As String, bConsole As Boolean) As String
+
+  Dim sText As String = "[Desktop Entry]\nType=Application\nVersion=1.0\n"
+  Dim sTitle As String = UnQuote(cProject["title"])
+  Dim sWhat As String = UnQuote(cProject["description"])
+  Dim sTag, sHave As String
+
+  If Not sTitle Then sTitle = sName
+  sText &= "Name=" & OneLine(sTitle) & "\n"
+  If sWhat Then sText &= "Comment=" & OneLine(Split(sWhat, "\n")[0]) & "\n"
+  sText &= "Exec=\"" & sProgram & "\"\n"
+  If cProject["icon"] And If Exist(sSource &/ cProject["icon"]) Then
+    sText &= "Icon=" & OneLine(sSource &/ cProject["icon"]) & "\n"
+  Else
+    sText &= "Icon=application-x-executable\n"
+  Endif
+  If bConsole Then sText &= "Terminal=true\n"
+  For Each sTag In Split(Categories)
+    If Split(LCase(sTags)).Exist(LCase(sTag)) Then sHave &= sTag & ";"
+  Next
+  If Not sHave Then sHave = "Utility;"
+  Return sText & "Categories=" & sHave & "\n"
+
+End
+
+Private Sub Remove(sVendor As String, sName As String)
+
+  Dim sData As String = DataDir() &/ "gambas3"
+  Dim sLow As String = LCase(sVendor)
+  Dim sSource As String = sData &/ "src" &/ sLow &/ sName
+  Dim sExample As String = sData &/ "src/example" &/ sName
+  Dim cProject As New Collection
+  Dim sFile, sMax As String
+
+  CheckName(sVendor)
+  CheckName(sName)
+  Tell("step Removing")
+  If Exist(sSource &/ ".project") Then cProject = ReadProject(sSource &/ ".project")
+  If LCase(cProject["type"]) = "library" And If cProject["version"] Then
+    If Exist(sSource &/ ".component") Then sMax = ReadProject(sSource &/ ".component")["compatibleuntil"]
+    sFile = LibraryFile(sName, cProject["version"], sMax)
+    Trash(sData &/ "lib" &/ sLow &/ sFile)
+  Endif
+  Trash(sSource)
+  Try Kill sData &/ "bin" &/ sLow &/ sName & ".gambas"
+  Try Kill MenuFile(sLow, sName)
+  If Exist(sExample) And If Not Exist(sExample, True) Then Try Kill sExample     ' the editor's link to it leads nowhere now
+  Try Rmdir sData &/ "bin" &/ sLow
+  Try Rmdir sData &/ "src" &/ sLow
+  Tell("done removed")
+
+End

@@ -32,6 +32,8 @@ udisks2
 polkitd
 util-linux
 curl
+libsecret-tools
+xdg-user-dirs
 systemd
 picom
 xsecurelock

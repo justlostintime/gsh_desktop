@@ -282,6 +282,11 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   - `sticky-notes` - a pad on the desktop: a click on it gives a new note. Click a note to write on it, drag it, change
     its size by its corner. `# ` makes a line a title, `## ` a smaller one, `**words**` bold. A right click has its
     colour, Print, Email, Help and Delete Note (to the Trash). Each note is a text file in `~/.gshdesktop/notes`.
+  - `gambas-farm` - programs from the [Gambas software farm](https://gambasfarm.org): the dial shows the newest one and
+    how many of yours have a newer version (asked every 6 hours). A click opens a window to search or go through them by
+    kind, read about them, install (the source is checked and compiled here, in your own folders, those the Gambas
+    editor uses too), run, update and remove them, or only download the source. An account is only needed to vote; its
+    password is kept in the desktop's keyring. Anybody can publish there: install what you trust.
 
   A toy is a gsh script, `share/desktoys/<name>-toy` (installed to `gsh-desktop/desktoys`; your own go in
   `~/.gshdesktop/toys/`), compiled and loaded by gb.scripter; its header lists its settings (`' toy-option:` lines),
