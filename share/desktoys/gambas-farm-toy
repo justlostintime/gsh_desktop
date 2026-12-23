@@ -1808,9 +1808,11 @@ End
 Private Sub ShowWho()
 
   If Not $hWin Then Return
+  $hWin.Title = "Gambas Farm"
   $hWho.Text = "Log In..."
   $hWho.Tooltip = "To vote, and to see your own programs"
   If $sPass Then
+    $hWin.Title = "Gambas Farm - " & $sLogin
     $hWho.Text = "Log Out"
     $hWho.Tooltip = "Logged in as " & $sLogin
   Endif
