@@ -858,12 +858,26 @@ Public Sub Searched_Kill()
 
 End
 
-'' An older version of one that is in the list too; under My Programs also one by somebody whose name has mine in it
+'' An older version of one that is in the list too; or by somebody else: several users can publish under one maker's
+'' name, and the farm finds a name by a part of it
 Private Sub NotShown(sId As String) As Boolean
 
-  If $cItem[sId]["LastVersion"] = "0" Then Return True
-  If Chosen() = "@" And If Not MyNames().Exist($cItem[sId]["Vendor"], gb.IgnoreCase) Then Return True
-  Return False
+  Dim cItem As Collection = $cItem[sId]
+  Dim sWord As String = LCase(Trim($hTyped.Text))
+  Dim sName As String
+  Dim bByName As Boolean                                ' the farm was asked for this maker because of the user's name
+
+  If cItem["LastVersion"] = "0" Then Return True
+  If Chosen() = "@" Then
+    If $sPass And If LCase(cItem["Owner"]) = LCase($sLogin) Then Return False
+    Return LCase(cItem["Vendor"]) <> LCase(EditorName())
+  Endif
+  If Not sWord Then Return False
+  For Each sName In NamesOf(sWord, False)
+    If InStr(LCase(cItem["Vendor"]), LCase(sName)) Then bByName = True
+  Next
+  If Not bByName Then Return False
+  Return InStr(LCase(cItem["Owner"] & "\n" & cItem["Vendor"] & "\n" & cItem["Name"] & "\n" & cItem["Description"]), sWord) = 0
 
 End
 
@@ -896,25 +910,31 @@ End
 Private Sub MyNames() As String[]
 
   Dim aNames As New String[]
-  Dim sLine, sGroup, sName As String
-  Dim sPath As String = User.Home &/ ".config/gambas3/gambas3.conf"
+  Dim sName As String = EditorName()
 
   If $sPass Then aNames = NamesOf($sLogin, True)
-  If Not Exist(sPath) Then Return aNames
-  For Each sLine In Split(File.Load(sPath), "\n")
+  If sName And If Not aNames.Exist(sName, gb.IgnoreCase) Then aNames.Add(sName)
+  Return aNames
+
+End
+
+'' The maker's name in the Gambas editor's settings
+Private Sub EditorName() As String
+
+  Dim sLine, sGroup, sName As String
+
+  For Each sLine In Split(File.Load(User.Home &/ ".config/gambas3/gambas3.conf"), "\n")
     If sLine Begins "[" Then
       sGroup = Trim(sLine)
     Else If sGroup = "[Packager]" And If sLine Begins "Vendor=" Then
       sName = Trim(Mid(sLine, 8))
       If sName Begins "\"" Then Try sName = UnQuote(sName)
-      If sName And If Not aNames.Exist(sName, gb.IgnoreCase) Then aNames.Add(sName)
-      Break
+      Return sName
     Endif
   Next
-  Return aNames
 
-Catch
-  Return aNames
+Catch                                                   ' (the editor was never used here)
+  Return ""
 
 End
 
