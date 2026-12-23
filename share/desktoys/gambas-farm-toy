@@ -1,7 +1,9 @@
 '' gambas-farm: finds and installs programs from the Gambas software farm; a round dial with the newest one.
 ''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock. The dial shows the
 ''' newest program on the farm, gambasfarm.org, and how many of your programs from there have a newer version. A click
-''' opens the Gambas Farm window: choose a kind at the left or type a word, click a program to read about it, and
+''' opens the Gambas Farm window: choose a kind at the left or type a word (of a program's name or description, its
+''' maker's name, or the maker's user name on the farm). My Programs has those you published: by the maker's name in
+''' the Gambas editor's settings, and by your user name when you are logged in. Click a program to read about it, and
 ''' install it, run it, bring it up to date or remove it. "Download" only fetches the source, into your Downloads
 ''' folder. The farm has the source of programs: installing checks it, compiles it here and puts it in the
 ''' applications menu, in your own folders, no administrator needed (the script farm-install beside this file does
@@ -33,7 +35,7 @@ Private Const PinkLine As Integer = &HE57FC0
 Private Const RowHigh As Integer = 58
 Private Const CheckEvery As Integer = 21600             ' seconds: 6 hours
 Private Const KeepInfo As Integer = 43200               ' what the farm said of a program is asked again after 12 hours
-Private Const Kinds As String = "All Programs=,Installed=*,Games=Game,Utilities=Utility,Graphics=Graphics,Sound=Audio,Video=Video,Network=Network,Office=Office,Education=Education,Development=Development,Databases=Database,System=System,Examples=Example,Libraries=library"
+Private Const Kinds As String = "All Programs=,Installed=*,My Programs=@,Games=Game,Utilities=Utility,Graphics=Graphics,Sound=Audio,Video=Video,Network=Network,Office=Office,Education=Education,Development=Development,Databases=Database,System=System,Examples=Example,Libraries=library"
 
 Private $hHost As Object
 Private $iSee As Integer
@@ -53,6 +55,14 @@ Private $iTicks As Integer
 Private $hCheck As Process                              ' the check every 6 hours, in steps
 Private $iCheck As Integer
 Private $hSearch As Process
+Private $aKinds As New String[]                         ' the kinds in the list: "words=tag"
+Private $cOwner As New Collection                       ' who publishes as whom: "user name<tab>maker's name"
+Private $aSeen As New String[]                          ' the programs whose owner was read for it
+Private $aUnseen As New String[]                        ' those still to read
+Private $hOwners As Process
+Private $sOwners As String
+Private $aOwners As New String[]                        ' being read now; empty: the list of all programs is asked
+Private $dOwners As Date                                ' when all were read
 Private $sSearched As String
 Private $hInfo As Process                               ' what the farm says of the programs in view
 Private $aInfo As New String[]
@@ -74,6 +84,7 @@ Private $sPass As String
 
 Private $hWin As Window
 Private $hKinds As ListBox
+Private $bFilling As Boolean                            ' its lines are being changed: not a click
 Private $hTyped As TextBox
 Private $hSort As Button
 Private $bMost As Boolean                               ' the most downloaded first
@@ -116,7 +127,7 @@ Public Sub Stop()
   Dim hOne As Process
 
   If $hWin Then $hWin.Close()
-  For Each hOne In [$hCheck, $hSearch, $hInfo, $hIcons, $hShot, $hSign]    ' (not farm-install: it ends its work)
+  For Each hOne In [$hCheck, $hSearch, $hOwners, $hInfo, $hIcons, $hShot, $hSign]    ' (not farm-install: it ends its work)
     If hOne Then Try hOne.Kill()
   Next
 
@@ -237,16 +248,31 @@ Private Sub Send(hCurl As Process, aRequests As String[])
 
 End
 
-'' The numbers in an answer to a search; Null when it is no answer
+'' The same, one after the other: their answers come on its output, whole and in order
+Private Sub SendInTurn(hCurl As Process, aRequests As String[])
+
+  Print #hCurl, aRequests.Join("next\n");
+  hCurl.CloseInput()
+
+End
+
+'' The numbers in the answers to one or more searches, each once; Null when it is no answer
 Private Sub Numbers(sAnswer As String) As String[]
 
-  Dim sLine As String
+  Dim aFound As New String[]
+  Dim cHave As New Collection
+  Dim sLine, sId As String
 
   If sAnswer Not Begins "10 OK" Then Return Null
-  For Each sLine In Split(Replace(sAnswer, "\r", ""), "\n")
-    If sLine Begins "Result=" Then Return Split(Trim(Mid(sLine, 8)), ",", "", True)
+  For Each sLine In Split(Replace(Replace(sAnswer, "\r", ""), "10 OK", "\n10 OK\n"), "\n")
+    If sLine Not Begins "Result=" Then Continue
+    For Each sId In Split(Trim(Mid(sLine, 8)), ",", "", True)
+      If cHave.Exist(sId) Then Continue
+      cHave[sId] = True
+      aFound.Add(sId)
+    Next
   Next
-  Return None()
+  Return aFound
 
 End
 
@@ -292,6 +318,7 @@ Private Sub Known(sId As String) As Boolean
   cItem["Full"] = cItem["Version"] & "." & cItem["Release"]
   cItem["Key"] = LCase(cItem["Vendor"]) &/ cItem["Name"]
   $cItem[sId] = cItem
+  If cItem["Owner"] Then $cOwner[cItem["Owner"] & "\t" & cItem["Vendor"]] = True
   Return True
 
 End
@@ -568,9 +595,6 @@ Public Sub Click()
   hRow.Expand = True
   $hKinds = New ListBox(hRow) As "Kinds"
   $hKinds.Width = 150
-  For Each sKind In Split(Kinds)
-    $hKinds.Add(Split(sKind, "=")[0])
-  Next
   hMiddle = New Panel(hRow)
   hMiddle.Arrangement = Arrange.Fill
   hMiddle.Expand = True
@@ -602,7 +626,8 @@ Public Sub Click()
   ReadPassword()
   ShowWho()
   ShowSort()
-  $hKinds.Index = 0
+  ReadOwners()
+  FillKinds()
   $hWin.Show()
   $hWin.Activate()
   $hTyped.SetFocus()
@@ -684,12 +709,39 @@ End
 Private Sub Chosen() As String
 
   If $hKinds.Index < 0 Then Return ""
-  Return Split(Split(Kinds)[$hKinds.Index], "=")[1]
+  Return Split($aKinds[$hKinds.Index], "=")[1]
+
+End
+
+'' The kinds at the left; My Programs only when it can be known which they are
+Private Sub FillKinds()
+
+  Dim aKinds As New String[]
+  Dim sKind As String
+  Dim sWas As String = Chosen()
+  Dim i, iNow As Integer
+
+  If Not $hWin Then Return
+  For Each sKind In Split(Kinds)
+    If sKind Ends "=@" And If Not $sPass And If MyNames().Count = 0 Then Continue
+    aKinds.Add(sKind)
+  Next
+  If aKinds.Join() = $aKinds.Join() And If $hKinds.Count Then Return
+  $aKinds = aKinds
+  $bFilling = True
+  $hKinds.Clear()
+  For i = 0 To $aKinds.Max
+    $hKinds.Add(Split($aKinds[i], "=")[0])
+    If Split($aKinds[i], "=")[1] = sWas Then iNow = i
+  Next
+  $hKinds.Index = iNow
+  $bFilling = False
 
 End
 
 Public Sub Kinds_Click()
 
+  If $bFilling Then Return
   Search()
 
 End
@@ -724,6 +776,8 @@ End
 Private Sub Search()
 
   Dim sSort As String = "date"
+  Dim aRequests As New String[]
+  Dim sWord, sName As String
 
   If Not $hWin Then Return
   $hSoon.Stop()
@@ -738,8 +792,27 @@ Private Sub Search()
   Endif
   If $bMost Then sSort = "download"
   $sSearched = ""
+  sWord = Trim($hTyped.Text)
+  If Chosen() = "@" Then
+    For Each sName In MyNames()
+      aRequests.Add(SearchRequest(sSort, sName, sWord, "", ""))
+    Next
+    If aRequests.Count = 0 Then
+      ShowRows(None())
+      LookForOwner()
+      Return
+    Endif
+  Else
+    aRequests.Add(SearchRequest(sSort, "", sWord, Chosen(), ""))
+    If sWord Then                                       ' (the farm looks for a word in names and descriptions only)
+      aRequests.Add(SearchRequest(sSort, sWord, "", Chosen(), ""))
+      For Each sName In NamesOf(sWord, False)
+        aRequests.Add(SearchRequest(sSort, sName, "", Chosen(), ""))
+      Next
+    Endif
+  Endif
   $hSearch = Exec ["curl", "-K", "-"] For Read Write As "Searched"
-  Send($hSearch, [SearchRequest(sSort, "", Trim($hTyped.Text), Chosen(), "")])
+  SendInTurn($hSearch, aRequests)
   Say("Asking the farm...")
 
 End
@@ -775,19 +848,253 @@ Public Sub Searched_Kill()
   $aRows = New String[]
   For Each sId In aFound
     If Not IsInteger(sId) Then Continue
-    If Known(sId) And If $cItem[sId]["LastVersion"] = "0" Then Continue
+    If Known(sId) And If NotShown(sId) Then Continue
     $aRows.Add(sId)
   Next
   ShowRows($aRows)
   HowMany()
+  If $aRows.Count = 0 Then LookForOwner()
+
+End
+
+'' An older version of one that is in the list too; under My Programs also one by somebody whose name has mine in it
+Private Sub NotShown(sId As String) As Boolean
+
+  If $cItem[sId]["LastVersion"] = "0" Then Return True
+  If Chosen() = "@" And If Not MyNames().Exist($cItem[sId]["Vendor"], gb.IgnoreCase) Then Return True
+  Return False
+
+End
+
+' ---------------------------------------------------------------- who made it
+
+'' The maker's names somebody publishes under. bWhole: the whole user name must be the same, else a part of it is enough
+Private Sub NamesOf(sUser As String, bWhole As Boolean) As String[]
+
+  Dim aNames As New String[]
+  Dim bOne As Boolean
+  Dim aPair As String[]
+
+  If String.Len(sUser) < 3 Then Return aNames
+  For Each bOne In $cOwner
+    aPair = Split($cOwner.Key, "\t")
+    If bWhole Then
+      If LCase(aPair[0]) <> LCase(sUser) Then Continue
+    Else
+      If InStr(LCase(aPair[0]), LCase(sUser)) = 0 Then Continue
+      If InStr(LCase(aPair[1]), LCase(sUser)) Then Continue    ' (found by that name already)
+      If aNames.Count >= 8 Then Break
+    Endif
+    If Not aNames.Exist(aPair[1], gb.IgnoreCase) Then aNames.Add(aPair[1])
+  Next
+  Return aNames
+
+End
+
+'' The names I publish under: the one in the Gambas editor's settings, and those of the user who is logged in
+Private Sub MyNames() As String[]
+
+  Dim aNames As New String[]
+  Dim sLine, sGroup, sName As String
+  Dim sPath As String = User.Home &/ ".config/gambas3/gambas3.conf"
+
+  If $sPass Then aNames = NamesOf($sLogin, True)
+  If Not Exist(sPath) Then Return aNames
+  For Each sLine In Split(File.Load(sPath), "\n")
+    If sLine Begins "[" Then
+      sGroup = Trim(sLine)
+    Else If sGroup = "[Packager]" And If sLine Begins "Vendor=" Then
+      sName = Trim(Mid(sLine, 8))
+      If sName Begins "\"" Then Try sName = UnQuote(sName)
+      If sName And If Not aNames.Exist(sName, gb.IgnoreCase) Then aNames.Add(sName)
+      Break
+    Endif
+  Next
+  Return aNames
+
+Catch
+  Return aNames
+
+End
+
+'' Nothing was found: perhaps it is a user's name. The farm cannot search for those, but tells whose each program is:
+'' read that for all of them, once; it is kept, later only new programs are read
+Private Sub LookForOwner()
+
+  If Not Wanted() Then Return
+  If $hOwners Then
+    SayLooking()
+    Return
+  Endif
+  If $dOwners And If DateDiff($dOwners, Now, gb.Second) < 600 Then Return
+  $sOwners = ""
+  $aOwners.Clear()
+  $hOwners = Exec ["curl", "-K", "-"] For Read Write As "Owners"
+  Send($hOwners, [SearchRequest("date", "", "", "", "")])
+  SayLooking()
+
+End
+
+'' Nothing is shown, and a user's name could change that
+Private Sub Wanted() As Boolean
+
+  If Not $hWin Or If $aRows.Count Or If $hSearch Or If Chosen() = "*" Then Return False
+  If Chosen() = "@" Then Return MyNames().Count = 0
+  Return String.Len(Trim($hTyped.Text)) >= 3
+
+End
+
+Private Sub SayLooking()
+
+  Dim sLeft As String = "..."
+
+  If $aUnseen.Count Then sLeft = " (only the first time): " & CStr($aUnseen.Count) & " programs to go"
+  If Chosen() = "@" Then
+    Say("Looking for your programs" & sLeft)
+  Else
+    Say("Looking for a user of that name" & sLeft)
+  Endif
+
+End
+
+Public Sub Owners_Read()
+
+  Dim sText As String
+
+  sText = Read #Last, -65536
+  If Last = $hOwners Then $sOwners &= sText
+
+End
+
+Public Sub Owners_Error(sText As String)
+
+End
+
+Public Sub Owners_Kill()
+
+  Dim aFound As String[]
+  Dim aRequests As New String[]
+  Dim cSeen As New Collection
+  Dim sId As String
+  Dim iBefore As Integer = $cOwner.Count
+  Dim iGot As Integer
+
+  If Last <> $hOwners Then Return
+  Try $sOwners &= Read #Last, -65536
+  $hOwners = Null
+  If $aOwners.Count = 0 Then
+    aFound = Numbers($sOwners)
+    If Not aFound Then Return
+    For Each sId In $aSeen
+      cSeen[sId] = True
+    Next
+    $aUnseen.Clear()
+    For Each sId In aFound
+      If IsInteger(sId) And If Not cSeen.Exist(sId) Then $aUnseen.Add(sId)
+    Next
+  Else
+    For Each sId In $aOwners
+      If ReadOwner(sId) Then Inc iGot
+    Next
+    If iGot = 0 Then                                    ' no network: what was read is kept, the next search goes on
+      KeepOwners()
+      If Wanted() Then Say("The farm does not answer. Is the Internet there?")
+      Return
+    Endif
+  Endif
+  If Not $hWin Then
+    KeepOwners()
+    Return
+  Endif
+  If $cOwner.Count > iBefore Then
+    FillKinds()
+    If $aRows.Count = 0 And If Not $hSearch And If Chosen() <> "*" Then
+      If Chosen() = "@" Then
+        If MyNames().Count Then Search()
+      Else If NamesOf(Trim($hTyped.Text), False).Count Then
+        Search()
+      Endif
+    Endif
+  Endif
+  If $aUnseen.Count = 0 Then
+    $dOwners = Now
+    KeepOwners()
+    If Wanted() Then HowMany()
+    Return
+  Endif
+  If Wanted() Then SayLooking()
+  $aOwners = $aUnseen.Extract(0, Min(60, $aUnseen.Count))
+  For Each sId In $aOwners
+    aRequests.Add(Request("get", ["id=" & sId], OwnerPath(sId), False))
+  Next
+  $sOwners = ""
+  $hOwners = Exec ["curl", "-K", "-"] For Read Write As "Owners"
+  Send($hOwners, aRequests)
+
+End
+
+'' In the runtime folder (memory, not the disk)
+Private Sub OwnerPath(sId As String) As String
+
+  Return Env["XDG_RUNTIME_DIR"] &/ "gambas-farm-owner-" & sId
+
+End
+
+Private Sub ReadOwner(sId As String) As Boolean
+
+  Dim sAnswer, sLine, sOwner, sVendor As String
+
+  If Not Exist(OwnerPath(sId)) Then Return False
+  Try sAnswer = File.Load(OwnerPath(sId))
+  Try Kill OwnerPath(sId)
+  If Not sAnswer Then Return False
+  $aSeen.Add(sId)
+  For Each sLine In Split(Replace(sAnswer, "\r", ""), "\n")
+    If sLine Begins "Owner=" Then Try sOwner = UnQuote(Mid(sLine, 7))
+    If sLine Begins "Vendor=" Then Try sVendor = UnQuote(Mid(sLine, 8))
+  Next
+  If sOwner And If sVendor Then $cOwner[sOwner & "\t" & sVendor] = True
+  Return True
+
+End
+
+'' The first line: the programs read; then a line for each user name and maker's name
+Private Sub KeepOwners()
+
+  Dim aLines As New String[]
+  Dim bOne As Boolean
+
+  aLines.Add($aSeen.Join(","))
+  For Each bOne In $cOwner
+    aLines.Add($cOwner.Key)
+  Next
+  File.Save(CacheDir() &/ "owners", aLines.Join("\n"))
+
+End
+
+Private Sub ReadOwners()
+
+  Dim aLines As String[]
+  Dim i As Integer
+
+  If $aSeen.Count Or If Not Exist(CacheDir() &/ "owners") Then Return
+  aLines = Split(File.Load(CacheDir() &/ "owners"), "\n")
+  $aSeen = Split(aLines[0], ",", "", True)
+  For i = 1 To aLines.Max
+    If InStr(aLines[i], "\t") Then $cOwner[aLines[i]] = True
+  Next
 
 End
 
 Private Sub HowMany()
 
   If $aRows.Count = 0 Then
-    If Chosen() = "*" Then
+    If Trim($hTyped.Text) Then
+      Say("Nothing found.")
+    Else If Chosen() = "*" Then
       Say("Nothing from the farm is installed.")
+    Else If Chosen() = "@" Then
+      Say("Nothing by you is on the farm.")
     Else
       Say("Nothing found.")
     Endif
@@ -939,7 +1246,7 @@ End
 Public Sub Look_Timer()
 
   Dim aRequests As New String[]
-  Dim i, iFirst, iLast As Integer
+  Dim i, iFirst, iLast, iFrom, iTo As Integer
   Dim sId As String
 
   $hLook.Stop()
@@ -948,7 +1255,14 @@ Public Sub Look_Timer()
   iLast = Min($aRows.Max, ($hList.ScrollY + $hList.ClientHeight) \ RowHigh + 4)
   If Not $hInfo Then
     $aInfo = New String[]
-    For i = iFirst To iLast
+    iTo = iLast
+    If $aRows.Count <= 100 Then                         ' a short list: all of it, the older versions go at once
+      iFrom = 0
+      iTo = $aRows.Max
+    Else
+      iFrom = iFirst
+    Endif
+    For i = iFrom To iTo
       sId = $aRows[i]
       If sId Begins "=" Or If Known(sId) Then Continue
       $aInfo.Add(sId)
@@ -996,13 +1310,14 @@ Public Sub Info_Kill()
   For Each sId In $aInfo
     If Not Arrived(sId) Then Continue
     Inc iGot
-    If $cItem[sId]["LastVersion"] <> "0" Then Continue
+    If Not NotShown(sId) Then Continue
     i = $aRows.Find(sId)                                ' an older version of one that is in the list too
     If i < 0 Or If Chosen_() Then Continue
     $aRows.Remove(i)
     bGone = True
   Next
   If Not $hWin Then Return
+  FillKinds()
   If bGone Then
     $hList.Rows.Count = $aRows.Count
     HowMany()
@@ -1473,7 +1788,7 @@ Private Sub ShowWho()
 
   If Not $hWin Then Return
   $hWho.Text = "Log In..."
-  $hWho.Tooltip = "Only needed to vote"
+  $hWho.Tooltip = "To vote, and to see your own programs"
   If $sPass Then
     $hWho.Text = "Log Out"
     $hWho.Tooltip = "Logged in as " & $sLogin
@@ -1641,6 +1956,7 @@ Public Sub Signed_Kill()
     KeepLogin($hLogKeep.Visible And $hLogKeep.Value)
     $hLogWin.Close()
     ShowWho()
+    FillKinds()
     Say("Logged in as " & $sLogin & ".")
     AskAgain()
     Return
@@ -1718,6 +2034,12 @@ Private Sub LogOut()
   $sLogin = ""
   $sPass = ""
   ShowWho()
+  If Chosen() = "@" And If MyNames().Count = 0 Then
+    FillKinds()
+    Search()
+  Else
+    FillKinds()
+  Endif
   Say("Logged out, and forgotten here.")
   Soon("about")
 
