@@ -214,6 +214,7 @@ Private Sub BuildOption(hParent As Panel, sName As String, aField As String[])
   Endif
   Select Case sKind
     Case "tick"
+      If aMore.Count And If aMore[0] = "screens" And If Screens.Count < 2 Then Return   ' nothing to choose on one screen
       $hHost.Check(hParent, sText, "conf", "desktoys", sKey, sDefault = "yes")
     Case "number"
       If aMore.Count < 2 Then Return

@@ -3,10 +3,13 @@
 ''' to one place after another, resting now and then. Real shrimps flee backwards with a stroke of the tail: so does it,
 ''' from the pointer and when you click it. After three flights in a short time it is tired and rests for five seconds:
 ''' then you can catch it, for its menu (a right click) or to drag it, to another screen too: it swims where you put it.
+''' With Swim across all screens it goes on to the screen beside its own now and then, over the edge they share, and may
+''' flee there. Screens of different heights: it crosses where both have room for it.
 ''' With Bubble noises some bubbles go bloop, and it gurgles as it flees: made here, played by paplay (the sound server's).
 '
 ' toy-option: Size | number | 130 | Length | 60, 400, pixels
 ' toy-option: Where | choice | bottom | Where it swims | bottom=Along the bottom, all=All over the desktop
+' toy-option: Across | tick | no | Swim across all screens | screens
 ' toy-option: Speed | choice | normal | Speed | slow=Slow, normal=Normal, fast=Fast
 ' toy-option: Dodge | tick | yes | Flee from the pointer
 ' toy-option: Bubbles | tick | yes | Bubbles
@@ -25,6 +28,11 @@ Private Const UnitW As Float = 200                      ' it is drawn in this bo
 Private Const UnitH As Float = 160
 Private Const SwimMs As Integer = 40
 Private Const RestMs As Integer = 120
+Private Const Near As Integer = 12                      ' pixels: this near a place it is there
+Private Const AtLeft As Integer = 0                     ' the sides of a screen (Doors)
+Private Const AtRight As Integer = 1
+Private Const AtTop As Integer = 2
+Private Const AtBottom As Integer = 3
 Private Const Blue As Integer = &H3C8CEB
 Private Const LightBlue As Integer = &H8CC4FA
 Private Const DeepBlue As Integer = &H2467C4
@@ -33,6 +41,7 @@ Private Const Outline As Integer = &H173A7D
 Private $hHost As Object
 Private $iSize As Integer
 Private $sWhere As String
+Private $bAcross As Boolean                             ' from screen to screen
 Private $fCruise As Float                               ' pixels a second
 Private $bDodge As Boolean
 Private $bBubbles As Boolean
@@ -44,6 +53,7 @@ Private $fX As Float                                    ' its window's place, ke
 Private $fY As Float
 Private $fToX As Float                                  ' where it swims to
 Private $fToY As Float
+Private $aWay As New Float[]                            ' the places after that one, on the way to another screen: x, y, x, y...
 Private $fVX As Float
 Private $fVY As Float
 Private $iFacing As Integer = 1                         ' 1: right, -1: left
@@ -72,6 +82,7 @@ Public Sub Changed()
 
   $iSize = Max(60, Min(400, $hHost.Setting("Size")))
   $sWhere = $hHost.Setting("Where")
+  $bAcross = $hHost.Setting("Across")
   $bDodge = $hHost.Setting("Dodge")
   $bBubbles = $hHost.Setting("Bubbles")
   $bNoise = $hHost.Setting("Noise")
@@ -97,15 +108,109 @@ Private Sub High() As Integer
 
 End
 
-'' Another place to swim to
+'' Another place to swim to, now and then on the screen beside this one
 Private Sub NewPlace()
 
   Dim aRoom As Integer[] = $hHost.Room()
   Dim fFree As Float = Max(1, aRoom[2] - $iSize)
+  Dim aDoors As Object[]
 
+  $aWay.Clear()
+  If $bAcross And If Rnd() < 0.3 Then
+    aDoors = Doors(aRoom)
+    If aDoors.Count Then
+      GoThrough(aRoom, aDoors[Int(Rnd(aDoors.Count))])
+      Return
+    Endif
+  Endif
   $fToX = aRoom[0] + Rnd(0, fFree)
   If Abs($fToX - $fX) < fFree / 5 Then $fToX = aRoom[0] + fFree - ($fToX - aRoom[0])   ' not too near
   $fToY = aRoom[1] + Rnd(LowestTop(aRoom), Max(1, aRoom[3] - High()))
+
+End
+
+'' The ways to the screens beside this one: side, the first and the last place it fits through along that side (y at the
+'' left and right, x at the top and bottom), and the other screen's room
+Private Sub Doors(aRoom As Integer[]) As Object[]
+
+  Dim aDoors As New Object[]
+  Dim aOther As Integer[]
+  Dim iSide, iFrom, iTo As Integer
+
+  For Each aOther In $hHost.Rooms()
+    iSide = -1
+    If Abs(aOther[0] + aOther[2] - aRoom[0]) < 100 Then       ' 100: a panel may stand between them
+      iSide = AtLeft
+    Else If Abs(aRoom[0] + aRoom[2] - aOther[0]) < 100 Then
+      iSide = AtRight
+    Endif
+    If iSide >= 0 Then
+      iFrom = Max(aRoom[1], aOther[1])
+      iTo = Min(aRoom[1] + aRoom[3], aOther[1] + aOther[3]) - High()
+      If iTo >= iFrom Then
+        aDoors.Add([iSide, iFrom, iTo, aOther[0], aOther[1], aOther[2], aOther[3]])
+        Continue
+      Endif
+    Endif
+    iSide = -1
+    If Abs(aOther[1] + aOther[3] - aRoom[1]) < 100 Then
+      iSide = AtTop
+    Else If Abs(aRoom[1] + aRoom[3] - aOther[1]) < 100 Then
+      iSide = AtBottom
+    Endif
+    If iSide < 0 Then Continue
+    iFrom = Max(aRoom[0], aOther[0])
+    iTo = Min(aRoom[0] + aRoom[2], aOther[0] + aOther[2]) - $iSize
+    If iTo >= iFrom Then aDoors.Add([iSide, iFrom, iTo, aOther[0], aOther[1], aOther[2], aOther[3]])
+  Next
+  Return aDoors
+
+End
+
+'' To a place on the other screen: up to the edge, straight over it, then on
+Private Sub GoThrough(aRoom As Integer[], aDoor As Integer[])
+
+  Dim aOther As Integer[] = aDoor.Copy(3, 4)
+  Dim fAt As Float = $fY
+
+  If aDoor[0] = AtTop Or If aDoor[0] = AtBottom Then fAt = $fX
+  fAt = Max(aDoor[1], Min(aDoor[2], Max(aDoor[1] + Near, Min(aDoor[2] - Near, fAt))))
+  Select Case aDoor[0]
+    Case AtLeft
+      $aWay = [CFloat(aRoom[0]), fAt, CFloat(aOther[0] + aOther[2] - $iSize), fAt]
+    Case AtRight
+      $aWay = [CFloat(aRoom[0] + aRoom[2] - $iSize), fAt, CFloat(aOther[0]), fAt]
+    Case AtTop
+      $aWay = [fAt, CFloat(aRoom[1]), fAt, CFloat(aOther[1] + aOther[3] - High())]
+    Case AtBottom
+      $aWay = [fAt, CFloat(aRoom[1] + aRoom[3] - High()), fAt, CFloat(aOther[1])]
+  End Select
+  $aWay.Add(aOther[0] + Rnd(0, Max(1, aOther[2] - $iSize)))
+  $aWay.Add(aOther[1] + Rnd(LowestTop(aOther), Max(1, aOther[3] - High())))
+  NextOnWay()
+
+End
+
+Private Sub NextOnWay()
+
+  $fToX = $aWay[0]
+  $fToY = $aWay[1]
+  $aWay.Remove(0, 2)
+
+End
+
+'' Whether a side of its screen is open where it is: it fits through to the next one there
+Private Sub WayOut(aRoom As Integer[], iSide As Integer) As Integer[]
+
+  Dim aDoor As Integer[]
+  Dim fAt As Float = $fY
+
+  If Not $bAcross Then Return Null
+  If iSide = AtTop Or If iSide = AtBottom Then fAt = $fX
+  For Each aDoor In Doors(aRoom)
+    If aDoor[0] = iSide And If fAt >= aDoor[1] - Near And If fAt <= aDoor[2] + Near Then Return aDoor
+  Next
+  Return Null
 
 End
 
@@ -178,8 +283,8 @@ Private Sub RunFrom(fDX As Float, fDY As Float)
   Dim fSpeed As Float = 500 + $iSize * 3
 
   If fDX < 0 Then iWay = -1
-  If iWay > 0 And If aRoom[0] + aRoom[2] - $iSize - $fX < $iSize Then iWay = -1
-  If iWay < 0 And If $fX - aRoom[0] < $iSize Then iWay = 1
+  If iWay > 0 And If aRoom[0] + aRoom[2] - $iSize - $fX < $iSize And If IsNull(WayOut(aRoom, AtRight)) Then iWay = -1
+  If iWay < 0 And If $fX - aRoom[0] < $iSize And If IsNull(WayOut(aRoom, AtLeft)) Then iWay = 1
   $iFacing = - iWay
   $fVX = iWay * fSpeed
   $fVY = Max(-1, Min(1, fDY / $iSize)) * fSpeed * 0.4
@@ -235,7 +340,11 @@ Private Sub Swim(fPast As Float)
   Dim fEase As Float = Min(1, fPast * 2)
   Dim fPull As Float
 
-  If fFar < 12 Then                                     ' there: a rest, or on at once
+  If fFar < Near And If $aWay.Count Then
+    NextOnWay()
+    Return
+  Endif
+  If fFar < Near Then                                   ' there: a rest, or on at once
     If Rnd() < 0.6 Then
       $fRest = Rnd(2, 7)
       $hHost.Every(RestMs)
@@ -259,9 +368,31 @@ End
 Private Sub KeepIn()
 
   Dim aRoom As Integer[] = $hHost.Room()
+  Dim aDoor As Integer[]
+  Dim iSide As Integer = -1
 
+  If $fX < aRoom[0] Then
+    iSide = AtLeft
+  Else If $fX > aRoom[0] + aRoom[2] - $iSize Then
+    iSide = AtRight
+  Else If $fY < aRoom[1] Then
+    iSide = AtTop
+  Else If $fY > aRoom[1] + aRoom[3] - High() Then
+    iSide = AtBottom
+  Endif
+  If iSide < 0 Then Return
+  aDoor = WayOut(aRoom, iSide)
+  If aDoor Then                                         ' over the edge to the next screen, not past the opening
+    If iSide = AtLeft Or If iSide = AtRight Then
+      $fY = Max(aDoor[1], Min($fY, aDoor[2]))
+    Else
+      $fX = Max(aDoor[1], Min($fX, aDoor[2]))
+    Endif
+    Return
+  Endif
   $fX = Max(aRoom[0], Min($fX, aRoom[0] + aRoom[2] - $iSize))
   $fY = Max(aRoom[1], Min($fY, aRoom[1] + aRoom[3] - High()))
+  If $aWay.Count Then NewPlace()                        ' the way is closed: that screen went off
 
 End
 

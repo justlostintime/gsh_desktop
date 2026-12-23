@@ -31,6 +31,7 @@
 ''' Its first line, '' <name>: <what it is>, is what the Settings page says of it. Its settings are lines in its header,
 ''' read as text (by this program and the Settings page), so nothing of a toy runs before it is installed:
 '''   ' toy-option: Key | tick | yes | Shown text
+'''   ' toy-option: Key | tick | yes | Shown text | screens     shown only when there are several screens
 '''   ' toy-option: Key | choice | default | Shown text | value=Shown, value=Shown...
 '''   ' toy-option: Key | number | default | Shown text | lowest, highest, unit
 '''   ' toy-option: Key | text | default | Shown text | an example, shown while it is empty
@@ -44,7 +45,8 @@
 ''' OnDesktop(window) puts a window of the toy's own on the desktop like its first one (call it before it is shown).
 ''' A toy that moves about by itself also has X, Y (its
 ''' window's place), MoveTo(x, y), Room() (its screen without the panels: x, y, w, h), Pointer() (x, y), Dragged() (you
-''' hold it: it must not move). Its kept place is where you put it down last.
+''' hold it: it must not move), and Rooms() (every screen's room, an Object[] of what Room() returns, to swim from one
+''' to another). Its kept place is where you put it down last.
 '''
 ''' Settings, ~/.gshdesktop/config/desktoys.conf: Toys/Installed (the toys, with commas), <toy>/<key>, <toy>/Place (x, y).
 ''' It is read again at the signal USR2 (the Settings page sends it).
@@ -1128,6 +1130,16 @@ Class Toy
     Dim hScreen As Screen = ItsScreen()
     If Not hScreen Then hScreen = Screens[0]
     Return [hScreen.AvailableX, hScreen.AvailableY, hScreen.AvailableWidth, hScreen.AvailableHeight]
+  End
+
+  '' The same of every screen
+  Public Function Rooms() As Object[]
+    Dim hScreen As Screen
+    Dim aRooms As New Object[]
+    For Each hScreen In Screens
+      aRooms.Add([hScreen.AvailableX, hScreen.AvailableY, hScreen.AvailableWidth, hScreen.AvailableHeight])
+    Next
+    Return aRooms
   End
 
   Public Function Pointer() As Integer[]
