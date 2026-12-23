@@ -17,7 +17,8 @@
 ''' Keys: type to search (a regular expression, in names, descriptions, keywords and commands), Up and Down choose,
 ''' Right goes into a category's programs and Left back, Enter starts, Escape clears the search, then closes.
 ''' Above the session buttons: Desktop Software, the optional apps to install or remove (desksoftware), and Settings,
-''' the gsh Settings window (deskprefs).
+''' the gsh Settings window (deskprefs). Desktop Software (1 update): so many optional apps have a newer version, by the
+''' package lists the system already has (counted in the background, again only when those change).
 ''' The session buttons along the bottom: lock, switch user, log out, suspend, restart, shut down, each asked first
 ''' where it ends the session.
 '''
@@ -84,6 +85,8 @@ Private $hProgs As GridView
 
 Private $cApps As Collection                            ' desktop id -> [Name, Icon, Categories, search text, Comment]
 Private $sAppsStamp As String
+Private $sUpdatesStamp As String                        ' the package lists the updates were counted for
+Private $sUpdates As String                             ' the counting's answer
 Private $aCats As String[][]                            ' each category: name, icon, then its desktop ids sorted by name
 Private $aShown As String[]                             ' the desktop ids in the program list, in its order
 Private $iCategory As Integer = -1                      ' the category open in the program list; -1: search results
@@ -170,6 +173,7 @@ Public Sub Main()
 
   MakeWindows()
   ReadApps()
+  CountUpdates()
   $hTrack = New Timer As "Track"
   $hTrack.Delay = 60
   If Exist($sRequest) Then Open()                      ' asked to open, or started again with other colours while open
@@ -287,6 +291,7 @@ Private Sub Open()
   $hConf.Reload()                                       ' the gsh Settings window may have changed it
   LoadLook()
   If AppsStamp() <> $sAppsStamp Then ReadApps()
+  CountUpdates()
   $hBox.Text = ""
   FillCats()
   SessionButtons()
@@ -302,6 +307,40 @@ Private Sub Open()
   $fShown = Timer
   $iHoverRow = -1
   $hTrack.Start()
+
+End
+
+'' How many optional apps (packages gsh-app-*) have a newer version: apt is asked in the background, without a
+'' password or a connection, and only when its lists or the installed packages have changed
+Private Sub CountUpdates()
+
+  Dim sPath, sStamp As String
+
+  For Each sPath In ["/var/lib/apt/lists", "/var/lib/dpkg/status"]
+    Try sStamp &= CStr(CFloat(Stat(sPath).LastModified)) & " "
+  Next
+  If sStamp = $sUpdatesStamp Then Return
+  $sUpdatesStamp = sStamp
+  $sUpdates = ""
+  Exec ["sh", "-c", "n=$(apt-cache pkgnames gsh-app-); [ -n \"$n\" ] && LC_ALL=C apt-cache policy $n | awk '/^  Installed:/ {i = $2} /^  Candidate:/ {if (i != \"(none)\" && $2 != i) n++} END {print n + 0}'"] For Read As "Updates"
+
+End
+
+Public Sub Updates_Read()
+
+  $sUpdates &= Read #Last, -256
+
+End
+
+Public Sub Updates_Kill()
+
+  Dim iCount As Integer
+  Dim sText As String = "Desktop Software"
+
+  Try iCount = CInt(Trim($sUpdates))
+  If iCount = 1 Then sText &= " (1 update)"
+  If iCount > 1 Then sText &= " (" & CStr(iCount) & " updates)"
+  $hPrefs[0, 1].Text = sText
 
 End
 

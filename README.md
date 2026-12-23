@@ -194,7 +194,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   packages whose name starts with `gsh-app-`, and nothing else), each with its description and Install, Update, Open or
   Remove. **Check for New** asks the package sources. The list needs no password; changing something does (the password
   box, deskpolkit). It uses apt, so an app comes with all it needs. Remove also puts the app's icons on your
-  desktop in the trash: every `.desktop` file there that starts one of its commands. `desksoftware -q` closes it.
+  desktop in the trash: every `.desktop` file there that starts one of its commands. `desksoftware -q` closes it. The menu's row says how many
+  apps have a newer version: Desktop Software (1 update).
 - `bin/deskmenu` - the applications menu, opened by the panel's gsh logo: a dark window with a search box (a
   regular expression over names, descriptions, keywords and commands), MATE's categories (All Programs first) and
   the session buttons (lock, switch user, log out, suspend, restart, shut down, asked first where they end the
