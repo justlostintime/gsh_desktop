@@ -8,7 +8,8 @@
 ''' PPA) have, and those installed. The title and the text of each come from its package.
 '''   Install, Update   get it with what it needs
 '''   Open              start it
-'''   Remove            asks first; the app's settings and your files stay
+'''   Remove            asks first; the app's settings and your files stay. Its icons on your desktop (every .desktop
+'''                     file there that starts one of its commands) go to the trash
 '''   Check for New     asks the package sources what is new (apt-get update)
 ''' The list itself needs no password; the others do, all but Open: the password box (deskpolkit) asks for it.
 '''
@@ -43,6 +44,7 @@ Private $hApt As Process                                ' the running apt-get
 Private $sApt As String                                 ' what it said
 Private $sDoing As String                               ' install, remove, check
 Private $sDoingTitle As String
+Private $aCommands As New String[]                      ' the files in /usr/bin of what is being removed
 Private $bDark As Boolean
 Private $iBack As Integer
 Private $iFore As Integer
@@ -451,7 +453,8 @@ Private Sub MayRemove(cApp As Collection) As Boolean
   Dim sOut, sLine As String
   Dim aPart As String[]
   Dim aMore As New String[]
-  Dim sText As String = "Remove " & cApp!title & "? Its settings and your own files stay."
+  Dim sName, sFile As String
+  Dim sText As String = "Remove " & cApp!title & "? Its settings and your own files stay, its icon on your desktop goes to the trash."
 
   Say("Looking what would be removed…")
   Wait 0.05                                             ' shown before apt works it out
@@ -461,6 +464,14 @@ Private Sub MayRemove(cApp As Collection) As Boolean
     If aPart[0] = "Remv" And If aPart[1] <> cApp!name Then aMore.Add(aPart[1])
   Next
   If aMore.Count Then sText &= "\n\nThese need it and are removed too: " & aMore.Join(", ")
+  $aCommands.Clear()                                    ' asked now: dpkg has forgotten them afterwards
+  aMore.Add(cApp!name)
+  For Each sName In aMore
+    Exec ["dpkg", "-L", sName] To sOut
+    For Each sFile In Split(sOut, "\n", "", True)
+      If sFile Begins "/usr/bin/" Then $aCommands.Add(sFile)
+    Next
+  Next
   ShowCount()
   Return Confirm(sText, "Remove")
 
@@ -523,6 +534,7 @@ Public Sub Apt_Kill()
   Else If $sDoing = "install" Then
     Say($sDoingTitle & " is installed.")
   Else If $sDoing = "remove" Then
+    ClearDesktop()
     Say($sDoingTitle & " is removed.")
   Else
     For Each cApp In $aApps
@@ -536,6 +548,47 @@ Public Sub Apt_Kill()
       Say("The list has changed.")
     Endif
   Endif
+
+End
+
+'' The icons on the desktop that started what was removed: to the trash
+Private Sub ClearDesktop()
+
+  Dim sDesk, sFile, sCommand As String
+
+  Exec ["xdg-user-dir", "DESKTOP"] To sDesk
+  sDesk = Trim(sDesk)
+  If Not sDesk Or If sDesk = User.Home Or If Not IsDir(sDesk) Then Return
+  For Each sFile In Dir(sDesk, "*.desktop")
+    sCommand = CommandOf(sDesk &/ sFile)
+    If Not sCommand Then Continue
+    If InStr(sCommand, "/") = 0 Then
+      If System.Find(sCommand) Then Continue            ' another one of that name is still there
+      sCommand = "/usr/bin" &/ sCommand
+    Endif
+    If $aCommands.Exist(sCommand) And If Not Exist(sCommand) Then Exec ["gio", "trash", sDesk &/ sFile] Wait
+  Next
+
+Catch
+  Error "desksoftware: the desktop's icons: "; Error.Text
+
+End
+
+'' The program a .desktop file starts, without its arguments (and without an env before it)
+Private Sub CommandOf(sPath As String) As String
+
+  Dim sLine, sWord, sText As String
+
+  Try sText = File.Load(sPath)
+  For Each sLine In Split(sText, "\n")
+    If Not (sLine Begins "Exec=") Then Continue
+    For Each sWord In Split(Trim(Mid(sLine, 6)), " ", "\"", True)
+      If sWord = "env" Or If sWord = "/usr/bin/env" Or If InStr(sWord, "=") Then Continue
+      Return sWord
+    Next
+    Return ""
+  Next
+  Return ""
 
 End
 
