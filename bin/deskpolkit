@@ -1156,7 +1156,10 @@ Catch
     iPicked = $hList.ShowPopup($hWho.ScreenX, $hWho.ScreenY + $hWho.H + 1)
     $hList = Null
     $hPicked = Null
-    If $bDone Then Return                               ' withdrawn meanwhile
+    If $bDone Then                                      ' withdrawn meanwhile
+      CloseBox()
+      Return
+    Endif
     If iPicked > 0 Then sName = Request.Users[iPicked - 1]
     If iPicked = 0 Or If sName = Who() Then             ' closed without a choice, or the same one
       If $hField.Enabled Then $hField.SetFocus
@@ -1212,14 +1215,24 @@ Catch
 
   End
 
+  '' Closes the box; an open list first: a window does not close under its own pop-up (Who_Click then closes the box)
+  Private Sub CloseBox()
+
+    If $hList Then
+      $hList.Close(0)
+    Else
+      $hWin.Close
+    Endif
+
+  End
+
   Private Sub Finish(bOk As Boolean)
 
     If $bDone Then Return
     $bDone = True
     StopHelper()
     $hField.Text = ""
-    If $hList Then $hList.Close(0)
-    $hWin.Close
+    CloseBox()
     MMain.Done(Request, bOk)
 
   End
@@ -1231,8 +1244,7 @@ Catch
     $bDone = True
     StopHelper()
     $hField.Text = ""
-    If $hList Then $hList.Close(0)
-    $hWin.Close
+    CloseBox()
 
   End
 
