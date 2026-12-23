@@ -38,6 +38,7 @@ Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
 Private Const Source As String = "https://raw.githubusercontent.com/justlostintime/gambas-playground-examples/master"
 Private Const MaxSeconds As Integer = 120               ' a run is stopped then
 Private Const MaxLines As Integer = 5000                ' only the last lines of a longer result are kept
+Private Const WideResult As Integer = 160              ' letters in a line of the result at least: it scrolls sideways
 Private Const FirstExample As String = "hello_world_text"
 ' the first line of every example (the gists do not say which few are by others)
 Private Const Credit As String = "' Gambas Playground - most examples by Charlie Ogier"
@@ -68,6 +69,7 @@ Private $hReset As Button
 Private $hEditor As TextEditor
 Private $hState As Label
 Private $hOut As TerminalView
+Private $hSide As ScrollView                            ' it scrolls the terminal sideways: columns stay whole
 Private $hHelp As Window                                ' the help, one window kept
 Private $bDark As Boolean
 Private $iBack As Integer
@@ -256,8 +258,12 @@ Private Sub MakeWindow()
   $hState.Expand = True
   $hState.Foreground = $iDim
   MakeButton(hRow, "Help", "Help").Tooltip = "F1: how to use it, and the keys"
-  $hOut = New TerminalView(hPane) As "Out"
-  $hOut.Expand = True
+  $hSide = New ScrollView(hPane) As "Side"
+  $hSide.Expand = True
+  $hSide.Border = False
+  $hSide.ScrollBar = Scroll.Horizontal
+  $hSide.Background = $iBack
+  $hOut = New TerminalView($hSide) As "Out"
   $hOut.Limit = MaxLines
   $hOut.Font = Font["Monospace,10"]
   $hOut.Background = $iBack
@@ -269,6 +275,22 @@ Private Sub MakeWindow()
   $hSplit.Layout = aLayout
   $hWin.Center()
   $hWin.Show()
+  FitResult()
+
+End
+
+Public Sub Side_Resize()
+
+  FitResult()
+
+End
+
+'' The terminal is as high as its side of the window, and as wide or wider
+Private Sub FitResult()
+
+  Dim iWidth As Integer = Max($hSide.ClientW, WideResult * $hOut.CharWidth + 16)
+
+  If $hOut.W <> iWidth Or If $hOut.H <> $hSide.ClientH Then $hOut.Move(0, 0, iWidth, $hSide.ClientH)
 
 End
 
@@ -908,6 +930,7 @@ End
 
 Private Sub ClearResult()
 
+  $hSide.ScrollX = 0
   $hFlush.Stop()
   $sPending = ""
   $hOut.Clear()
@@ -1107,6 +1130,9 @@ Private Sub HelpText() As String
   aText.Add("2. Read the code in the middle. Change it as you like.")
   aText.Add("3. Press Run. What the code prints appears at the right, which is cleared")
   aText.Add("   before each run.")
+  aText.Add("")
+  aText.Add("Wide results scroll sideways, with the bar below them. Drag the line between")
+  aText.Add("the code and the result to give one of them more room.")
   aText.Add("")
   aText.Add("If something is wrong in the code, the right side says which line it is in.")
   aText.Add("")
