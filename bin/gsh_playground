@@ -39,6 +39,8 @@ Private Const Source As String = "https://raw.githubusercontent.com/justlostinti
 Private Const MaxSeconds As Integer = 120               ' a run is stopped then
 Private Const MaxLines As Integer = 5000                ' only the last lines of a longer result are kept
 Private Const FirstExample As String = "hello_world_text"
+' the first line of every example (the gists do not say which few are by others)
+Private Const Credit As String = "' Gambas Playground - most examples by Charlie Ogier"
 ' the suggested learning order: a topic, then its examples; one that is in the index and not here comes last
 Private Const Learn1 As String = "First steps=hello_world_text hello_world_newline_omission shell_one_liner function_definition call_a_function hostname program_name system_time command_line_arguments"
 Private Const Learn2 As String = "Values and numbers=boolean_values case_sensitivity_of_identifiers variable_size_get generic_swap increment_a_numerical_string formatted_numeric_output zero_to_the_zero_power binary_digits"
@@ -796,6 +798,7 @@ Public Sub Original_Kill()
     Endif
     Return
   Endif
+  If InStr(sNew, Credit) = 0 Then sNew = Credit & "\n" & sNew
   If Exist(OriginalPath(sName)) Then sOld = File.Load(OriginalPath(sName))
   If sNew = sOld And If (sName <> $sName Or $bShown) Then Return
   If sName = $sName Then Save()

@@ -402,7 +402,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   save and close, close without saving, or cancel. The icon's menu: show the list, start with the desktop or not,
   quit. `gsh_assets --show` opens the list, `gsh_assets -q` stops it.
 - `bin/gsh_playground` - Gambas Playground: browse, change and run the 108 examples of the Gambas Playground, a site
-  that is gone (its examples: github.com/justlostintime/gambas-playground-examples). The list at the left is from A to
+  that is gone (its examples, most of them by Charlie Ogier: github.com/justlostintime/gambas-playground-examples). The list at the left is from A to
   Z or in a suggested learning order, with a search box, and shows how often you ran each; the code is in the middle, its result at the right. **Run**
   (F5) clears the result and runs the code with `gsh -c`, in a terminal: colours work, and code that asks for something
   gets what is typed there. An error names its line in the editor. **Stop** (Esc) ends a run with all it started; after
