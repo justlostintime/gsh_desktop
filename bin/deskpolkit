@@ -793,8 +793,12 @@ Class AuthBox
   Public Request As AuthRequest
 
   Private Const BoxWidth As Integer = 500               ' the box: its width, margin, rows, labels' width
-  Private Const Pad As Integer = 16
-  Private Const RowHeight As Integer = 28
+  Private Const Pad As Integer = 20                     ' around the edges, and between the groups
+  Private Const IconGap As Integer = 16
+  Private Const TextGap As Integer = 6                  ' between the title, the message and the program
+  Private Const RowGap As Integer = 8                   ' between the rows of the form
+  Private Const ButtonGap As Integer = 10
+  Private Const RowHeight As Integer = 30
   Private Const ButtonHeight As Integer = 30
   Private Const LabelWidth As Integer = 80
 
@@ -815,6 +819,7 @@ Class AuthBox
   Private $hTitle As Label
   Private $hMessage As TextLabel
   Private $hProgram As TextLabel
+  Private $hForm As Panel
   Private $hButtons As Panel
   Private $hRefit As Timer                              ' measures the laid-out box once GTK has placed its rows
 
@@ -835,6 +840,7 @@ Class AuthBox
     $hWin.Sticky = True
     $hWin.Arrangement = Arrange.Vertical
     $hWin.Padding = Pad
+    $hWin.Margin = True                                 ' Padding around the edges too, not only between the groups
     $hWin.Spacing = True
     $hWin.Background = aColours[0]
     $hWin.Foreground = aColours[1]
@@ -842,6 +848,7 @@ Class AuthBox
 
     $hTop = New Panel($hWin)                            ' its height: the texts', measured (Fit)
     $hTop.Arrangement = Arrange.Horizontal
+    $hTop.Padding = IconGap
     $hTop.Spacing = True
     hIcon = New PictureBox($hTop)
     hIcon.Resize(48, 48)
@@ -851,6 +858,8 @@ Class AuthBox
     hText = New Panel($hTop)
     hText.Expand = True
     hText.Arrangement = Arrange.Vertical
+    hText.Padding = TextGap
+    hText.Spacing = True
     $hTitle = New Label(hText)
     $hTitle.Text = "Authentication required"
     $hTitle.Font = Font["Bold,+2"]
@@ -867,7 +876,12 @@ Class AuthBox
     $hProgram.Foreground = aColours[2]
     $hProgram.Font = Font["-1"]
 
-    hRow = New Panel($hWin)
+    $hForm = New Panel($hWin)                           ' who answers, the password, the line under it (Fit: its height)
+    $hForm.Arrangement = Arrange.Vertical
+    $hForm.Padding = RowGap
+    $hForm.Spacing = True
+
+    hRow = New Panel($hForm)
     hRow.Arrangement = Arrange.Horizontal
     hRow.Spacing = True
     hRow.Height = RowHeight
@@ -894,7 +908,7 @@ Class AuthBox
       Endif
     Endif
 
-    hRow = New Panel($hWin)
+    hRow = New Panel($hForm)
     hRow.Arrangement = Arrange.Horizontal
     hRow.Spacing = True
     hRow.Height = RowHeight
@@ -909,7 +923,7 @@ Class AuthBox
     $hField.Background = aColours[3]
     $hField.Foreground = aColours[1]
 
-    $hInfo = New TextLabel($hWin)
+    $hInfo = New TextLabel($hForm)
     $hInfo.Wrap = True
     $hInfo.Alignment = Align.TopLeft
     $hInfo.Foreground = aColours[5]
@@ -917,6 +931,7 @@ Class AuthBox
 
     $hButtons = New Panel($hWin)
     $hButtons.Arrangement = Arrange.Horizontal
+    $hButtons.Padding = ButtonGap
     $hButtons.Spacing = True
     $hButtons.Height = ButtonHeight
     hSpring = New Panel($hButtons)
@@ -947,23 +962,21 @@ Class AuthBox
   '' As tall as what it shows: the texts measured at the width they wrap to
   Private Sub Fit()
 
-    Dim iSpace As Integer = Desktop.Scale
-    Dim iTextWidth As Integer = BoxWidth - 2 * Pad - 48 - iSpace
     Dim iInner As Integer = BoxWidth - 2 * Pad
-    Dim iTop, iHeight As Integer
+    Dim iTextWidth As Integer = iInner - 48 - IconGap
+    Dim iForm As Integer = 2 * RowHeight + RowGap
 
     $hTitle.Height = $hTitle.Font.Height + 2
     $hMessage.Height = $hMessage.Font.RichTextHeight($hMessage.Text, iTextWidth) + 2
     $hProgram.Height = $hProgram.Font.RichTextHeight($hProgram.Text, iTextWidth) + 2
-    iTop = Max(48, $hTitle.Height + $hMessage.Height + $hProgram.Height)
-    $hTop.Height = iTop
-    iHeight = 2 * Pad + iTop + 2 * RowHeight + ButtonHeight + 3 * iSpace
+    $hTop.Height = Max(48, $hTitle.Height + $hMessage.Height + $hProgram.Height + 2 * TextGap)
     If $hInfo.Visible Then
       $hInfo.Height = $hInfo.Font.RichTextHeight($hInfo.Text, iInner) + 2
-      iHeight += $hInfo.Height + iSpace
+      iForm += $hInfo.Height + RowGap
     Endif
-    $hWin.Height = iHeight
-    ' The estimate can be short: the rows' real gaps are the container's, not Desktop.Scale. Measured once laid out
+    $hForm.Height = iForm
+    $hWin.Height = 4 * Pad + $hTop.Height + iForm + ButtonHeight
+    ' Measured again once laid out
     If Not $hRefit Then
       $hRefit = New Timer As "Refit"
       $hRefit.Delay = 20
@@ -977,7 +990,7 @@ Class AuthBox
 
     $hRefit.Stop
     If $bDone Then Return
-    $hWin.Height = $hButtons.Y + $hButtons.H + Max($hTop.Y, Pad \ 2)
+    $hWin.Height = $hButtons.Y + $hButtons.H + Pad
 
   End
 
