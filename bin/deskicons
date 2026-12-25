@@ -116,7 +116,7 @@ Private $iPressY As Integer
 Private $bDragging As Boolean
 Private $iDragX As Integer
 Private $iDragY As Integer
-Private $hDragWidget As Pointer                         ' the drawing area's GTK widget, once its drag signals are connected
+Private $hDragWidget As Pointer                         ' the desktop window's GTK widget, once its drag signals are connected
 Private $sDragUris As String                            ' the files being dragged, as text/uri-list
 Private $bOwnDrag As Boolean                            ' our own icons are being dragged by GTK
 Private $aPuts As New Variant[]                         ' drops waiting to be done: each [paths, folder, action, cell or Null]
@@ -1478,13 +1478,14 @@ Private Sub FileToUrl(sPath As String) As String
 
 End
 
-'' The drawing area's GTK widget, its drag signals connected the first time
+'' The desktop window's GTK widget, its drag signals connected the first time. Not the drawing area's: reading a
+'' DrawingArea's Handle makes Gambas rebuild it as an X window of its own, and from then on every change flashed all icons
 Private Sub DragWidget() As Boolean
 
   Dim hWindow, pBox As Pointer
 
   If $hDragWidget <> Null Then Return True
-  hWindow = gdk_x11_window_lookup_for_display(gdk_display_get_default(), $hArea.Handle)
+  hWindow = gdk_x11_window_lookup_for_display(gdk_display_get_default(), $hWin.Handle)
   If hWindow = Null Then Return False
   pBox = Alloc(8)
   Pointer@(pBox) = Null
