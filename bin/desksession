@@ -120,7 +120,6 @@ Public Sub Main()
 
   $hConf = New Settings(User.Home &/ ".gshdesktop/config/desksession.conf")
   Note("starting: session " & Env["DESKTOP_SESSION"] & ", desktop " & Env["XDG_CURRENT_DESKTOP"] & ", display " & Env["DISPLAY"])
-  Env["SESSION_MANAGER"] = ""                           ' no XSMP here
   ' Qt programs take the GTK theme (dark or light, as GTK programs) only in desktops they know, such as MATE: here too
   If Not Env["QT_QPA_PLATFORMTHEME"] Then Env["QT_QPA_PLATFORMTHEME"] = "gtk3"
 

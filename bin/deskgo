@@ -14,4 +14,6 @@ for f in "${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/desksplash.gambas" /u
         break
     fi
 done
+# No X session protocol (XSMP) here. Not set, rather than empty: with an empty value Qt programs print an error
+unset SESSION_MANAGER
 exec desksession "$@"
