@@ -59,6 +59,7 @@ Private $aLabels As New String[]
 Private $aIcons As New Image[]                          ' bright
 Private $aGrey As New Image[]                           ' grey and faint
 Private $aAlive As New Float[]                          ' when it came alive (Timer), 0 not yet
+Private $aEnded As New Float[]                          ' when desksession said it ended (Timer), 0 it did not
 Private $fStart As Float
 Private $fWarmDone As Float                             ' 0: still compiling
 Private $bFirst As Boolean                              ' the library was compiled now: a first start
@@ -229,6 +230,8 @@ Private Sub AddPart(sName As String, aEntry As String[])
   $aIcons.Add(hImage)
   $aGrey.Add(Greyed(hImage))
   $aAlive.Add(0)
+  $aEnded.Add(0)
+  Try Kill RunDir() &/ "deskended-" & sName              ' from a login before
 
 End
 
@@ -237,6 +240,7 @@ Public Sub Look_Timer()
 
   Dim i, iAlive As Integer
   Dim sRun As String = RunDir()
+  Dim sEnded, sHow As String
 
   For i = 0 To $aParts.Max
     If $aAlive[i] = 0 Then
@@ -246,6 +250,17 @@ Public Sub Look_Timer()
         If Exist(sRun &/ $aParts[i] & "-" & $sSegment & ".pid") Or If Exist(sRun &/ $aParts[i] & "-" & User.Name & "-" & $sSegment & ".pid") Then $aAlive[i] = Timer
       Endif
       If $aAlive[i] Then $sStatus = $aLabels[i] & " is running"
+    Endif
+    If $aAlive[i] = 0 And If Not $bDemo Then             ' it ended: not waited for, unless another one of it comes up
+      sEnded = sRun &/ "deskended-" & $aParts[i]
+      If $aEnded[i] = 0 And If Exist(sEnded) Then
+        $aEnded[i] = Timer
+        sHow = ""
+        Try sHow = File.Load(sEnded)
+        Try Kill sEnded
+        If sHow <> "with 0" Then Problem($aParts[i] & " ended " & sHow & " while starting")
+      Endif
+      If $aEnded[i] And If Timer - $aEnded[i] > 3 Then Inc iAlive
     Endif
     If $aAlive[i] Then Inc iAlive
   Next

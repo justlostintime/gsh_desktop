@@ -244,8 +244,13 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   screen, in the desktop's colour mode, newest nearest the corner, at most 6. A click runs the notification's
   default action and closes it, a button runs its action, a right click only closes it. It closes after its time
   (the program's, else `Notify/Timeout`, 6000 ms); a critical one (red edge) stays until clicked; the pointer over
-  it holds it. It never takes the keyboard focus. Its startup entry starts it 1 s into the login, before any
-  notification, so it holds the name (deskd's keeper starts it again if it crashes); `desknotify -q` stops it. When another daemon has the name it says which and ends. Settings in
+  it holds it. It never takes the keyboard focus. A flood (more than 5 from one program with the same title
+  within 10 s) shares one pop-up with their count and the latest text, changed at every 100th and 1 s after they stop.
+  Its startup entry starts it 1 s into the login, before any
+  notification, so it holds the name (deskd's keeper starts it again if it crashes); `desknotify -q` stops it. While the
+  session runs D-Bus starts desknotify, never MATE's daemon, when a notification comes and nothing shows them
+  (desksession sees to it, in `$XDG_RUNTIME_DIR/dbus-1/services`), and desknotify stops MATE's if it runs. When
+  another daemon has the name it says which and ends. Settings in
   `config/desknotify.conf`: `Notify/Timeout` (6000), `Notify/Corner` (`top-right`, `top-left`, `bottom-right`,
   `bottom-left`).
 - `bin/deskpolkit` - the password box (a polkit authentication agent), in place of MATE's: when a program needs the

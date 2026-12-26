@@ -14,8 +14,14 @@
 ''' program asks to keep it or it is critical; the pointer over it holds it open. New pop-ups go nearest the corner,
 ''' the older ones move along; at most 6 are shown, the oldest goes first.
 '''
+''' A flood: more than 5 from one program with the same title within 10 s (a backup with an error for every file) share
+''' one pop-up, with how many there were and the latest one's text; it changes at every 100th, and 1 s after they stop.
+''' Closed by a click, it comes back only at the next 100th or once the flood is over (10 s without one). Those with
+''' buttons, and new texts for one still shown, are never counted together.
+'''
 ''' Only one program can own the name: when another daemon has it (MATE's mate-notification-daemon, which D-Bus starts
-''' on demand when nothing owns the name), desknotify says which one and ends. Its startup entry
+''' on demand when nothing owns the name), desknotify says which one and ends; in the gsh desktop it stops MATE's and
+''' takes the name. There D-Bus starts desknotify, not MATE's (desksession sees to it). Its startup entry
 ''' (gsh-desknotify.desktop, the gsh desktop only) starts it 1 s into the login, before any notification, so it has the
 ''' name and D-Bus never starts the other one; deskd's keeper starts it again if it ends without being stopped.
 '''
@@ -51,6 +57,10 @@ Private Const BusPath As String = "/org/freedesktop/Notifications"
 Private Const Modes As String = "dark,light,system"
 Private Const Corners As String = "top-right,top-left,bottom-right,bottom-left"
 Private Const MaxShown As Integer = 6
+Private Const FloodAfter As Integer = 5                 ' so many of the same are shown one by one
+Private Const FloodSeconds As Float = 10                ' within this time; and so long without one ends the flood
+Private Const FloodEvery As Integer = 100               ' the count is shown at every 100th
+Private Const FloodPause As Float = 1                   ' and when none came for this long
 
 Public Const PopupWidth As Integer = 360
 Public Const IconSize As Integer = 48
@@ -64,6 +74,8 @@ Private $bAttached As Boolean
 Private $hServer As NotifyServer
 Private $aShown As New NotePopup[]                      ' the pop-ups on the screen, oldest first
 Private $iLastId As Integer
+Private $cFloods As New Collection                      ' NoteFlood by program and title: the last seconds' notifications
+Private $hFloods As Timer
 
 Private $aThemes As String[]
 Private $aIconDirs As String[]
@@ -105,15 +117,39 @@ Public Sub Main()
     $hConf = New Settings(User.Home &/ ".gshdesktop/config/desknotify-" & $sSegment & ".conf", "gsh desktop notifications")
   Endif
   Attach()
+  $hFloods = New Timer As "Floods"
+  $hFloods.Delay = 250
 
   $hServer = New NotifyServer
   DBus.Register($hServer, BusPath, [BusName])
-  If DBus.Session._RequestName(BusName, True) Then Fail(BusName & " belongs to another program: " & Owner() & ". Stop it first")
+  If DBus.Session._RequestName(BusName, True) And If Not TakeOver() Then Fail(BusName & " belongs to another program: " & Owner() & ". Stop it first")
 
   File.Save($sPidFile, CStr(Application.Id) & "\n")
   Signal[Signal.SIGINT].Catch
   Signal[Signal.SIGTERM].Catch
   Signal[Signal.SIGHUP].Catch
+
+End
+
+'' In the gsh desktop: stop MATE's daemon, which got the name first (left from before the login), and take it.
+'' True when the name is ours
+Private Sub TakeOver() As Boolean
+
+  Dim sOwner, sPid As String
+  Dim i As Integer
+
+  If Not Split(UCase(Env["XDG_CURRENT_DESKTOP"]), ":").Exist("GSH") Then Return False
+  sOwner = Owner()
+  If Not (sOwner Begins "mate-notificati") Then Return False   ' comm: the name's first 15 letters
+  sPid = Scan(sOwner, "* (pid *)")[1]
+  Error "desknotify: stopping "; sOwner
+  Try Exec ["kill", "-TERM", sPid] Wait
+  For i = 1 To 40
+    If Not DBus.Session._RequestName(BusName, True) Then Return True
+    If i = 20 And If Owner() = sOwner Then Try Exec ["kill", "-KILL", sPid] Wait
+    Sleep 0.05
+  Next
+  Return False
 
 End
 
@@ -136,21 +172,112 @@ End
 Public Sub Notify(AppName As String, ReplacesId As Integer, AppIcon As String, Summary As String, Body As String, Actions As String[], Hints As Collection, Timeout As Integer) As Integer
 
   Dim hNote As NotePopup
-  Dim bCritical As Boolean
+  Dim hFlood As NoteFlood
+  Dim bCritical, bCount As Boolean
 
   If Hints And If Hints.Exist("urgency") Then Try bCritical = CInt(Hints["urgency"]) = 2
   If ReplacesId > 0 Then hNote = Find(ReplacesId)
+  If Timeout < 0 Then Timeout = Conf()["Notify/Timeout", 6000]
+  bCount = Not hNote
+  If Actions And If Actions.Count > 0 Then bCount = False   ' it has buttons
+  If bCount Then
+    hFlood = Counted(AppName, Summary)
+    If hFlood.Flooding Then
+      hFlood.App = AppName
+      hFlood.Icon = AppIcon
+      hFlood.Hints = Hints
+      hFlood.Summary = Summary
+      hFlood.Body = Body
+      hFlood.Critical = bCritical
+      hFlood.Timeout = Timeout
+      Inc hFlood.Waiting
+      If hFlood.Count Mod FloodEvery = 0 Then ShowFlood(hFlood)
+      Return hFlood.Id
+    Endif
+  Endif
   If Not hNote Then
     Inc $iLastId
-    hNote = New NotePopup($iLastId)
-    $aShown.Add(hNote)
-    If $aShown.Count > MaxShown Then $aShown[0].CloseIt(1)
+    hNote = NewNote($iLastId)
   Endif
-  If Timeout < 0 Then Timeout = Conf()["Notify/Timeout", 6000]
   If bCritical Then Timeout = 0                           ' critical: until closed
   hNote.Fill(AppName, ChooseIcon(AppIcon, AppName, Hints), Summary, Body, Actions, Timeout, Colours(), bCritical)
   Arrange()
   Return hNote.Id
+
+End
+
+Private Sub NewNote(iId As Integer) As NotePopup
+
+  Dim hNote As New NotePopup(iId)
+
+  $aShown.Add(hNote)
+  If $aShown.Count > MaxShown Then $aShown[0].CloseIt(1)
+  Return hNote
+
+End
+
+'' One more from this program with this title: its count, and whether they are a flood by now
+Private Sub Counted(sApp As String, sSummary As String) As NoteFlood
+
+  Dim sKey As String = sApp & "\n" & sSummary
+  Dim hFlood As NoteFlood = $cFloods[sKey]
+
+  If Not hFlood Then
+    hFlood = New NoteFlood
+    $cFloods[sKey] = hFlood
+    $hFloods.Start()
+  Endif
+  hFlood.Last = Timer
+  Inc hFlood.Count
+  If hFlood.Flooding Then Return hFlood
+  hFlood.Times.Add(Timer)
+  While Timer - hFlood.Times[0] > FloodSeconds
+    hFlood.Times.Remove(0)
+  Wend
+  If hFlood.Times.Count > FloodAfter Then
+    hFlood.Flooding = True
+    hFlood.Count = hFlood.Times.Count
+    Inc $iLastId
+    hFlood.Id = $iLastId
+  Endif
+  Return hFlood
+
+End
+
+'' A flood's one pop-up: how many, and the latest
+Private Sub ShowFlood(hFlood As NoteFlood)
+
+  Dim hNote As NotePopup = Find(hFlood.Id)
+  Dim iTimeout As Integer = hFlood.Timeout
+
+  If Not hNote Then hNote = NewNote(hFlood.Id)
+  hFlood.Waiting = 0
+  hFlood.Dismissed = False
+  If hFlood.Critical Then iTimeout = 0
+  hNote.Fill(hFlood.App, ChooseIcon(hFlood.Icon, hFlood.App, hFlood.Hints), hFlood.Summary, "<b>" & CStr(hFlood.Count) & " of these.</b> The latest:\n" & hFlood.Body, Null, iTimeout, Colours(), hFlood.Critical)
+  Arrange()
+
+End
+
+'' The floods that paused are shown, those that are over forgotten
+Public Sub Floods_Timer()
+
+  Dim hFlood As NoteFlood
+  Dim aOver As New String[]
+  Dim sKey As String
+  Dim fQuiet As Float
+
+  For Each hFlood In $cFloods
+    fQuiet = Timer - hFlood.Last
+    If hFlood.Waiting > 0 And If fQuiet >= FloodPause Then
+      If Not hFlood.Dismissed Or If fQuiet > FloodSeconds Then ShowFlood(hFlood)
+    Endif
+    If fQuiet > FloodSeconds Then aOver.Add($cFloods.Key)
+  Next
+  For Each sKey In aOver
+    $cFloods.Remove(sKey)
+  Next
+  If $cFloods.Count = 0 Then $hFloods.Stop()
 
 End
 
@@ -177,8 +304,14 @@ End
 Public Sub Closed(hNote As NotePopup, iReason As Integer)
 
   Dim iPos As Integer = $aShown.Find(hNote)
+  Dim hFlood As NoteFlood
 
   If iPos >= 0 Then $aShown.Remove(iPos)
+  If iReason = 2 Then
+    For Each hFlood In $cFloods
+      If hFlood.Id = hNote.Id Then hFlood.Dismissed = True
+    Next
+  Endif
   Try DBus.Session._SendSignal(BusPath, BusName, "NotificationClosed", "uu", [hNote.Id, iReason])
   Arrange()
 
@@ -596,6 +729,26 @@ End Class
 Class NoteStrings
 Inherits DBusValues
   Public Const Signature As String = "as"
+End Class
+
+'' The notifications of one program with one title, counted (Counted)
+Class NoteFlood
+
+  Public Id As Integer                                  ' its pop-up's, once it is a flood
+  Public Flooding As Boolean
+  Public Count As Integer
+  Public Waiting As Integer                             ' came since the pop-up last changed
+  Public Times As New Float[]                           ' when they came, until it is a flood
+  Public Last As Float
+  Public Dismissed As Boolean                           ' the user closed the pop-up
+  Public App As String                                  ' the latest one
+  Public Icon As String
+  Public Hints As Collection
+  Public Summary As String
+  Public Body As String
+  Public Critical As Boolean
+  Public Timeout As Integer
+
 End Class
 
 '' One pop-up: a borderless window the window manager knows as a notification (never focused, on every workspace)

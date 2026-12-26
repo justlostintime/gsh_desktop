@@ -27,6 +27,10 @@
 ''' SIGTERM, with its children; then desksession ends, and with a shutdown or restart asks logind for it. A SIGTERM to
 ''' desksession ends the session the same way, without asking.
 '''
+''' While the session runs, D-Bus starts desknotify for a notification that comes when nothing shows them (a D-Bus
+''' service file in $XDG_RUNTIME_DIR/dbus-1/services, read before the system's): never MATE's daemon, whose own file is
+''' for every desktop. Removed at the end, so other desktops keep theirs.
+'''
 ''' Not done: the old X session protocol (XSMP: SESSION_MANAGER; programs run without it), saving the session, the
 ''' Presence interface, inhibitors for suspend.
 '''
@@ -59,6 +63,7 @@ Extern XInternAtom(pDisplay As Pointer, sName As String, bOnlyIfExists As Intege
 Private Const BusName As String = "org.gnome.SessionManager"
 Private Const BusPath As String = "/org/gnome/SessionManager"
 Private Const ClientIface As String = "org.gnome.SessionManager.ClientPrivate"
+Private Const NotifyName As String = "org.freedesktop.Notifications"
 Private Const PhaseNames As String = "Initialization,WindowManager,Panel,Desktop,Application"
 Private Const PhaseSeconds As Float = 10                 ' the longest wait for a phase's programs to register
 Private Const AnswerSeconds As Float = 5                 ' the longest wait for the programs' answers at the end
@@ -131,10 +136,82 @@ Public Sub Main()
   Signal[Signal.SIGINT].Catch
   Signal[Signal.SIGHUP].Catch
 
+  ClaimNotifications()
   LoadApps()
   $hPhaseTimer = New Timer As "Phase"
   $hPhaseTimer.Delay = 200
   StartScreen()
+
+End
+
+' ---------------------------------------------------------------- the notifications' D-Bus name
+
+'' The file that tells D-Bus which program shows the notifications, for this login only. D-Bus wants it named as the
+'' service in this folder. "" without a runtime folder
+Private Sub NotifyFile() As String
+
+  Dim sRun As String = Env["XDG_RUNTIME_DIR"]
+
+  If Not sRun Or If Not IsDir(sRun) Then Return ""
+  Return sRun &/ "dbus-1/services" &/ NotifyName & ".service"
+
+End
+
+'' Before any program starts: a notification sent before desknotify runs, or while it is started again, starts
+'' desknotify and waits for it, not another desktop's daemon
+Private Sub ClaimNotifications()
+
+  Dim sFile As String = NotifyFile()
+  Dim sNotify As String = InPath("desknotify")
+  Dim sName As String
+  Dim aSet As String[] = ["dbus-update-activation-environment", "--systemd"]
+
+  If Not sFile Or If Not sNotify Then Return
+  ' what a program started by D-Bus needs: the variables of this login, not of the one before
+  For Each sName In ["DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP"]
+    If Env[sName] Then aSet.Add(sName)
+  Next
+  If aSet.Count > 2 Then Try Exec aSet Wait
+  Try Exec ["mkdir", "-p", File.Dir(sFile)] Wait
+  Try File.Save(sFile, "[D-BUS Service]\nName=" & NotifyName & "\nExec=" & sNotify & "\n")
+  If Error Then
+    Problem("cannot write " & sFile & ": " & Error.Text)
+    Return
+  Endif
+  ReloadBus()
+  ' MATE's, when a notification came between the login and here (15 letters: a process name's length)
+  Try Exec ["pkill", "-TERM", "-u", CStr(User.Id), "-x", "mate-notificati"] Wait
+  Note("notifications: D-Bus starts " & sNotify)
+
+End
+
+Private Sub FreeNotifications()
+
+  Dim sFile As String = NotifyFile()
+
+  If Not sFile Or If Not Exist(sFile) Then Return
+  Try Kill sFile
+  ReloadBus()
+
+End
+
+Private Sub ReloadBus()
+
+  Dim sOut As String
+
+  Try Exec ["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.ReloadConfig"] To sOut
+
+End
+
+'' For the start-up screen: a part that ended is not waited for (deskstart reads and removes the file)
+Private Sub TellEnded(hApp As SmApp, sHow As String)
+
+  Dim sRun As String = Env["XDG_RUNTIME_DIR"]
+  Dim sPart As String = File.Name(hApp.Args[0])
+
+  If Not $hStart Or If $hStart.State <> Process.Running Then Return
+  If Not sRun Or If Not IsDir(sRun) Then sRun = "/tmp"
+  If sPart Begins "desk" Or If sPart = "gsh_assets" Then Try File.Save(sRun &/ "deskended-" & sPart, sHow)
 
 End
 
@@ -493,6 +570,7 @@ Public Sub App_Kill()
   Endif
   If $bEnding Then Return
   Note("ended: " & hApp.Name & " " & sHow & " after " & Format(fRan, "0.0") & " s")
+  TellEnded(hApp, sHow)
   If Not hApp.AutoRestart Then Return
   If hProcess.State <> Process.Crashed And If hProcess.Value = 0 And If fRan < 5 Then Return   ' not for this session
   For i = hApp.Restarts.Max DownTo 0
@@ -960,6 +1038,7 @@ Private Sub Finish()
     Note("the session is over: " & $sAfter)
   Endif
   Emit(BusPath, BusName, "SessionOver", "", [])
+  FreeNotifications()
   Try DBus.Session._ReleaseName(BusName)
   Select Case $sAfter
     Case "shutdown"
