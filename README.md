@@ -303,8 +303,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `~/.gshdesktop/toys/`), compiled and loaded by gb.scripter; its header lists its settings (`' toy-option:` lines),
   so the Settings page shows them without running it. How to write one is in desktoys' header; `desktoys --check NAME`
   compiles one, `-l` lists them, `-r` starts it again. Each toy is a process of its own, so none can stop
-  another: desktoys starts them and watches a number each counts up once a second in the desktop's shared memory
-  (`desktoycount_<toy>`; `desktoyplace_<toy>` is where it is). One that crashes, or whose number stands still for 10
+  another: desktoys starts them and watches a number each counts up once a second in the toys' own shared
+  memory, the segment `<segment>toys` (`desktoycount_<toy>`; `desktoyplace_<toy>` is where it is; `deskmode`, the colour
+  mode, desktoys copies from the desktop's). A toy never opens the desktop's segment, desktoys has the toys' as a
+  namespace of it, so a broken toy can only trouble the toys. One that crashes, or whose number stands still for 10
   seconds, is started again, and left out after 4 times in 2 minutes; a toy with an error is taken off the desktop; their settings are in `config/desktoys.conf`, problems in `desktoys.log`. The see-through parts need the
   compositor (picom).
 - `bin/deskicons` - the desktop: one window under all others across every screen, with the background (MATE's

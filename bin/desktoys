@@ -7,7 +7,11 @@
 '''
 ''' Each toy is a process of its own (desktoys --toy), so none can stop another. desktoys itself shows nothing: it starts
 ''' them, tells them of changed settings and starts one again that crashed or hangs: each counts up a number in
-''' the desktop's shared memory (desktoycount_<toy>) once a second; one that stands still for 10 seconds is stopped. After 4 crashes in 2 minutes a toy is left out until it is installed again.
+''' the toys' shared memory (desktoycount_<toy>) once a second; one that stands still for 10 seconds is stopped. After 4
+''' crashes in 2 minutes a toy is left out until it is installed again.
+''' The toys have a segment of their own, <segment>toys, made by desktoys, which reaches it as a namespace of the desktop's
+''' segment. A toy opens only that one, never the desktop's: whatever happens to a toy, the desktop goes on. desktoys passes
+''' the desktop's colour mode on to them (deskmode).
 ''' (Not Gambas Tasks: a Task is a copy of its program, and GTK works only in a program that started with it.)
 '''
 '''   desktoys [segment]              run it (at login, and when the first toy is installed)
@@ -78,8 +82,11 @@ Extern gtk_window_stick(hWindow As Pointer) In "libgtk-3:0"
 
 Private Const DockType As Integer = 6                   ' GDK_WINDOW_TYPE_HINT_DOCK
 Private Const Modes As String = "dark,light,system"
+Private Const ToysMemory As Integer = 1000000           ' the toys' segment: its size, and how many variables. Room to
+Private Const ToysSymbols As Integer = 500              ' grow: only what is written to takes memory, 50 KB for 10 toys
 
 Private $sSegment As String
+Private $sToys As String                                ' the toys' own segment
 Private $sPidFile As String
 Private $sToy As String                                 ' this process is a toy: its name
 Private $bAttached As Boolean
@@ -89,6 +96,8 @@ Private $hLook As Timer
 ' desktoys itself
 Private $aRunners As New Object[]                       ' the toys' processes
 Private $aLeftOut As New String[]                       ' installed, but not started again: they failed
+Private $bEnding As Boolean                             ' desktoys ends: no toy is started again
+Private $sPassed As String                              ' the colour mode the toys were told
 
 ' a toy's process
 Private $hToy As Toy
@@ -129,6 +138,7 @@ Public Sub Main()
     End Select
     Inc i
   Wend
+  $sToys = $sSegment & "toys"
   $sPidFile = RunPath("desktoys-" & $sSegment & ".pid")
   If Not IsDir(User.Home &/ ".gshdesktop/config") Then Try Exec ["mkdir", "-p", User.Home &/ ".gshdesktop/config"] Wait
   sConf = "desktoys.conf"
@@ -168,6 +178,7 @@ Public Sub Main()
   Signal[Signal.SIGHUP].Catch
   Signal[Signal.SIGUSR2].Catch
 
+  ClearToys()
   $hLook = New Timer As "Watch"
   $hLook.Delay = 2000
   $hLook.Start()
@@ -249,6 +260,7 @@ Public Sub Ended(hRunner As Object, bFailed As Boolean, bAgain As Boolean)
 
   Dim sName As String = hRunner.Name
 
+  If $bEnding Then Return                               ' (still installed: it was started again, and killed at once)
   Forget(sName)
   If bAgain And If Installed().Exist(sName) Then
     hRunner.Go()
@@ -269,12 +281,13 @@ Private Sub EndIfNone()
 
 End
 
-'' Every 2 seconds: toys whose number stands still
+'' Every 2 seconds: the colour mode for the toys, and toys whose number stands still
 Public Sub Watch_Timer()
 
   Dim hRunner As Runner
 
   If Not Attach() Then Return
+  PassMode()
   For Each hRunner In $aRunners.Copy()
     hRunner.Watch()
   Next
@@ -369,13 +382,13 @@ Private Sub FinishToy()
 
 End
 
-'' Every second: the count that tells desktoys it is well; every third: another colour mode, a screen that is gone
+'' Every second: the count that tells desktoys it is well, another colour mode; every third: a screen that is gone
 Public Sub Look_Timer()
 
   Inc $iCount
   If Attach() Then Try Shm[ShmName("count", $sToy)] = $iCount
-  If $iCount Mod 3 Then Return
   Themed(Mode())
+  If $iCount Mod 3 Then Return
   If $hToy Then $hToy.KeepOnScreen()
 
 End
@@ -390,10 +403,13 @@ Public Sub Count(sName As String) As Integer
 
 End
 
-'' The shared variable of a toy: desktoyplace_<toy>, desktoycount_<toy>
+'' The shared variable of a toy: desktoyplace_<toy>, desktoycount_<toy>, in the toys' segment (desktoys: its namespace)
 Private Sub ShmName(sWhat As String, sName As String) As String
 
-  Return "desktoy" & sWhat & "_" & Replace(sName, "-", "_")
+  Dim sVar As String = "desktoy" & sWhat & "_" & Replace(sName, "-", "_")
+
+  If $sToy Then Return sVar
+  Return $sToys & "?" & sVar
 
 End
 
@@ -423,7 +439,7 @@ Public Sub Uninstall(sName As String)
 
 End
 
-'' A toy's place and size (x,y,w,h) in the desktop's shared memory, for the others to keep clear of; "": none
+'' A toy's place and size (x,y,w,h) in the toys' shared memory, for the others to keep clear of; "": none
 Public Sub TellPlace(sName As String, sAt As String)
 
   Dim sVar As String = ShmName("place", sName)
@@ -674,24 +690,69 @@ Private Sub RunPath(sName As String) As String
 
 End
 
+'' A toy opens the toys' segment, desktoys the desktop's, with the toys' as its namespace, made here
 Private Sub Attach() As Boolean
 
+  Dim sOpen As String = If($sToy, $sToys, $sSegment)
+
   If $bAttached Then Return True
-  If Not Exist("/dev/shm/" & $sSegment & "_Data") Then Return False   ' attaching to a missing segment crashes the JIT
-  Try Shm.Begin($sSegment, 0, 0, "", True)
+  If Not Exist("/dev/shm/" & sOpen & "_Data") Then Return False   ' attaching to a missing segment crashes the JIT
+  Try Shm.Begin(sOpen, 0, 0, "", True)
   If Error Then Return False
+  If Not $sToy Then
+    Try Shm.NewNameSpace(ToysMemory, $sToys, ToysSymbols)
+    If Error Then
+      Problem("no shared memory for the toys: " & Error.Text)
+      Try Shm.End(False)
+      Return False
+    Endif
+  Endif
   $bAttached = True
+  If Not $sToy Then PassMode()
   Return True
 
 End
 
-'' The colour mode now: dark, light or system
+'' A toys' segment left by a desktoys that was killed: it goes, nothing in it is kept. Not while a toy of that one still
+'' has it open (they end by themselves): the last to close it would remove the new one
+Private Sub ClearToys()
+
+  Dim sPath As String = "/dev/shm/" & $sToys
+  Dim sUsers As String
+  Dim i As Integer
+
+  If Not Exist(sPath & "_Data") And If Not Exist(sPath & "_Symbols") Then Return
+  For i = 1 To 20
+    Shell "grep -lsF " & Shell$(sPath & "_") & " /proc/[0-9]*/maps" To sUsers
+    If Not Trim(sUsers) Then
+      Try Kill sPath & "_Data"
+      Try Kill sPath & "_Symbols"
+      Return
+    Endif
+    Sleep 0.1
+  Next
+
+End
+
+'' The desktop's colour mode, told to the toys when it is another one
+Private Sub PassMode()
+
+  Dim sMode As String = Mode()
+
+  If sMode = $sPassed Then Return
+  Try Shm[$sToys & "?deskmode"] = sMode
+  If Not Error Then $sPassed = sMode
+
+End
+
+'' The colour mode now: dark, light or system. A toy that was not told yet has the one it was started with
 Public Sub Mode() As String
 
   Dim sMode As String
 
   Attach()
   If $bAttached And If Shm.Exist("deskmode") Then Try sMode = Shm["deskmode"]
+  If Not Split(Modes).Exist(sMode) And If $sToy Then sMode = Env["DESKTOYS_MODE"]
   If Not Split(Modes).Exist(sMode) Then sMode = "dark"
   Return sMode
 
@@ -805,6 +866,7 @@ Private Sub Finish()
   Dim i As Integer
   Dim bLeft As Boolean
 
+  $bEnding = True
   If $hLook Then $hLook.Stop()
   For Each hRunner In $aRunners
     hRunner.Leave()
@@ -968,6 +1030,8 @@ Class Toy
   Private $bGrew As Boolean                             ' larger than when it was put in its place
   Private $sAt As String                                ' its place and size as the others know them
   Private $bRoams As Boolean                            ' it moves itself (MoveTo)
+  Private $aRooms As New Integer[][]                    ' the screens without their panels (Look)
+  Private $fLooked As Float                             ' when that was
 
   Public Sub _new(sName As String, hObject As Object, cOptions As Collection)
     Name = sName
@@ -1127,19 +1191,32 @@ Class Toy
 
   '' The screen its middle is on (else the primary one), without the panels: x, y, width, height
   Public Function Room() As Integer[]
-    Dim hScreen As Screen = ItsScreen()
-    If Not hScreen Then hScreen = Screens[0]
-    Return [hScreen.AvailableX, hScreen.AvailableY, hScreen.AvailableWidth, hScreen.AvailableHeight]
+    Dim iScreen As Integer = Max(0, ItsNumber())
+    Look()
+    Return $aRooms[iScreen].Copy()
   End
 
   '' The same of every screen
   Public Function Rooms() As Object[]
-    Dim hScreen As Screen
+    Dim aRoom As Integer[]
     Dim aRooms As New Object[]
-    For Each hScreen In Screens
-      aRooms.Add([hScreen.AvailableX, hScreen.AvailableY, hScreen.AvailableWidth, hScreen.AvailableHeight])
+    Look()
+    For Each aRoom In $aRooms
+      aRooms.Add(aRoom.Copy())
     Next
     Return aRooms
+  End
+
+  '' The rooms of the screens, once a second: each is some 17 questions to the X server, and a toy that moves asks for
+  '' them with every step
+  Private Sub Look()
+    Dim hScreen As Screen
+    If $aRooms.Count = Screens.Count And If Abs(Timer - $fLooked) < 1 Then Return
+    $fLooked = Timer
+    $aRooms.Clear()
+    For Each hScreen In Screens
+      $aRooms.Add([hScreen.AvailableX, hScreen.AvailableY, hScreen.AvailableWidth, hScreen.AvailableHeight])
+    Next
   End
 
   Public Function Pointer() As Integer[]
@@ -1211,13 +1288,22 @@ Class Toy
 
   '' The screen its middle is on, Null when there is none
   Private Function ItsScreen() As Screen
-    Dim hScreen As Screen
+    Dim iScreen As Integer = ItsNumber()
+    If iScreen < 0 Then Return Null
+    Return Screens[iScreen]
+  End
+
+  '' That screen's number, -1: its middle is on none
+  Private Function ItsNumber() As Integer
+    Dim i As Integer
     Dim iX As Integer = $hWin.X + $hWin.Width \ 2
     Dim iY As Integer = $hWin.Y + $hWin.Height \ 2
-    For Each hScreen In Screens
-      If iX >= hScreen.X And iX < hScreen.X + hScreen.Width And iY >= hScreen.Y And iY < hScreen.Y + hScreen.Height Then Return hScreen
+    For i = 0 To Screens.Count - 1
+      With Screens[i]
+        If iX >= .X And iX < .X + .Width And iY >= .Y And iY < .Y + .Height Then Return i
+      End With
     Next
-    Return Null
+    Return -1
   End
 
   Private Function OnScreen() As Boolean
