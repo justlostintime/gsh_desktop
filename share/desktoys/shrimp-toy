@@ -66,6 +66,7 @@ Private $fRest As Float                                 ' seconds of resting lef
 Private $fLast As Float
 Private $bHeld As Boolean
 Private $aBubbles As New Float[][]                      ' x, y, radius in the drawing's box
+Private $hPicture As Image                              ' what it looks like now (Draw)
 
 Public Sub Start(hHost As Object)
 
@@ -514,7 +515,24 @@ End
 
 ' ---------------------------------------------------------------- drawing
 
+'' Drawn in a picture of its own, then shown whole: drawn straight in the window, each of its 60 or so smooth shapes is
+'' work for the X server, 25 times a second (it took most of a processor core)
 Public Sub Draw(iW As Integer, iH As Integer)
+
+  If iW < 1 Or If iH < 1 Then Return
+  If IsNull($hPicture) Or If $hPicture.Width <> iW Or If $hPicture.Height <> iH Then
+    $hPicture = New Image(iW, iH, Color.Transparent)
+  Else
+    $hPicture.Fill(Color.Transparent)
+  Endif
+  Paint.Begin($hPicture)
+  DrawShrimp(iW, iH)
+  Paint.End()
+  Paint.DrawImage($hPicture, 0, 0)
+
+End
+
+Private Sub DrawShrimp(iW As Integer, iH As Integer)
 
   Dim aX As New Float[]
   Dim aY As New Float[]
