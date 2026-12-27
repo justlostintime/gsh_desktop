@@ -5,8 +5,10 @@
 ''' starts (OnlyShowIn/NotShowIn against GSH, TryExec installed) first. Unticking one adds it to
 ''' Session/Skip in ~/.gshdesktop/config/desksession.conf: the gsh desktop does not start it, MATE still does.
 ''' Entries for other desktops only, or whose TryExec program is missing, are shown greyed at the end (tick box off),
-''' still editable. A click on a name opens its menu: Allow/Disable (as the tick box), Edit (name, command, comment, start delay,
-''' phase, restart, notify, condition, TryExec, OnlyShowIn/NotShowIn; saved as the user's copy in ~/.config/autostart,
+''' still editable. Show Hidden Entries lists the hidden and turned off ones too, last and greyed: a click on a name
+''' offers Restore (deletes the user's copy when the entry is found elsewhere too, else takes the key that hides it
+''' out). A click on another name opens its menu: Allow/Disable (as the tick box), Edit (name, command, comment,
+''' start delay, phase, restart, notify, condition, TryExec, OnlyShowIn/NotShowIn; saved as the user's copy in ~/.config/autostart,
 ''' only the changed keys, the startup keys under both their X-MATE- and X-GNOME- names), Undo My Changes (deletes
 ''' the user's copy of an entry found elsewhere too), Remove (asks first: deletes an entry that is the user's alone,
 ''' else writes the user's copy with Hidden=true: no desktop starts it). Add a Program... opens the same window, empty;
@@ -28,6 +30,7 @@ Private Const SkipDefault As String = "nm-applet.desktop,picom.desktop"   ' as d
 Private $hHost As Object
 Private $bFilling As Boolean
 Private $hList As Panel                                 ' a row for each entry
+Private $bHidden As Boolean                             ' the hidden and turned off entries are shown too
 Private $bAdding As Boolean                             ' the edit window adds a new entry
 Private $sBase As String                                ' adding: the program's desktop file it is made from ("" none)
 Private $hPicker As Window                              ' Select...: the installed programs
@@ -69,6 +72,7 @@ Public Sub Build(hHost As Object)
 
   Dim hRow As Panel
   Dim hButton As Button
+  Dim hCheck As CheckBox
 
   $hHost = hHost
   hHost.Heading("Startup Programs", "Programs started when you log in to the gsh desktop, besides the desktop itself. Unticked ones are not started here (MATE still starts its own). Click a name to edit or remove it; greyed ones are not started in this desktop. A change counts from the next login.")
@@ -77,6 +81,13 @@ Public Sub Build(hHost As Object)
   hButton.Text = "Add a Program..."
   hButton.Width = 160
   hButton.Foreground = Color.ButtonForeground           ' gb.gtk3 draws a button's own text dark under the pointer
+  hCheck = New CheckBox(hRow) As "ShowHidden"
+  hCheck.Text = "Show hidden entries"
+  hCheck.Tooltip = "Also list the entries that were removed or turned off, to restore them"
+  hCheck.Width = 220
+  $bFilling = True
+  hCheck.Value = $bHidden
+  $bFilling = False
   $hList = New Panel(hHost.Page)
   $hList.Arrangement = Arrange.Vertical
   ShowEntries()
@@ -126,16 +137,16 @@ Catch
 
 End
 
-'' Why desksession would not start it (its own Skip aside): "" it would, "-" not listed at all (not a program,
-'' removed, turned off), else the reason it is shown greyed (another desktop's, its program not installed)
+'' Why desksession would not start it (its own Skip aside): "" it would, "-" not listed at all (not a program),
+'' "hidden" (removed) or "turned off", listed only when asked for, else the reason it is shown greyed (another desktop's, its program not installed)
 Private Sub Applies(cKeys As Collection) As String
 
   Dim sName, sTry As String
   Dim bFound As Boolean
 
   If cKeys["Type"] And If LCase(cKeys["Type"]) <> "application" Then Return "-"
-  If LCase(cKeys["Hidden"]) = "true" Then Return "-"
-  If LCase(cKeys["X-MATE-Autostart-enabled"]) = "false" Then Return "-"
+  If LCase(cKeys["Hidden"]) = "true" Then Return "hidden"
+  If LCase(cKeys["X-MATE-Autostart-enabled"]) = "false" Then Return "turned off"
   If cKeys["OnlyShowIn"] Then
     For Each sName In Split(cKeys["OnlyShowIn"], ";", "", True)
       If sName = "GSH" Then bFound = True
@@ -156,6 +167,13 @@ Private Sub Applies(cKeys As Collection) As String
     Endif
   Endif
   Return ""
+
+End
+
+'' Of what Applies says: an entry that is hidden or turned off
+Private Sub IsHidden(sWhy As String) As Boolean
+
+  Return sWhy = "hidden" Or sWhy = "turned off"
 
 End
 
@@ -183,6 +201,7 @@ Private Sub ShowEntries()
       cKeys = Entry(sDir &/ sFile)
       sWhy = Applies(cKeys)
       If sWhy = "-" Then Continue
+      If IsHidden(sWhy) And If Not $bHidden Then Continue
       sMine = ""
       If sDir = User.Home &/ ".config/autostart" Then
         sMine = "mine"
@@ -190,6 +209,7 @@ Private Sub ShowEntries()
       Endif
       sSort = "0"
       If sWhy Then sSort = "1"                          ' the greyed ones after the others
+      If IsHidden(sWhy) Then sSort = "2"
       aRows.Add(sSort & cKeys["Name"] & "\t" & sFile & "\t" & sDir &/ sFile & "\t" & sMine & "\t" & cKeys["Comment"] & "\t" & sWhy)
     Next
   Next
@@ -209,6 +229,7 @@ Private Sub ShowEntries()
       hCheck.Value = False
       hCheck.Enabled = False
       hCheck.Tooltip = "Not started in this desktop: " & aParts[5]
+      If IsHidden(aParts[5]) Then hCheck.Tooltip = "Not started: " & aParts[5] & ". Click the name to restore it"
     Endif
     hName = New Label(hRow) As "Name"                 ' a click: what can be done with it
     hName.Text = aParts[0]
@@ -302,6 +323,16 @@ Public Sub Entry_Click()
 
 End
 
+Public Sub ShowHidden_Click()
+
+  Dim hCheck As CheckBox = Last
+
+  If $bFilling Then Return
+  $bHidden = hCheck.Value
+  Refresh()
+
+End
+
 '' The list drawn again after the event that asked (its row may be the one that raised it)
 Private Sub Refresh()
 
@@ -339,6 +370,13 @@ Public Sub Name_MouseUp()
   bSkipped = Skip().Exist($sFile)
   If $hMenu Then Try $hMenu.Delete()
   $hMenu = New Menu(hName.Window, True)
+  If IsHidden(hName.Tag[3]) Then                        ' nothing else to do with it before it is back
+    hItem = New Menu($hMenu) As "Act"
+    hItem.Text = "Restore"
+    hItem.Tag = "restore"
+    $hMenu.Popup()
+    Return
+  Endif
   If hName.Tag[3] Then
     ' not started in this desktop: nothing to allow or disable
   Else If bSkipped Then
@@ -376,6 +414,8 @@ Public Sub Act_Click()
     Case "disable"
       SetSkip($sFile, True)
       Refresh()
+    Case "restore"
+      Restore()
     Case "edit"
       EditEntry()
     Case "original"
@@ -384,9 +424,31 @@ Public Sub Act_Click()
       If $sMine = "mine" Then
         Ask("Remove " & File.Name($sPath) & "?\nYour startup entry is deleted.", "Remove", "delete")
       Else
-        Ask("Remove " & File.Name($sPath) & "?\nIt is not started at any login, in any desktop. To get it back, delete\n~/.config/autostart/" & $sFile & ".", "Remove", "hide")
+        Ask("Remove " & File.Name($sPath) & "?\nIt is not started at any login, in any desktop. To get it back, tick\nShow hidden entries and restore it.", "Remove", "hide")
       Endif
   End Select
+
+End
+
+'' A hidden or turned off entry back: the user's copy of one found elsewhere is deleted (asked first), any other is
+'' written without the keys that hide it
+Private Sub Restore()
+
+  Dim cSet As New Collection(gb.Binary)
+  Dim sDir As String
+
+  If $sMine = "changed" Then
+    For Each sDir In Dirs()
+      If sDir = User.Home &/ ".config/autostart" Or If Not Exist(sDir &/ $sFile) Then Continue
+      If IsHidden(Applies(Entry(sDir &/ $sFile))) Then Break          ' hidden there too: deleting would not bring it back
+      Ask("Restore " & $sFile & "?\nYour copy, which hides it, is deleted: the program's own startup settings\nare used again.", "Restore", "original")
+      Return
+    Next
+  Endif
+  cSet["Hidden"] = Gone
+  cSet["X-MATE-Autostart-enabled"] = Gone
+  WriteText(File.Load($sPath), $sFile, cSet)
+  Refresh()
 
 End
 

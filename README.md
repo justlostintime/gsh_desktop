@@ -131,7 +131,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
     start delay, phase, restart, wait for it, start condition, installed program, only in / not in desktops, with
     help on each field; saved as your copy in `~/.config/autostart`), Undo My Changes, Remove (your own entry is
     deleted, a system one is marked hidden). Entries for other desktops or with their program missing are shown
-    greyed at the end, still editable. Add a Program... opens the same window: Select... picks an installed program
+    greyed at the end, still editable. Show hidden entries lists the removed and turned off ones too; a click on one
+    offers Restore. Add a Program... opens the same window: Select... picks an installed program
     (filter, icons) or any file (Browse Files..., from /usr/bin).
   - Panel: its screen, side, size, background, the clock's format (with seconds if wanted).
   - Menu: its height, width, the programs' width, icon size, the hover delay; which session buttons show.
