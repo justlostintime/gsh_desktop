@@ -2252,6 +2252,7 @@ Private Sub TrayMessage(pMsg As Pointer)
         aAsked = $cItemAsked[sCall]
         $cItemAsked[sCall] = Null
         ItemAnswer(aAsked, pMsg, iType = 2)
+        If $cItems.Exist(aAsked[1]) And If Not $cItems[aAsked[1]].Waiting Then ItemNext($cItems[aAsked[1]])
       Endif
     Case 4
       sMember = CText(dbus_message_get_member(pMsg))
@@ -2520,12 +2521,40 @@ Catch
 
 End
 
-'' Send a call to an icon's program; its answer comes to ItemAnswer with sWhat
+'' A call to an icon's program; its answer comes to ItemAnswer with sWhat ("" when only its end matters). One at a time,
+'' the next when the last is answered: a Gambas program that waits (Wait, a dialog) while it handles a call hangs for
+'' good when another call comes
 Private Sub ItemCall(hItem As PanelItem, sWhat As String, sPath As String, sInterface As String, sMethod As String, sTypes As String, aArgs As Object)
 
-  Dim iCall As Integer = TraySend(hItem.App, sPath, sInterface, sMethod, sTypes, aArgs, True)
+  hItem.Calls.Add([sWhat, sPath, sInterface, sMethod, sTypes, aArgs])
+  If Not hItem.Waiting Then ItemNext(hItem)
 
-  If iCall Then $cItemAsked[CStr(iCall)] = [sWhat, hItem.App & hItem.Path]
+End
+
+'' Send the next call that waits
+Private Sub ItemNext(hItem As PanelItem)
+
+  Dim aCall As Variant[]
+  Dim iCall As Integer
+
+  hItem.Waiting = False
+  While hItem.Calls.Count > 0 And Not hItem.Waiting
+    aCall = hItem.Calls[0]
+    hItem.Calls.Remove(0)
+    iCall = TraySend(hItem.App, aCall[1], aCall[2], aCall[3], aCall[4], aCall[5], True)
+    If iCall Then
+      hItem.Waiting = True
+      hItem.Since = Timer
+      $cItemAsked[CStr(iCall)] = [CStr(aCall[0]), hItem.App & hItem.Path]
+    Endif
+  Wend
+
+End
+
+'' The program is still at an earlier call, for a second already: a click now would only come when it is done
+Private Sub ItemBusy(hItem As PanelItem) As Boolean
+
+  Return hItem.Waiting And (Timer - hItem.Since > 1)
 
 End
 
@@ -2568,6 +2597,7 @@ Private Sub ItemAnswer(aAsked As String[], pMsg As Pointer, bGood As Boolean)
   Dim aArgs As Variant[]
 
   If Not hItem Then Return
+  hItem.Waiting = False
   Select Case aAsked[0]
     Case "look"
       hItem.Asking = False
@@ -2587,7 +2617,7 @@ Private Sub ItemAnswer(aAsked As String[], pMsg As Pointer, bGood As Boolean)
     Case "click"                                        ' Ayatana's icons have no action of their own: the menu
       If Not bGood And If Timer - hItem.Clicked < MenuPatience Then ItemMenu(hItem)
     Case "middle"
-      If Not bGood Then TraySend(hItem.App, hItem.Path, ItemInterface, "XAyatanaSecondaryActivate", "u", [X11.Time])
+      If Not bGood Then ItemCall(hItem, "", hItem.Path, ItemInterface, "XAyatanaSecondaryActivate", "u", [X11.Time])
     Case "layout", "layout2"
       If Not bGood Or If hItem <> $hMenuItem Or If Timer - $fMenuAsked > MenuPatience Then Return
       aArgs = MessageArgs(pMsg)
@@ -2755,7 +2785,7 @@ Public Sub ItemButton_MouseUp()
   Dim hButton As ToolButton = Last
   Dim hItem As PanelItem = $cItems[hButton.Tag]
 
-  If Not hItem Then Return
+  If Not hItem Or If ItemBusy(hItem) Then Return
   If Mouse.X < 0 Or If Mouse.Y < 0 Or If Mouse.X >= hButton.Width Or If Mouse.Y >= hButton.Height Then Return
   $iMenuX = hButton.ScreenX
   $iMenuY = hButton.ScreenY
@@ -2779,7 +2809,7 @@ Public Sub ItemButton_MouseUp()
       If hItem.Menu Then
         ItemMenu(hItem)
       Else                                              ' the program shows a menu of its own
-        TraySend(hItem.App, hItem.Path, ItemInterface, "ContextMenu", "ii", [$iMenuX, $iMenuY])
+        ItemCall(hItem, "", hItem.Path, ItemInterface, "ContextMenu", "ii", [$iMenuX, $iMenuY])
       Endif
   End Select
 
@@ -2792,10 +2822,10 @@ Public Sub ItemButton_MouseWheel()
   Dim iStep As Integer = 1
   Dim sWay As String = "horizontal"
 
-  If Not hItem Then Return
+  If Not hItem Or If ItemBusy(hItem) Then Return
   If Mouse.Orientation = Mouse.Vertical Then sWay = "vertical"
   If (Mouse.Delta > 0) = (sWay = "vertical") Then iStep = -1     ' up and left are -1, as Mint's helper sends them
-  TraySend(hItem.App, hItem.Path, ItemInterface, "Scroll", "is", [iStep, sWay])
+  If hItem.Calls.Count < 5 Then ItemCall(hItem, "", hItem.Path, ItemInterface, "Scroll", "is", [iStep, sWay])
 
 End
 
@@ -2806,7 +2836,7 @@ Private Sub ItemMenu(hItem As PanelItem)
   If Not hItem.Menu Or If $bItemMenu Then Return
   $hMenuItem = hItem
   $fMenuAsked = Timer
-  TraySend(hItem.App, hItem.Menu, MenuInterface, "AboutToShow", "i", [0])
+  ItemCall(hItem, "", hItem.Menu, MenuInterface, "AboutToShow", "i", [0])
   ItemCall(hItem, "layout", hItem.Menu, MenuInterface, "GetLayout", "iia", [0, -1, ""])
 
 End
@@ -2820,7 +2850,7 @@ Private Sub MenuUnfilled(hItem As PanelItem, aNode As Variant[]) As Boolean
   For Each aChild In aNode[2]
     If aChild[1]["children-display"] <> "submenu" Then Continue
     If aChild[2].Count = 0 Then
-      TraySend(hItem.App, hItem.Menu, MenuInterface, "AboutToShow", "i", [aChild[0]])
+      ItemCall(hItem, "", hItem.Menu, MenuInterface, "AboutToShow", "i", [aChild[0]])
       bAny = True
     Else If MenuUnfilled(hItem, aChild) Then
       bAny = True
@@ -2931,7 +2961,7 @@ End
 
 Private Sub MenuEvent(hItem As PanelItem, iId As Integer, sEvent As String)
 
-  TraySend(hItem.App, hItem.Menu, MenuInterface, "Event", "isvu", [iId, sEvent, 0, X11.Time])
+  ItemCall(hItem, "", hItem.Menu, MenuInterface, "Event", "isvu", [iId, sEvent, 0, X11.Time])
 
 End
 
@@ -5151,6 +5181,9 @@ Class PanelItem
   Public Asking As Boolean                              ' asked for its properties, no answer yet
   Public Again As Boolean                               ' it changed meanwhile: ask once more
   Public Tries As Integer                               ' questions answered by an error
+  Public Calls As New Variant[][]                       ' calls to its program that wait for their turn (ItemCall)
+  Public Waiting As Boolean                             ' one is sent and not answered yet
+  Public Since As Float                                 ' when (Timer)
   Public Clicked As Float                               ' the last left click (Timer): a late answer opens no menu
 
 End Class
