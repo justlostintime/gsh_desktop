@@ -1328,9 +1328,7 @@ Public Sub Check_Click()
   Dim sPath As String
   Dim hError As Variant
   Dim hObject As Object
-  Dim iShift As Integer
   Dim iLine As Integer
-  Dim sLine As String
 
   Try Exec ["mkdir", "-p", sDir] Wait
   sPath = sDir &/ MMain.FileName($sKind, $sName)
@@ -1340,9 +1338,6 @@ Public Sub Check_Click()
   Say("Checking…")
   Wait
   If $sKind = "program" Then
-    For Each sLine In Split($hEditor.Text, "\n")       ' the #! and Use lines are not in what is compiled
-      If sLine Begins "#!" Or If sLine Begins "Use " Then Inc iShift
-    Next
     Try ScripterRun(sPath, ["-b"])
   Else
     Try hObject = ScripterPlugin(sPath)
@@ -1353,9 +1348,8 @@ Public Sub Check_Click()
     ' fails for a program never run before: not a fault of the text
     If InStr(hError.Text, "Unable to store the compiled script") Then Continue
     iLine = 0
-    Try iLine = hError.LineNumber
-    If iLine > 0 Then iLine += iShift
-    $hErrors.Add(Replace(hError.Text, sPath, MMain.FileName($sKind, $sName)))
+    If File.Name(hError.ScriptFile) = File.Name(sPath) Then iLine = hError.ScriptLine       ' not in a file it includes
+    $hErrors.Add(Replace(hError.ScriptText(), sPath, MMain.FileName($sKind, $sName)))
     $aLines.Add(iLine)
   Next
   Try Exec ["rm", "-rf", sDir] Wait
@@ -1363,7 +1357,7 @@ Public Sub Check_Click()
   If $hErrors.Count = 0 Then
     Say("Check: no errors.")
   Else
-    Say("Check: " & CStr($hErrors.Count) & " message(s). Double click one to go to its line (about there: the compiler counts its own lines).")
+    Say("Check: " & CStr($hErrors.Count) & " message(s). Double click one to go to its line.")
   Endif
 
 End
