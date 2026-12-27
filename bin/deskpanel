@@ -35,8 +35,11 @@
 ''' a middle click mutes, a right click offers Mute and Sound Settings. It follows every change (pactl subscribe).
 '''
 ''' The system tray shows the status icons programs publish on the session D-Bus (org.x.StatusIcon, the XApp status
-''' icons): MATE's own applets do, and xapp-sn-watcher turns the KDE/Ayatana ones into them. The panel registers as a
-''' status icon monitor (org.x.StatusIconMonitor.deskpanel_<pid>), so the icons stay on D-Bus while it runs. After
+''' icons): MATE's own applets do. The panel registers as a status icon monitor
+''' (org.x.StatusIconMonitor.deskpanel_<pid>), so the icons stay on D-Bus while it runs. Next
+''' come the KDE and Ayatana icons (StatusNotifierItem: Qt, KDE, Electron, Gambas programs): the panel is itself the
+''' watcher they are handed to (org.kde.StatusNotifierWatcher) and makes their menus from what the programs send
+''' (com.canonical.dbusmenu). If another program is the watcher already, the panel becomes it when that one ends. After
 ''' them comes the old X11 tray (_NET_SYSTEM_TRAY_S0, gb.desktop.x11's X11Systray): the panel takes it over from any
 ''' other tray, MATE's notification area included, and the icons of programs that only know it (IBus, the display
 ''' icon of mate-settings-daemon) are embedded in the panel.
@@ -109,6 +112,26 @@ Extern dbus_message_iter_init_append(pMsg As Pointer, pIter As Pointer) In "libd
 Extern dbus_message_iter_append_basic(pIter As Pointer, iType As Integer, pValue As Pointer) As Integer In "libdbus-1:3"
 Extern dbus_message_iter_get_arg_type(pIter As Pointer) As Integer In "libdbus-1:3"
 Extern dbus_message_iter_get_basic(pIter As Pointer, pValue As Pointer) In "libdbus-1:3"
+' and to be the watcher that KDE and Ayatana tray icons are handed to
+Extern dbus_bus_request_name(pConn As Pointer, sName As String, iFlags As Integer, pErr As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_bus_add_match(pConn As Pointer, sRule As String, pErr As Pointer) In "libdbus-1:3"
+Extern dbus_bus_remove_match(pConn As Pointer, sRule As String, pErr As Pointer) In "libdbus-1:3"
+Extern dbus_connection_get_unix_fd(pConn As Pointer, pFd As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_connection_get_dispatch_status(pConn As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_new_method_return(pMsg As Pointer) As Pointer In "libdbus-1:3"
+Extern dbus_message_new_error(pMsg As Pointer, sName As String, sText As String) As Pointer In "libdbus-1:3"
+Extern dbus_message_new_signal(sPath As String, sIface As String, sName As String) As Pointer In "libdbus-1:3"
+Extern dbus_message_get_no_reply(pMsg As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_get_member(pMsg As Pointer) As Pointer In "libdbus-1:3"
+Extern dbus_message_get_interface(pMsg As Pointer) As Pointer In "libdbus-1:3"
+Extern dbus_message_get_path(pMsg As Pointer) As Pointer In "libdbus-1:3"
+Extern dbus_message_get_sender(pMsg As Pointer) As Pointer In "libdbus-1:3"
+Extern dbus_message_iter_open_container(pIter As Pointer, iType As Integer, pSig As Pointer, pSub As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_iter_close_container(pIter As Pointer, pSub As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_iter_next(pIter As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_iter_recurse(pIter As Pointer, pSub As Pointer) In "libdbus-1:3"
+Extern dbus_message_iter_get_element_type(pIter As Pointer) As Integer In "libdbus-1:3"
+Extern dbus_message_iter_get_fixed_array(pIter As Pointer, pValue As Pointer, pCount As Pointer) In "libdbus-1:3"
 
 Private Const Modes As String = "dark,light,system"
 Private Const Sides As String = "top,bottom,left,right"
@@ -118,6 +141,13 @@ Private Const SpinFrames As String = "◐◓◑◒"           ' a Starting butto
 Private Const TrayName As String = "org.x.StatusIcon."   ' the bus names of the status icons, one per program
 Private Const TrayPath As String = "/org/x/StatusIcon"   ' its icons are the objects Icon, Icon_1... below this
 Private Const TrayInterface As String = "org.x.StatusIcon"
+Private Const WatcherName As String = "org.kde.StatusNotifierWatcher"     ' its bus name and its interface
+Private Const WatcherPath As String = "/StatusNotifierWatcher"
+Private Const WatcherProperties As String = "RegisteredStatusNotifierItems,IsStatusNotifierHostRegistered,ProtocolVersion"
+Private Const ItemInterface As String = "org.kde.StatusNotifierItem"
+Private Const MenuInterface As String = "com.canonical.dbusmenu"
+Private Const MenuPatience As Float = 3                  ' seconds after a click in which its menu may still open
+Private Const WatcherXml As String = "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\"><node><interface name=\"org.kde.StatusNotifierWatcher\"><method name=\"RegisterStatusNotifierItem\"><arg name=\"service\" type=\"s\" direction=\"in\"/></method><method name=\"RegisterStatusNotifierHost\"><arg name=\"service\" type=\"s\" direction=\"in\"/></method><property name=\"RegisteredStatusNotifierItems\" type=\"as\" access=\"read\"/><property name=\"IsStatusNotifierHostRegistered\" type=\"b\" access=\"read\"/><property name=\"ProtocolVersion\" type=\"i\" access=\"read\"/><signal name=\"StatusNotifierItemRegistered\"><arg type=\"s\"/></signal><signal name=\"StatusNotifierItemUnregistered\"><arg type=\"s\"/></signal><signal name=\"StatusNotifierHostRegistered\"/></interface><interface name=\"org.freedesktop.DBus.Properties\"><method name=\"Get\"><arg name=\"interface\" type=\"s\" direction=\"in\"/><arg name=\"name\" type=\"s\" direction=\"in\"/><arg name=\"value\" type=\"v\" direction=\"out\"/></method><method name=\"GetAll\"><arg name=\"interface\" type=\"s\" direction=\"in\"/><arg name=\"values\" type=\"a{sv}\" direction=\"out\"/></method></interface><interface name=\"org.freedesktop.DBus.Introspectable\"><method name=\"Introspect\"><arg name=\"xml\" type=\"s\" direction=\"out\"/></method></interface></node>"
 
 Private $sSegment As String
 Private $iAnnounced As Integer                          ' programs announced to deskd as starting
@@ -246,6 +276,23 @@ Private $cTrayAsked As New Collection                   ' the call's number: the
 Private $cTrayXml As New Collection                     ' the program: its list of icons
 Private $cTrayShown As New Collection                   ' the icons as last read: a program that hangs keeps its own
 Private $sTrayDrawn As String                           ' what the tray shows now: redraw only when it changes
+Private $hTrayRead As File                              ' tells when something comes on that connection
+Private $hTrayDrain As Timer                            ' reads what came in while something was sent
+Private $aIters As New Pointer[]                        ' room for message iterators, by depth (Iter)
+Private $bWatcher As Boolean                            ' this panel is the watcher that tray icons are handed to
+Private $cItems As New Collection                       ' the icons handed to it (PanelItem), by program and object
+Private $hItems As Panel                                ' their buttons
+Private $sItemsFile As String                           ' the icons there are, for a panel that starts again
+Private $cItemAsked As New Collection                   ' the call's number: [what was asked, the icon]
+Private $hItemRetry As Timer                            ' asks icons again that did not answer
+Private $hItemMenu As Menu                              ' an icon's menu, made from what its program sent
+Private $cMenuItems As New Collection                   ' its entries, by their numbers
+Private $hMenuItem As PanelItem                         ' the icon it was asked for
+Private $fMenuAsked As Float                            ' when (Timer)
+Private $iMenuX As Integer                              ' where it opens
+Private $iMenuY As Integer
+Private $hItemPopup As Timer                            ' opens it
+Private $bItemMenu As Boolean                           ' it is open
 
 Private $aThemes As String[]
 Private $aIconDirs As String[]
@@ -525,6 +572,10 @@ Private Sub MakeWindow()
   $hTray = New Panel($hWin)
   $hTray.Arrangement = iArrange
   $hTray.AutoResize = True
+
+  $hItems = New Panel($hWin)
+  $hItems.Arrangement = iArrange
+  $hItems.AutoResize = True
 
   $hXTray = New DrawingArea($hWin) As "XTray"
   $hXTray.Resize(1, 1)                                  ' it needs a window of its own from the start
@@ -1720,6 +1771,7 @@ Private Sub TrayStart()
   ' with a monitor on the bus the programs keep their icons there (else they fall back to the old X11 tray)
   If DBus.Session._RequestName("org.x.StatusIconMonitor.deskpanel_" & CStr(Application.Id), False) Then Error "deskpanel: cannot register as a status icon monitor"
   TrayScan_Timer()
+  WatcherStart()
 
 Catch
   Error "deskpanel: no system tray: "; Error.Text
@@ -1867,12 +1919,12 @@ Private Sub TrayChanged()
 
 End
 
-'' Send a call to a program on the panel's own connection and go on at once. aArgs: Integers, sTypes the D-Bus type of
-'' each. With bAnswer the call's number comes back, by which TrayWait knows the answer; else none is asked for
-Private Sub TraySend(sApp As String, sPath As String, sInterface As String, sMethod As String, sTypes As String, aArgs As Integer[], Optional bAnswer As Boolean) As Integer
+'' Send a call to a program on the panel's own connection and go on at once. sTypes: the D-Bus type of each argument, i or
+'' u a number, s a text, v a number as a variant, a an empty list of texts. With bAnswer the call's number comes back, by which TrayWait knows the answer; else none is asked for
+Private Sub TraySend(sApp As String, sPath As String, sInterface As String, sMethod As String, sTypes As String, aArgs As Object, Optional bAnswer As Boolean) As Integer
 
-  Dim pMsg As Pointer
-  Dim i As Integer
+  Dim pMsg, pSub As Pointer
+  Dim i, iCall As Integer
 
   If Not $pTrayBus Then Return 0
   pMsg = dbus_message_new_method_call(sApp, sPath, sInterface, sMethod)
@@ -1881,16 +1933,32 @@ Private Sub TraySend(sApp As String, sPath As String, sInterface As String, sMet
   If Not bAnswer Then dbus_message_set_no_reply(pMsg, 1)
   If aArgs Then
     dbus_message_iter_init_append(pMsg, $pTrayIter)
-    For i = 0 To aArgs.Max
-      Integer@($pTrayBox) = aArgs[i]
-      dbus_message_iter_append_basic($pTrayIter, Asc(sTypes, i + 1), $pTrayBox)
+    For i = 0 To Len(sTypes) - 1
+      Select Case Mid$(sTypes, i + 1, 1)
+        Case "s"
+          AppendText($pTrayIter, aArgs[i])
+        Case "a"
+          pSub = Iter(0)
+          OpenContainer($pTrayIter, "a", "s", pSub)
+          dbus_message_iter_close_container($pTrayIter, pSub)
+        Case "v"
+          pSub = Iter(0)
+          OpenContainer($pTrayIter, "v", "i", pSub)
+          Integer@($pTrayBox) = aArgs[i]
+          dbus_message_iter_append_basic(pSub, Asc("i"), $pTrayBox)
+          dbus_message_iter_close_container($pTrayIter, pSub)
+        Case Else
+          Integer@($pTrayBox) = aArgs[i]
+          dbus_message_iter_append_basic($pTrayIter, Asc(sTypes, i + 1), $pTrayBox)
+      End Select
     Next
   Endif
   Integer@($pTrayBox) = 0
   dbus_connection_send($pTrayBus, pMsg, $pTrayBox)
+  iCall = Integer@($pTrayBox)
   dbus_message_unref(pMsg)
-  dbus_connection_read_write($pTrayBus, 0)              ' out with it, without waiting
-  Return Integer@($pTrayBox)
+  TrayFlush()
+  Return iCall
 
 End
 
@@ -1917,37 +1985,13 @@ Catch
 
 End
 
-'' The answers. All there, or a second gone: the icons are read and drawn. One that comes later (its program hung for
-'' a while) has them all asked again
+'' The answers (TrayPump takes them). All there, or a second gone: the icons are read and drawn. One that comes later
+'' (its program hung for a while) has them all asked again
 Public Sub TrayWait_Timer()
 
-  Dim pMsg As Pointer
-  Dim sCall, sApp As String
   Dim bLate As Boolean = $hTrayWait.Delay > 20
 
-  If dbus_connection_read_write($pTrayBus, 0) = 0 Then
-    $hTrayWait.Stop()
-    Error "deskpanel: the session bus closed the connection for the tray"
-    Return
-  Endif
-  Do
-    pMsg = dbus_connection_pop_message($pTrayBus)
-    If Not pMsg Then Break
-    sCall = CStr(dbus_message_get_reply_serial(pMsg))
-    sApp = $cTrayAsked[sCall]
-    If sApp Then
-      $cTrayAsked[sCall] = Null
-      If dbus_message_get_type(pMsg) = 2 Then           ' an answer; an error (3): the program is gone
-        dbus_message_iter_init(pMsg, $pTrayIter)
-        If dbus_message_iter_get_arg_type($pTrayIter) = Asc("s") Then
-          dbus_message_iter_get_basic($pTrayIter, $pTrayBox)
-          $cTrayXml[sApp] = String@(Pointer@($pTrayBox)) & "\n"    ' & makes it a copy: libdbus frees its own
-        Endif
-      Endif
-      If bLate Then TrayChanged()
-    Endif
-    dbus_message_unref(pMsg)
-  Loop
+  TrayPump()
   If $cTrayAsked.Count = 0 Then
     $hTrayWait.Stop()
   Else If bLate Or If Timer - $fTrayAsked < 1 Then
@@ -1959,6 +2003,21 @@ Public Sub TrayWait_Timer()
 
 Catch
   Error "deskpanel: the tray's answers: "; Error.Text
+
+End
+
+'' A program's list of its status icons; no answer but an error: the program is gone
+Private Sub TrayAnswer(sCall As String, pMsg As Pointer, bGood As Boolean)
+
+  Dim sApp As String = $cTrayAsked[sCall]
+  Dim aArgs As Variant[]
+
+  $cTrayAsked[sCall] = Null
+  If bGood Then
+    aArgs = MessageArgs(pMsg)
+    If aArgs.Count Then $cTrayXml[sApp] = CStr(aArgs[0]) & "\n"
+  Endif
+  If $hTrayWait.Delay > 20 Then TrayChanged()
 
 End
 
@@ -2104,14 +2163,942 @@ Public Sub TrayButton_MouseWheel()
 
 End
 
+'' The KDE and Ayatana tray icons (StatusNotifierItem): programs hand theirs to a watcher on the session bus, and this
+'' panel is that watcher. While another program is it (Mint's xapp-sn-watcher, which makes status icons of them), the
+'' panel waits in the bus's queue for the name and gets it when that program ends
+Private Sub WatcherStart()
+
+  Dim iGot As Integer
+
+  $sItemsFile = File.Dir($sPidFile) &/ "deskpanel-" & $sSegment & ".items"
+  $hTrayDrain = New Timer As "TrayDrain"
+  $hTrayDrain.Delay = 1
+  $hItemRetry = New Timer As "ItemRetry"
+  $hItemRetry.Delay = 1000
+  $hItemPopup = New Timer As "ItemPopup"
+  $hItemPopup.Delay = 1
+  iGot = dbus_bus_request_name($pTrayBus, WatcherName, 0, Null)
+  $bWatcher = iGot = 1 Or iGot = 4                      ' 1 it is ours, 4 it was already; 2 waiting for it
+  ' the watch comes last: a message that came in the meantime is read at its first turn
+  $hTrayRead = Open "." & CStr(TrayDescriptor()) For Read Watch
+  $hTrayDrain.Start()
+  If $bWatcher Then ItemsLoad()
+
+Catch
+  Error "deskpanel: the watcher for tray icons did not start: "; Error.Text
+
+End
+
+Private Sub TrayDescriptor() As Integer
+
+  Integer@($pTrayBox) = -1
+  If dbus_connection_get_unix_fd($pTrayBus, $pTrayBox) = 0 Then Error.Raise("the bus connection has no descriptor")
+  Return Integer@($pTrayBox)
+
+End
+
+'' Something came on the panel's own connection
+Public Sub File_Read()
+
+  TrayPump()
+
+End
+
+Public Sub TrayDrain_Timer()
+
+  $hTrayDrain.Stop()
+  TrayPump()
+
+End
+
+'' Take every message that has come. Nothing here waits, and nothing opens a window or a menu: those come by a timer
+Private Sub TrayPump()
+
+  Dim pMsg As Pointer
+
+  If Not $pTrayBus Then Return
+  If dbus_connection_read_write($pTrayBus, 0) = 0 Then
+    If $hTrayRead Then Close #$hTrayRead                ' else it would report "something came" without end
+    $hTrayRead = Null
+    $hTrayWait.Stop()
+    $pTrayBus = Null
+    Error "deskpanel: the session bus closed the connection for the tray"
+    Return
+  Endif
+  Do
+    pMsg = dbus_connection_pop_message($pTrayBus)
+    If Not pMsg Then Break
+    TrayMessage(pMsg)
+    dbus_message_unref(pMsg)
+  Loop
+
+End
+
+Private Sub TrayMessage(pMsg As Pointer)
+
+  Dim sCall, sMember, sSender As String
+  Dim aAsked As String[]
+  Dim aArgs As Variant[]
+  Dim iType As Integer = dbus_message_get_type(pMsg)
+
+  Select Case iType
+    Case 1                                              ' a call: a program speaks to the watcher
+      WatcherCall(pMsg)
+    Case 2, 3                                           ' an answer, or an error in its place
+      sCall = CStr(dbus_message_get_reply_serial(pMsg))
+      If $cTrayAsked.Exist(sCall) Then
+        TrayAnswer(sCall, pMsg, iType = 2)
+      Else If $cItemAsked.Exist(sCall) Then
+        aAsked = $cItemAsked[sCall]
+        $cItemAsked[sCall] = Null
+        ItemAnswer(aAsked, pMsg, iType = 2)
+      Endif
+    Case 4
+      sMember = CText(dbus_message_get_member(pMsg))
+      sSender = CText(dbus_message_get_sender(pMsg))
+      If sSender = "org.freedesktop.DBus" Then
+        aArgs = MessageArgs(pMsg)
+        Select Case sMember
+          Case "NameAcquired"
+            If aArgs[0] = WatcherName And If Not $bWatcher Then
+              $bWatcher = True
+              ItemsLoad()
+            Endif
+          Case "NameLost"
+            If aArgs[0] = WatcherName Then WatcherLost()
+          Case "NameOwnerChanged"
+            If aArgs[2] = "" Then ItemsOf(aArgs[0])
+        End Select
+      Else
+        ItemSignal(sSender, CText(dbus_message_get_path(pMsg)), CText(dbus_message_get_interface(pMsg)), sMember, pMsg)
+      Endif
+  End Select
+
+Catch
+  Error "deskpanel: a message for the tray: "; Error.Text; " in "; Error.Where
+
+End
+
+'' A program calls the watcher: hands over an icon, or reads what the watcher has
+Private Sub WatcherCall(pMsg As Pointer)
+
+  Dim sPath As String = CText(dbus_message_get_path(pMsg))
+  Dim sInterface As String = CText(dbus_message_get_interface(pMsg))
+  Dim sMember As String = CText(dbus_message_get_member(pMsg))
+  Dim sSender As String = CText(dbus_message_get_sender(pMsg))
+  Dim aArgs As Variant[]
+  Dim pReply, pList, pEntry As Pointer
+  Dim sName As String
+  Dim sAdd, sAddPath As String
+
+  Select Case sInterface & "." & sMember
+    Case WatcherName & ".RegisterStatusNotifierItem", ".RegisterStatusNotifierItem"
+      aArgs = MessageArgs(pMsg)
+      sName = aArgs[0]
+      sAdd = sSender
+      sAddPath = "/StatusNotifierItem"
+      If sName Begins "/" Then                          ' Ayatana: the object; KDE and Qt: a bus name of the caller's
+        sAddPath = sName
+      Else If sName Begins ":" Then
+        sAdd = sName
+      Endif
+      pReply = dbus_message_new_method_return(pMsg)
+    Case WatcherName & ".RegisterStatusNotifierHost", ".RegisterStatusNotifierHost"
+      pReply = dbus_message_new_method_return(pMsg)     ' this panel shows them itself: another host is only told yes
+    Case "org.freedesktop.DBus.Introspectable.Introspect"
+      pReply = dbus_message_new_method_return(pMsg)
+      dbus_message_iter_init_append(pReply, Iter(0))
+      If sPath = WatcherPath Then
+        AppendText(Iter(0), WatcherXml)
+      Else
+        AppendText(Iter(0), "<node><node name=\"StatusNotifierWatcher\"/></node>")
+      Endif
+    Case "org.freedesktop.DBus.Properties.Get"
+      aArgs = MessageArgs(pMsg)
+      If Not Split(WatcherProperties).Exist(aArgs[1]) Then Goto UNKNOWN
+      pReply = dbus_message_new_method_return(pMsg)
+      dbus_message_iter_init_append(pReply, Iter(0))
+      WatcherProperty(Iter(0), aArgs[1])
+    Case "org.freedesktop.DBus.Properties.GetAll"
+      pReply = dbus_message_new_method_return(pMsg)
+      dbus_message_iter_init_append(pReply, Iter(0))
+      pList = Iter(1)
+      pEntry = Iter(2)
+      OpenContainer(Iter(0), "a", "{sv}", pList)
+      For Each sName In Split(WatcherProperties)
+        OpenContainer(pList, "e", "", pEntry)
+        AppendText(pEntry, sName)
+        WatcherProperty(pEntry, sName)
+        dbus_message_iter_close_container(pList, pEntry)
+      Next
+      dbus_message_iter_close_container(Iter(0), pList)
+    Case "org.freedesktop.DBus.Peer.Ping"
+      pReply = dbus_message_new_method_return(pMsg)
+    Case Else
+      Goto UNKNOWN
+  End Select
+  WatcherReply(pMsg, pReply)
+  If sAdd Then ItemAdd(sAdd, sAddPath)                  ' after the answer: the program may wait for it
+  Return
+
+UNKNOWN:
+  WatcherReply(pMsg, dbus_message_new_error(pMsg, "org.freedesktop.DBus.Error.UnknownMethod", "The tray's watcher has no " & sMember))
+
+End
+
+Private Sub WatcherReply(pMsg As Pointer, pReply As Pointer)
+
+  If Not pReply Then Return
+  If dbus_message_get_no_reply(pMsg) = 0 Then
+    dbus_connection_send($pTrayBus, pReply, Null)
+    TrayFlush()
+  Endif
+  dbus_message_unref(pReply)
+
+End
+
+'' A property of the watcher, as a variant
+Private Sub WatcherProperty(pIter As Pointer, sName As String)
+
+  Dim pValue As Pointer = Iter(3)
+  Dim pItems As Pointer = Iter(4)
+  Dim hItem As PanelItem
+
+  Select Case sName
+    Case "RegisteredStatusNotifierItems"
+      OpenContainer(pIter, "v", "as", pValue)
+      OpenContainer(pValue, "a", "s", pItems)
+      For Each hItem In $cItems
+        AppendText(pItems, hItem.App & hItem.Path)
+      Next
+      dbus_message_iter_close_container(pValue, pItems)
+    Case "IsStatusNotifierHostRegistered"
+      OpenContainer(pIter, "v", "b", pValue)
+      Integer@($pTrayBox) = 1
+      dbus_message_iter_append_basic(pValue, Asc("b"), $pTrayBox)
+    Case "ProtocolVersion"
+      OpenContainer(pIter, "v", "i", pValue)
+      Integer@($pTrayBox) = 0
+      dbus_message_iter_append_basic(pValue, Asc("i"), $pTrayBox)
+  End Select
+  dbus_message_iter_close_container(pIter, pValue)
+
+End
+
+Private Sub WatcherSignal(sName As String, sItem As String)
+
+  Dim pMsg As Pointer = dbus_message_new_signal(WatcherPath, WatcherName, sName)
+
+  dbus_message_iter_init_append(pMsg, Iter(0))
+  AppendText(Iter(0), sItem)
+  dbus_connection_send($pTrayBus, pMsg, Null)
+  dbus_message_unref(pMsg)
+  TrayFlush()
+
+End
+
+'' Another program took the watcher's name: it shows the icons now
+Private Sub WatcherLost()
+
+  Dim hItem As PanelItem
+  Dim aGone As New PanelItem[]
+
+  $bWatcher = False
+  For Each hItem In $cItems
+    aGone.Add(hItem)
+  Next
+  For Each hItem In aGone
+    ItemRemove(hItem)
+  Next
+
+End
+
+'' A program handed over an icon: listen to its signals and ask what it looks like
+Private Sub ItemAdd(sApp As String, sPath As String)
+
+  Dim hItem As PanelItem
+  Dim sKey As String = sApp & sPath
+  Dim sRule As String
+
+  If $cItems.Exist(sKey) Then
+    ItemAsk($cItems[sKey])
+    Return
+  Endif
+  hItem = New PanelItem
+  hItem.App = sApp
+  hItem.Path = sPath
+  $cItems[sKey] = hItem
+  For Each sRule In ItemRules(sApp)
+    dbus_bus_add_match($pTrayBus, sRule, Null)          ' with no place for an error it does not wait for the bus
+  Next
+  ItemAsk(hItem)
+  ItemsSave()
+  WatcherSignal("StatusNotifierItemRegistered", sKey)
+
+End
+
+Private Sub ItemRules(sApp As String) As String[]
+
+  Return ["type='signal',sender='" & sApp & "',interface='" & ItemInterface & "'", "type='signal',sender='" & sApp & "',interface='" & MenuInterface & "'", "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='" & sApp & "'"]
+
+End
+
+Private Sub ItemRemove(hItem As PanelItem)
+
+  Dim sKey As String = hItem.App & hItem.Path
+  Dim sRule, sCall As String
+  Dim aGone As New String[]
+  Dim aAsked As String[]
+
+  $cItems[sKey] = Null
+  For Each aAsked In $cItemAsked
+    If aAsked[1] = sKey Then aGone.Add($cItemAsked.Key)
+  Next
+  For Each sCall In aGone
+    $cItemAsked[sCall] = Null
+  Next
+  If hItem = $hMenuItem Then
+    $hMenuItem = Null
+    If $bItemMenu Then $hItemMenu.Close()
+  Endif
+  If hItem.Button Then hItem.Button.Delete()
+  hItem.Button = Null
+  If Not $pTrayBus Then Return
+  For Each sRule In ItemRules(hItem.App)
+    dbus_bus_remove_match($pTrayBus, sRule, Null)
+  Next
+  ItemsSave()
+  WatcherSignal("StatusNotifierItemUnregistered", sKey)
+
+End
+
+'' A program left the bus: its icons go
+Private Sub ItemsOf(sApp As String)
+
+  Dim hItem As PanelItem
+  Dim aGone As New PanelItem[]
+
+  For Each hItem In $cItems
+    If hItem.App = sApp Then aGone.Add(hItem)
+  Next
+  For Each hItem In aGone
+    ItemRemove(hItem)
+  Next
+
+End
+
+'' The icons this panel, or the one before it, had: it started again (its place or colours changed, or it crashed) or
+'' became the watcher again. Few programs hand theirs over a second time. One that is gone is dropped after some tries
+Private Sub ItemsLoad()
+
+  Dim sLine As String
+
+  If Not Exist($sItemsFile) Then Return
+  For Each sLine In Split(File.Load($sItemsFile), "\n", "", True)
+    If InStr(sLine, "/") > 1 Then ItemAdd(Left(sLine, InStr(sLine, "/") - 1), Mid(sLine, InStr(sLine, "/")))
+  Next
+
+Catch
+  Error "deskpanel: the list of tray icons was not read: "; Error.Text
+
+End
+
+'' The icons there are, for ItemsLoad
+Private Sub ItemsSave()
+
+  Dim sKeys As String
+  Dim hItem As PanelItem
+
+  If Not $bWatcher Then Return                          ' another program shows them: the list stays for later
+  For Each hItem In $cItems
+    sKeys &= hItem.App & hItem.Path & "\n"
+  Next
+  File.Save($sItemsFile, sKeys)
+
+Catch
+  Error "deskpanel: the list of tray icons was not kept: "; Error.Text
+
+End
+
+'' Send a call to an icon's program; its answer comes to ItemAnswer with sWhat
+Private Sub ItemCall(hItem As PanelItem, sWhat As String, sPath As String, sInterface As String, sMethod As String, sTypes As String, aArgs As Object)
+
+  Dim iCall As Integer = TraySend(hItem.App, sPath, sInterface, sMethod, sTypes, aArgs, True)
+
+  If iCall Then $cItemAsked[CStr(iCall)] = [sWhat, hItem.App & hItem.Path]
+
+End
+
+'' Ask for all of an icon's properties, one question at a time: changes meanwhile ask once more after the answer
+Private Sub ItemAsk(hItem As PanelItem)
+
+  If hItem.Asking Then
+    hItem.Again = True
+    Return
+  Endif
+  hItem.Asking = True
+  hItem.Again = False
+  ItemCall(hItem, "look", hItem.Path, "org.freedesktop.DBus.Properties", "GetAll", "s", [ItemInterface])
+
+End
+
+Private Sub ItemSignal(sApp As String, sPath As String, sInterface As String, sMember As String, pMsg As Pointer)
+
+  Dim hItem As PanelItem
+
+  If sInterface = ItemInterface Then
+    If $cItems.Exist(sApp & sPath) Then ItemAsk($cItems[sApp & sPath])
+    Return
+  Endif
+  hItem = $hMenuItem                                    ' its menu changed: that matters only while it is open
+  If Not hItem Or If Not $bItemMenu Then Return
+  If hItem.App <> sApp Or If hItem.Menu <> sPath Then Return
+  Select Case sMember
+    Case "ItemsPropertiesUpdated"
+      ItemMenuChanged(MessageArgs(pMsg))
+    Case "LayoutUpdated"
+      ItemCall(hItem, "relayout", hItem.Menu, MenuInterface, "GetLayout", "iia", [0, -1, ""])
+  End Select
+
+End
+
+Private Sub ItemAnswer(aAsked As String[], pMsg As Pointer, bGood As Boolean)
+
+  Dim hItem As PanelItem = $cItems[aAsked[1]]
+  Dim aArgs As Variant[]
+
+  If Not hItem Then Return
+  Select Case aAsked[0]
+    Case "look"
+      hItem.Asking = False
+      If bGood Then
+        hItem.Tries = 0
+        aArgs = MessageArgs(pMsg)
+        ItemLook(hItem, aArgs[0])
+        If hItem.Again Then ItemAsk(hItem)
+      Else                                              ' handed over before the program had it ready, or gone
+        Inc hItem.Tries
+        If hItem.Tries > 5 Then
+          ItemRemove(hItem)
+        Else
+          $hItemRetry.Start()
+        Endif
+      Endif
+    Case "click"                                        ' Ayatana's icons have no action of their own: the menu
+      If Not bGood And If Timer - hItem.Clicked < MenuPatience Then ItemMenu(hItem)
+    Case "middle"
+      If Not bGood Then TraySend(hItem.App, hItem.Path, ItemInterface, "XAyatanaSecondaryActivate", "u", [X11.Time])
+    Case "layout", "layout2"
+      If Not bGood Or If hItem <> $hMenuItem Or If Timer - $fMenuAsked > MenuPatience Then Return
+      aArgs = MessageArgs(pMsg)
+      If aAsked[0] = "layout" And If MenuUnfilled(hItem, aArgs[1]) Then
+        ItemCall(hItem, "layout2", hItem.Menu, MenuInterface, "GetLayout", "iia", [0, -1, ""])
+      Else
+        MenuMake(aArgs[1])
+      Endif
+    Case "relayout"
+      If bGood And If $bItemMenu And If hItem = $hMenuItem Then
+        aArgs = MessageArgs(pMsg)
+        MenuRefill(aArgs[1])
+      Endif
+  End Select
+
+End
+
+'' The icons whose program did not answer yet
+Public Sub ItemRetry_Timer()
+
+  Dim hItem As PanelItem
+
+  $hItemRetry.Stop()
+  For Each hItem In $cItems
+    If hItem.Tries Then ItemAsk(hItem)
+  Next
+
+End
+
+'' What an icon is and looks like now
+Private Sub ItemLook(hItem As PanelItem, cProps As Collection)
+
+  Dim aTip As Variant[]
+  Dim sName, sTip, sLabel As String
+  Dim hPicture As Picture
+
+  hItem.Menu = cProps["Menu"]
+  If hItem.Menu = "/" Or If hItem.Menu = "/NO_DBUSMENU" Then hItem.Menu = ""
+  hItem.IsMenu = cProps["ItemIsMenu"]
+  If cProps["Status"] = "Passive" Then                  ' it asks not to be seen
+    If hItem.Button Then hItem.Button.Visible = False
+    Return
+  Endif
+
+  If cProps["Status"] = "NeedsAttention" Then
+    hPicture = ItemPicture(cProps["AttentionIconName"], cProps["AttentionIconPixmap"], cProps["IconThemePath"])
+  Endif
+  If Not hPicture Then hPicture = ItemPicture(cProps["IconName"], cProps["IconPixmap"], cProps["IconThemePath"])
+  sName = cProps["Title"]
+  If Not sName Then sName = cProps["Id"]
+  aTip = cProps["ToolTip"]                              ' an icon's name, its pixels, a title, a text
+  If aTip And If aTip.Count >= 4 Then
+    sTip = PlainText(aTip[2])
+    If aTip[3] And If aTip[3] <> aTip[2] Then sTip = Trim(sTip & "\n" & PlainText(aTip[3]))
+  Endif
+  If Not sTip Then sTip = sName
+  sLabel = cProps["XAyatanaLabel"]                      ' Gambas programs send their tooltip there: not beside the icon
+  If aTip And If aTip.Count >= 4 And If sLabel = aTip[2] Or sLabel = aTip[3] Then sLabel = ""
+
+  If Not hItem.Button Then
+    hItem.Button = New ToolButton($hItems) As "ItemButton"
+    hItem.Button.Tag = hItem.App & hItem.Path
+    If $iBack >= 0 Then hItem.Button.Foreground = TextColor()
+  Endif
+  With hItem.Button
+    .Picture = hPicture
+    .Tooltip = sTip
+    If sLabel And If Not $bVertical Then
+      .Text = sLabel
+      .AutoResize = True
+      .Height = $iHeight - 4
+    Else
+      .AutoResize = False
+      .Text = ""
+      If Not hPicture Then .Text = String.Left(sName, 1)
+      .Resize($iHeight - 4, $iHeight - 4)
+    Endif
+    .Visible = True
+  End With
+
+End
+
+'' An icon's picture: by name (a file, in the program's own icon folder, in the theme), else the pixels it sent
+Private Sub ItemPicture(sName As String, aPixels As Variant[], sFolder As String) As Picture
+
+  Dim sPath, sSize, sKind As String
+  Dim hPicture As Picture
+
+  If sName Begins "/" Then
+    hPicture = TrayFile(sName)
+  Else If sName Then
+    If sFolder Then
+      sPath = IconIn(sFolder, sName)
+      If Not sPath Then
+        For Each sSize In ["22x22", "24x24", "scalable", "32x32", "48x48", "64x64", "16x16", "symbolic"]
+          For Each sKind In ["status", "apps", "panel", "actions"]
+            sPath = IconIn(sFolder &/ "hicolor" &/ sSize &/ sKind, sName)
+            If sPath Then Break
+          Next
+          If sPath Then Break
+        Next
+      Endif
+      If sPath Then hPicture = TrayFile(sPath)
+    Endif
+    If Not hPicture Then hPicture = TrayIcon(sName)
+  Endif
+  If Not hPicture Then hPicture = PixelPicture(aPixels)
+  Return hPicture
+
+End
+
+Private Sub IconIn(sFolder As String, sName As String) As String
+
+  Dim sExt As String
+
+  For Each sExt In [".svg", ".png", ".xpm", ""]         ' some give the name with its extension
+    If Exist(sFolder &/ sName & sExt) Then Return sFolder &/ sName & sExt
+  Next
+
+End
+
+'' A picture from an icon's pixels: several sizes, each [width, height, [address, bytes]], four bytes a pixel: alpha,
+'' red, green, blue. The smallest that is large enough; a much larger one is read in steps
+Private Sub PixelPicture(aPixels As Variant[]) As Picture
+
+  Dim aOne, aBest As Variant[]
+  Dim hImage As Image
+  Dim pData As Pointer
+  Dim iWidth, iHeight, iStep, x, y, iPixel As Integer
+  Dim fScale As Float
+
+  If Not aPixels Then Return Null
+  For Each aOne In aPixels
+    If aOne[0] < 1 Or If aOne[1] < 1 Or If aOne[0] > 2048 Or If aOne[1] > 2048 Then Continue
+    If aOne[2][1] < aOne[0] * aOne[1] * 4 Then Continue
+    If Not aBest Then
+      aBest = aOne
+    Else If aBest[0] < $iIcon Then
+      If aOne[0] > aBest[0] Then aBest = aOne
+    Else If aOne[0] >= $iIcon And If aOne[0] < aBest[0] Then
+      aBest = aOne
+    Endif
+  Next
+  If Not aBest Then Return Null
+  iWidth = aBest[0]
+  iHeight = aBest[1]
+  pData = aBest[2][0]
+  iStep = Max(1, Min(iWidth, iHeight) \ ($iIcon * 2))
+  hImage = New Image(iWidth \ iStep, iHeight \ iStep, Color.Transparent)
+  For y = 0 To hImage.Height - 1
+    For x = 0 To hImage.Width - 1
+      iPixel = Integer@(pData + (y * iStep * iWidth + x * iStep) * 4)
+      hImage[x, y] = Color.RGB(Lsr(iPixel, 8) And 255, Lsr(iPixel, 16) And 255, Lsr(iPixel, 24) And 255, 255 - (iPixel And 255))
+    Next
+  Next
+  fScale = $iIcon / Max(hImage.Width, hImage.Height)
+  If fScale <> 1 Then hImage = hImage.Stretch(Max(1, CInt(hImage.Width * fScale)), Max(1, CInt(hImage.Height * fScale)))
+  Return hImage.Picture
+
+End
+
+'' Clicks work at the release: a menu that opens while the button is down would get that release
+Public Sub ItemButton_MouseUp()
+
+  Dim hButton As ToolButton = Last
+  Dim hItem As PanelItem = $cItems[hButton.Tag]
+
+  If Not hItem Then Return
+  If Mouse.X < 0 Or If Mouse.Y < 0 Or If Mouse.X >= hButton.Width Or If Mouse.Y >= hButton.Height Then Return
+  $iMenuX = hButton.ScreenX
+  $iMenuY = hButton.ScreenY
+  Select Case $sSide
+    Case "top"
+      $iMenuY += hButton.Height
+    Case "left"
+      $iMenuX += hButton.Width
+  End Select
+  Select Case Mouse.Button
+    Case 1
+      If hItem.IsMenu And If hItem.Menu Then
+        ItemMenu(hItem)
+      Else
+        hItem.Clicked = Timer
+        ItemCall(hItem, "click", hItem.Path, ItemInterface, "Activate", "ii", [$iMenuX, $iMenuY])
+      Endif
+    Case 2
+      ItemCall(hItem, "middle", hItem.Path, ItemInterface, "SecondaryActivate", "ii", [$iMenuX, $iMenuY])
+    Case 3
+      If hItem.Menu Then
+        ItemMenu(hItem)
+      Else                                              ' the program shows a menu of its own
+        TraySend(hItem.App, hItem.Path, ItemInterface, "ContextMenu", "ii", [$iMenuX, $iMenuY])
+      Endif
+  End Select
+
+End
+
+Public Sub ItemButton_MouseWheel()
+
+  Dim hButton As ToolButton = Last
+  Dim hItem As PanelItem = $cItems[hButton.Tag]
+  Dim iStep As Integer = 1
+  Dim sWay As String = "horizontal"
+
+  If Not hItem Then Return
+  If Mouse.Orientation = Mouse.Vertical Then sWay = "vertical"
+  If (Mouse.Delta > 0) = (sWay = "vertical") Then iStep = -1     ' up and left are -1, as Mint's helper sends them
+  TraySend(hItem.App, hItem.Path, ItemInterface, "Scroll", "is", [iStep, sWay])
+
+End
+
+'' Ask an icon's program for its menu (com.canonical.dbusmenu); it opens when the answer is there. A program that
+'' hangs gives none, and nothing opens: an answer that comes much later is no longer wanted
+Private Sub ItemMenu(hItem As PanelItem)
+
+  If Not hItem.Menu Or If $bItemMenu Then Return
+  $hMenuItem = hItem
+  $fMenuAsked = Timer
+  TraySend(hItem.App, hItem.Menu, MenuInterface, "AboutToShow", "i", [0])
+  ItemCall(hItem, "layout", hItem.Menu, MenuInterface, "GetLayout", "iia", [0, -1, ""])
+
+End
+
+'' Some programs fill a submenu only when told that it is about to show: tell them for each empty one
+Private Sub MenuUnfilled(hItem As PanelItem, aNode As Variant[]) As Boolean
+
+  Dim aChild As Variant[]
+  Dim bAny As Boolean
+
+  For Each aChild In aNode[2]
+    If aChild[1]["children-display"] <> "submenu" Then Continue
+    If aChild[2].Count = 0 Then
+      TraySend(hItem.App, hItem.Menu, MenuInterface, "AboutToShow", "i", [aChild[0]])
+      bAny = True
+    Else If MenuUnfilled(hItem, aChild) Then
+      bAny = True
+    Endif
+  Next
+  Return bAny
+
+End
+
+'' Make the menu from its layout, [number, properties, children], and open it by a timer: not inside a message
+Private Sub MenuMake(aNode As Variant[])
+
+  If $bItemMenu Then Return
+  If $hItemMenu Then $hItemMenu.Delete()
+  $hItemMenu = New Menu($hWin, True)
+  $cMenuItems.Clear()
+  MenuFill($hItemMenu, aNode)
+  If $hItemMenu.Children.Count = 0 Then Return
+  $hItemPopup.Start()
+
+End
+
+Private Sub MenuFill(hParent As Menu, aNode As Variant[])
+
+  Dim aChild As Variant[]
+  Dim hMenu As Menu
+  Dim cProps As Collection
+
+  For Each aChild In aNode[2]
+    cProps = aChild[1]
+    If cProps.Exist("visible") And If Not cProps["visible"] Then Continue
+    If cProps["type"] = "separator" Then
+      hMenu = New Menu(hParent)
+      Continue
+    Endif
+    hMenu = New Menu(hParent) As "ItemMenuEntry"
+    hMenu.Tag = aChild[0]
+    $cMenuItems[CStr(aChild[0])] = hMenu
+    MenuProperties(hMenu, cProps)
+    MenuFill(hMenu, aChild)
+  Next
+
+End
+
+Private Sub MenuProperties(hMenu As Menu, cProps As Collection)
+
+  Dim hImage As Image
+  Dim aData As Variant[]
+  Dim sData As String
+  Dim i As Integer
+
+  If cProps.Exist("label") Then hMenu.Text = MenuText(cProps["label"])
+  If Not hMenu.Text Then hMenu.Text = " "               ' no text at all would make it a line
+  If cProps.Exist("enabled") Then hMenu.Enabled = cProps["enabled"]
+  If cProps["toggle-type"] = "radio" Then hMenu.Radio = True
+  If cProps.Exist("toggle-state") Then hMenu.Checked = cProps["toggle-state"] = 1
+  aData = cProps["icon-data"]                           ' a PNG file's bytes
+  If aData And If aData[1] < 100000 Then
+    For i = 0 To aData[1] - 1
+      sData &= Chr$(Byte@(aData[0] + i))
+    Next
+    Try hImage = Image.FromString(sData)
+  Else If cProps["icon-name"] Then
+    Try hImage = Icon(cProps["icon-name"]).Image
+  Endif
+  If hImage Then hMenu.Picture = hImage.Stretch(16, 16).Picture
+
+End
+
+'' A menu text of D-Bus's kind, "_" before the letter to press and "__" for one of its own, as Gambas writes them
+Private Sub MenuText(sText As String) As String
+
+  sText = Replace(Replace(sText, "&", "&&"), "__", "\x01")
+  Return Replace(Replace(sText, "_", ""), "\x01", "_")
+
+End
+
+Public Sub ItemPopup_Timer()
+
+  Dim hItem As PanelItem = $hMenuItem
+  Dim sTip As String
+
+  $hItemPopup.Stop()
+  If $bItemMenu Or If Not hItem Or If Not hItem.Button Then Return
+  $bItemMenu = True
+  sTip = hItem.Button.Tooltip
+  hItem.Button.Tooltip = ""                             ' its tooltip would lie over the menu
+  MenuEvent(hItem, 0, "opened")
+  $hItemMenu.Popup($iMenuX, $iMenuY)
+  $bItemMenu = False
+  MenuEvent(hItem, 0, "closed")
+  If hItem.Button And If Not hItem.Button.Tooltip Then hItem.Button.Tooltip = sTip
+
+Catch
+  $bItemMenu = False
+  Error "deskpanel: a tray icon's menu: "; Error.Text
+
+End
+
+Public Sub ItemMenuEntry_Click()
+
+  Dim hMenu As Menu = Last
+
+  If Not $hMenuItem Or If hMenu.Children.Count Then Return
+  MenuEvent($hMenuItem, hMenu.Tag, "clicked")
+
+End
+
+Private Sub MenuEvent(hItem As PanelItem, iId As Integer, sEvent As String)
+
+  TraySend(hItem.App, hItem.Menu, MenuInterface, "Event", "isvu", [iId, sEvent, 0, X11.Time])
+
+End
+
+'' Entries changed while the menu is open: [[number, properties]...] and the properties taken away
+Private Sub ItemMenuChanged(aArgs As Variant[])
+
+  Dim aOne As Variant[]
+
+  For Each aOne In aArgs[0]
+    If $cMenuItems.Exist(CStr(aOne[0])) Then
+      If aOne[1].Exist("visible") Then $cMenuItems[CStr(aOne[0])].Visible = aOne[1]["visible"]
+      MenuProperties($cMenuItems[CStr(aOne[0])], aOne[1])
+    Endif
+  Next
+
+End
+
+'' The menu's entries changed while it is open: the submenus that were empty are filled; more would pull entries away
+'' under the pointer, and the next opening shows it all
+Private Sub MenuRefill(aNode As Variant[])
+
+  Dim aChild As Variant[]
+  Dim hMenu As Menu
+
+  For Each aChild In aNode[2]
+    hMenu = $cMenuItems[CStr(aChild[0])]
+    If Not hMenu Then Continue
+    If hMenu.Children.Count = 0 And If aChild[2].Count Then
+      MenuFill(hMenu, aChild)
+    Else
+      MenuRefill(aChild)
+    Endif
+  Next
+
+End
+
+'' A message's arguments as Gambas values. A list of bytes is [address, count]: good only while the message is
+Private Sub MessageArgs(pMsg As Pointer) As Variant[]
+
+  Dim aArgs As New Variant[]
+  Dim pIter As Pointer = Iter(0)
+
+  If dbus_message_iter_init(pMsg, pIter) = 0 Then Return aArgs
+  While dbus_message_iter_get_arg_type(pIter)
+    aArgs.Add(MessageValue(pIter, 1))
+    dbus_message_iter_next(pIter)
+  Wend
+  Return aArgs
+
+End
+
+Private Sub MessageValue(pIter As Pointer, iDepth As Integer) As Variant
+
+  Dim iType As Integer = dbus_message_iter_get_arg_type(pIter)
+  Dim pSub As Pointer
+  Dim cValues As Collection
+  Dim aValues As Variant[]
+  Dim sKey As String
+
+  Select Case Chr$(iType)
+    Case "a", "r", "v"
+      pSub = Iter(iDepth)
+      dbus_message_iter_recurse(pIter, pSub)
+      If Chr$(iType) = "v" Then Return MessageValue(pSub, iDepth + 1)
+      If Chr$(iType) = "a" Then
+        Select Case Chr$(dbus_message_iter_get_element_type(pIter))
+          Case "y"
+            Integer@($pTrayBox + 8) = 0
+            Pointer@($pTrayBox) = Null
+            dbus_message_iter_get_fixed_array(pSub, $pTrayBox, $pTrayBox + 8)
+            aValues = New Variant[]
+            aValues.Add(Pointer@($pTrayBox))
+            aValues.Add(Integer@($pTrayBox + 8))
+            Return aValues
+          Case "e"
+            cValues = New Collection
+            While dbus_message_iter_get_arg_type(pSub)
+              dbus_message_iter_recurse(pSub, Iter(iDepth + 1))
+              sKey = CStr(MessageValue(Iter(iDepth + 1), iDepth + 2))
+              dbus_message_iter_next(Iter(iDepth + 1))
+              If sKey Then cValues[sKey] = MessageValue(Iter(iDepth + 1), iDepth + 2)
+              dbus_message_iter_next(pSub)
+            Wend
+            Return cValues
+        End Select
+      Endif
+      aValues = New Variant[]
+      While dbus_message_iter_get_arg_type(pSub)
+        aValues.Add(MessageValue(pSub, iDepth + 1))
+        dbus_message_iter_next(pSub)
+      Wend
+      Return aValues
+  End Select
+  Long@($pTrayBox) = 0
+  dbus_message_iter_get_basic(pIter, $pTrayBox)
+  Select Case Chr$(iType)
+    Case "s", "o", "g"
+      Return CText(Pointer@($pTrayBox))
+    Case "b"
+      Return Integer@($pTrayBox) <> 0
+    Case "d"
+      Return Float@($pTrayBox)
+    Case "x", "t"
+      Return Long@($pTrayBox)
+    Case "n", "q"
+      Return CInt(Short@($pTrayBox))
+    Case "y"
+      Return CInt(Byte@($pTrayBox))
+  End Select
+  Return Integer@($pTrayBox)
+
+End
+
+'' Room for the message iterators, one for each depth, made when first needed and kept
+Private Sub Iter(iDepth As Integer) As Pointer
+
+  While $aIters.Count <= iDepth
+    $aIters.Add(Alloc(128))
+  Wend
+  Return $aIters[iDepth]
+
+End
+
+'' A C string copied into Gambas: String@ alone keeps pointing at memory that libdbus frees
+Private Sub CText(pText As Pointer) As String
+
+  Dim sText As String
+
+  If Not pText Then Return ""
+  sText = String@(pText)
+  Return Left$(sText & " ", Len(sText))
+
+End
+
+Private Sub AppendText(pIter As Pointer, sText As String)
+
+  Dim pText As Pointer = Alloc(sText & Chr$(0))
+
+  Pointer@($pTrayBox) = pText
+  dbus_message_iter_append_basic(pIter, Asc("s"), $pTrayBox)     ' libdbus copies it
+  Free(pText)
+
+End
+
+Private Sub OpenContainer(pIter As Pointer, sType As String, sInside As String, pSub As Pointer)
+
+  Dim pInside As Pointer
+
+  If sInside Then pInside = Alloc(sInside & Chr$(0))
+  dbus_message_iter_open_container(pIter, Asc(sType), pInside, pSub)
+  If pInside Then Free(pInside)
+
+End
+
+'' Out with what was sent, without waiting. Something may have come in at the same time: it is looked at soon
+Private Sub TrayFlush()
+
+  dbus_connection_read_write($pTrayBus, 0)
+  If dbus_connection_get_dispatch_status($pTrayBus) = 0 And If $hTrayDrain Then $hTrayDrain.Start()
+
+End
+
 '' The picture of a status icon: a file, or a theme icon from the status, device and panel folders. A symbolic icon
 '' is drawn in the colour of the text, as GTK does: as found it is grey, made for a light background
 Private Sub TrayIcon(sIcon As String) As Picture
 
   Dim sPath, sDir, sExt, sName As String
-  Dim hImage As Image
-  Dim iSize As Integer = $iIcon
-  Dim iColor, x, y As Integer
 
   If Not sIcon Then Return Null
   If $cTrayIcons.Exist(sIcon) Then Return $cTrayIcons[sIcon]
@@ -2134,25 +3121,24 @@ Private Sub TrayIcon(sIcon As String) As Picture
     Next
   Endif
 
-  If sPath Then
-    If sPath Like "*-symbolic.*" Then iSize = $iIcon - 4
-    Try hImage = Image.Load(sPath)
-    If hImage And If hImage.Width <> iSize Or hImage.Height <> iSize Then hImage = hImage.Stretch(iSize, iSize)
-    If hImage And If sPath Like "*-symbolic.*" Then
-      iColor = TextColor()
-      For y = 0 To hImage.Height - 1
-        For x = 0 To hImage.Width - 1
-          hImage[x, y] = Color.SetAlpha(iColor, Color.GetAlpha(hImage[x, y]))
-        Next
-      Next
-    Endif
-  Endif
-  If hImage Then
-    $cTrayIcons[sIcon] = hImage.Picture
-  Else
-    $cTrayIcons[sIcon] = Null
-  Endif
+  $cTrayIcons[sIcon] = TrayFile(sPath)
   Return $cTrayIcons[sIcon]
+
+End
+
+'' A picture file at the tray's size, Null when there is none
+Private Sub TrayFile(sPath As String) As Picture
+
+  Dim hImage As Image
+  Dim iSize As Integer = $iIcon
+
+  If Not sPath Or If Not Exist(sPath) Then Return Null
+  If sPath Like "*-symbolic.*" Then iSize = $iIcon - 4
+  Try hImage = Image.Load(sPath)
+  If Not hImage Then Return Null
+  If hImage.Width <> iSize Or If hImage.Height <> iSize Then hImage = hImage.Stretch(iSize, iSize)
+  If sPath Like "*-symbolic.*" Then hImage = Tinted(hImage, TextColor())
+  Return hImage.Picture
 
 End
 
@@ -4151,5 +5137,20 @@ Class PanelWatch
     MMain.Changed()
 
   End
+
+End Class
+
+'' A KDE or Ayatana tray icon handed to the panel
+Class PanelItem
+
+  Public App As String                                  ' its program's name on the bus
+  Public Path As String                                 ' the icon's object there
+  Public Menu As String                                 ' its menu's object, "" for none
+  Public IsMenu As Boolean                              ' it only has a menu: a left click opens it too
+  Public Button As ToolButton
+  Public Asking As Boolean                              ' asked for its properties, no answer yet
+  Public Again As Boolean                               ' it changed meanwhile: ask once more
+  Public Tries As Integer                               ' questions answered by an error
+  Public Clicked As Float                               ' the last left click (Timer): a late answer opens no menu
 
 End Class
