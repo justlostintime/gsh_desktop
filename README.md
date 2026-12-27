@@ -9,7 +9,7 @@ was, on mate-session, with none of them. Each starts only its own programs: the 
 (`XDG_CURRENT_DESKTOP`), and every startup entry says which desktops it is for (OnlyShowIn), so install.sh changes
 nothing of MATE's. MATE's settings (theme, keys, mouse, screens) are shared by the two.
 
-Needs [gsh](https://github.com/justlostintime/gsh) 1.8.5 (revision 16 or later) with the shmmem library,
+Needs [gsh](https://github.com/justlostintime/gsh) 1.8.5 (revision 24 or later) with the shmmem library,
 Gambas 3.22 or later with gb.gtk3, gb.desktop, gb.desktop.x11 and gb.dbus, libxcb, xrandr (x11-xserver-utils), and
 an X11 session (Wayland is refused). The compositor is picom (`sudo apt install picom mesa-utils`).
 
@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.28). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.29). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
@@ -456,7 +456,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
 - `build-deb.sh [version]` - builds the Debian package `gsh-desktop_<version>_all.deb` (the version: the argument,
   else the file `VERSION`, now 0.1.2): the programs in `/usr/bin`, gsh Settings' pages and desksettings' plugins in
   `/usr/share/gsh-desktop`, the startup entries in `/etc/xdg/autostart` (each `OnlyShowIn=GSH`), the menu entries,
-  the login screen's choice and its gsh logo, the icon and the portal settings. It depends on gsh (1.8.5 or later,
+  the login screen's choice and its gsh logo, the icon and the portal settings. It depends on gsh (1.8.5-24 or later,
   its PPA), Gambas 3.22 or later and the components the desktop uses, the tools it runs (xrandr, xinput, dconf,
   gsettings, pactl, nmcli, udisksctl, glxinfo, picom, xsecurelock...) and MATE's settings schemas (the desktop keeps
   its settings in MATE's keys: mate-desktop-common, marco-common, mate-settings-daemon-common,
