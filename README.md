@@ -273,6 +273,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   - `clock` - hands or digits, seconds, date, 12 or 24 hours, dark or light, its plate as see-through as you like.
   - `shrimp` - the logo's shrimp swims along the bottom or all over the desktop, blows bubbles and shoots away backwards
     from the pointer; after three flights it is tired for five seconds and can be caught (its menu, dragging). It can make bubble noises too (off at first).
+    When its screen goes off it swims on another, and goes home once that screen is back (not with Swim across all
+    screens). It rests while nobody can see it: the screens off or locked, or windows over its whole screen.
   - `system-monitor` - round dials to go with the clock: processor, memory, network and disks, each of which can be
     left out; the numbers come from `/proc`, nothing is written to a disk.
   - `temperatures-and-drives` - round dials of how hot the processor and the graphics card are, and one for each drive:

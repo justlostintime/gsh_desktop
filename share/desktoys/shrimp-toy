@@ -66,7 +66,9 @@ Private $fRest As Float                                 ' seconds of resting lef
 Private $fLast As Float
 Private $bHeld As Boolean
 Private $aBubbles As New Float[][]                      ' x, y, radius in the drawing's box
-Private $hPicture As Image                              ' what it looks like now (Draw)
+Private $hPicture As Image                              ' what it looks like now, without its bubbles (Draw)
+Private $iDrawn As Integer                              ' the way it faces in that picture, 0: to be drawn anew
+Private $bOdd As Boolean                                ' this step's picture is the last one's again (Tick)
 
 Public Sub Start(hHost As Object)
 
@@ -84,6 +86,7 @@ Public Sub Changed()
   $iSize = Max(60, Min(400, $hHost.Setting("Size")))
   $sWhere = $hHost.Setting("Where")
   $bAcross = $hHost.Setting("Across")
+  $hHost.Everywhere($bAcross)
   $bDodge = $hHost.Setting("Dodge")
   $bBubbles = $hHost.Setting("Bubbles")
   $bNoise = $hHost.Setting("Noise")
@@ -97,9 +100,19 @@ Public Sub Changed()
     Case Else
       $fCruise = 75
   End Select
+  $iDrawn = 0
   $hHost.Resize($iSize, High())
   If $fX >= 0 Then NewPlace()
   $hHost.Redraw()
+
+End
+
+'' It was put elsewhere: its screen went off, or is back. On from there
+Public Sub Moved()
+
+  $fX = -1
+  $fFlee = 0
+  $hHost.Every(SwimMs)
 
 End
 
@@ -232,6 +245,7 @@ Public Sub Tick()
   If $hHost.Dragged() Then                              ' held: it paddles, but stays in the hand
     $bHeld = True
     $fPhase += fPast * 14
+    $iDrawn = 0
     $hHost.Redraw()
     Return
   Endif
@@ -252,6 +266,8 @@ Public Sub Tick()
   Endif
   Bubble(fPast)
   KeepIn()
+  $bOdd = Not $bOdd And $fRest <= 0 And $fFlee <= 0
+  If Not $bOdd Then $iDrawn = 0
   $hHost.MoveTo(CInt($fX), CInt($fY))
   $hHost.Redraw()
 
@@ -393,7 +409,15 @@ Private Sub KeepIn()
   Endif
   $fX = Max(aRoom[0], Min($fX, aRoom[0] + aRoom[2] - $iSize))
   $fY = Max(aRoom[1], Min($fY, aRoom[1] + aRoom[3] - High()))
-  If $aWay.Count Then NewPlace()                        ' the way is closed: that screen went off
+  If $aWay.Count Or If Outside(aRoom) Then NewPlace()   ' the way is closed: that screen went off
+
+End
+
+'' It is on its way to where this screen does not reach: it would stay at the edge
+Private Sub Outside(aRoom As Integer[]) As Boolean
+
+  If $fToX < aRoom[0] - Near Or If $fToX > aRoom[0] + aRoom[2] - $iSize + Near Then Return True
+  Return $fToY < aRoom[1] - Near Or $fToY > aRoom[1] + aRoom[3] - High() + Near
 
 End
 
@@ -516,39 +540,51 @@ End
 ' ---------------------------------------------------------------- drawing
 
 '' Drawn in a picture of its own, then shown whole: drawn straight in the window, each of its 60 or so smooth shapes is
-'' work for the X server, 25 times a second (it took most of a processor core)
+'' work for the X server, 25 times a second (it took most of a processor core). It moves that often, but its picture is
+'' made for every second step only as it swims; its bubbles are few, and drawn at each step, or they would tremble
 Public Sub Draw(iW As Integer, iH As Integer)
 
   If iW < 1 Or If iH < 1 Then Return
   If IsNull($hPicture) Or If $hPicture.Width <> iW Or If $hPicture.Height <> iH Then
     $hPicture = New Image(iW, iH, Color.Transparent)
-  Else
-    $hPicture.Fill(Color.Transparent)
+    $iDrawn = 0
   Endif
-  Paint.Begin($hPicture)
-  DrawShrimp(iW, iH)
-  Paint.End()
+  If $iDrawn <> $iFacing Then
+    $hPicture.Fill(Color.Transparent)
+    Paint.Begin($hPicture)
+    Turned(iW, iH)
+    DrawShrimp()
+    Paint.End()
+    $iDrawn = $iFacing
+  Endif
   Paint.DrawImage($hPicture, 0, 0)
+  If $aBubbles.Count = 0 Then Return
+  Turned(iW, iH)
+  DrawBubbles()
 
 End
 
-Private Sub DrawShrimp(iW As Integer, iH As Integer)
+'' Draw in its box from now on, the way it faces
+Private Sub Turned(iW As Integer, iH As Integer)
+
+  Paint.Antialias = True
+  Paint.Scale(iW / UnitW, iH / UnitH)
+  If $iFacing > 0 Then Return
+  Paint.Translate(UnitW, 0)
+  Paint.Scale(-1, 1)
+
+End
+
+Private Sub DrawShrimp()
 
   Dim aX As New Float[]
   Dim aY As New Float[]
   Dim aA As New Float[]
   Dim fA, fX, fY As Float
   Dim i, iSide As Integer
-  Dim aB As Float[]
 
-  Paint.Antialias = True
   Paint.LineCap = Paint.LineCapRound
   Paint.LineJoin = Paint.LineJoinRound
-  Paint.Scale(iW / UnitW, iH / UnitH)
-  If $iFacing < 0 Then
-    Paint.Translate(UnitW, 0)
-    Paint.Scale(-1, 1)
-  Endif
 
   ' the body's rings from the head back, each turned a little further down than the one before
   fX = 122
@@ -579,6 +615,12 @@ Private Sub DrawShrimp(iW As Integer, iH As Integer)
   Leg(138, 104, 18, 50 + 14 * Sin($fPhase * 0.7 + 1))
   Claw(148, 101, 22 + 6 * Sin($fPhase * 0.4))
   Head()
+
+End
+
+Private Sub DrawBubbles()
+
+  Dim aB As Float[]
 
   For Each aB In $aBubbles
     Paint.Ellipse(aB[0] - aB[2], aB[1] - aB[2], aB[2] * 2, aB[2] * 2)

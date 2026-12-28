@@ -31,6 +31,7 @@
 '''   Public Sub Stop()                     it is taken off the desktop, or starts again (another colour mode)
 '''   Public Sub Click()                    it was clicked, not dragged
 '''   Public Sub Answer(sText As String)    what a command it asked for said (hHost.Run)
+'''   Public Sub Moved()                    (one that moves about) it was put elsewhere: its place is hHost.X, hHost.Y
 '''
 ''' Its first line, '' <name>: <what it is>, is what the Settings page says of it. Its settings are lines in its header,
 ''' read as text (by this program and the Settings page), so nothing of a toy runs before it is installed:
@@ -50,7 +51,10 @@
 ''' A toy that moves about by itself also has X, Y (its
 ''' window's place), MoveTo(x, y), Room() (its screen without the panels: x, y, w, h), Pointer() (x, y), Dragged() (you
 ''' hold it: it must not move), and Rooms() (every screen's room, an Object[] of what Room() returns, to swim from one
-''' to another). Its kept place is where you put it down last.
+''' to another). Its kept place is where you put it down last. The screen of that place is its home: when that went off
+''' and is back, the toy is put there again, unless it said Everywhere(True): it swims across all screens.
+''' Nobody sees it: such a toy gets no Tick while the screens are off or locked, or windows cover all of the screen it is
+''' on (Everywhere: all screens). Behind a window it goes on, to come out again, with fewer Ticks and not drawn.
 '''
 ''' Settings, ~/.gshdesktop/config/desktoys.conf: Toys/Installed (the toys, with commas), <toy>/<key>, <toy>/Place (x, y).
 ''' It is read again at the signal USR2 (the Settings page sends it).
@@ -72,6 +76,21 @@ Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
 Extern open_(sPath As String, iFlags As Integer) As Integer In "libc:6" Exec "open"
 Extern dup2(iFrom As Integer, iTo As Integer) As Integer In "libc:6"
 Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+
+Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
+Extern XCloseDisplay(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XConnectionNumber(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
+Extern XInternAtom(hDisplay As Pointer, sName As String, bOnlyIfExists As Integer) As Long In "libX11:6"
+Extern XSelectInput(hDisplay As Pointer, iWindow As Long, iMask As Long) As Integer In "libX11:6"
+Extern XPending(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XNextEvent(hDisplay As Pointer, pEvent As Pointer) As Integer In "libX11:6"
+Extern XGetWindowAttributes(hDisplay As Pointer, iWindow As Long, pAttributes As Pointer) As Integer In "libX11:6"
+Extern XQueryTree(hDisplay As Pointer, iWindow As Long, pRoot As Pointer, pParent As Pointer, pChildren As Pointer, pCount As Pointer) As Integer In "libX11:6"
+Extern XGetWindowProperty(hDisplay As Pointer, iWindow As Long, iProperty As Long, iOffset As Long, iLength As Long, bDelete As Integer, iReqType As Long, pType As Pointer, pFormat As Pointer, pCount As Pointer, pAfter As Pointer, pData As Pointer) As Integer In "libX11:6"
+Extern XFree(pData As Pointer) As Integer In "libX11:6"
+Extern DPMSQueryExtension(hDisplay As Pointer, pEvent As Pointer, pError As Pointer) As Integer In "libXext:6"
+Extern DPMSInfo(hDisplay As Pointer, pLevel As Pointer, pState As Pointer) As Integer In "libXext:6"
 
 Extern gdk_display_get_default() As Pointer In "libgdk-3:0"
 Extern gdk_x11_window_lookup_for_display(hDisplay As Pointer, iXid As Long) As Pointer In "libgdk-3:0"
@@ -102,6 +121,19 @@ Private $sPassed As String                              ' the colour mode the to
 ' a toy's process
 Private $hToy As Toy
 Private $iCount As Integer                              ' the seconds it has run
+
+' what covers a toy that moves about (WatchWindows)
+Private $pX As Pointer                                  ' an X connection of its own, for the windows' events
+Private $iRoot As Long
+Private $hX As File                                     ' its descriptor, watched
+Private $pEvent As Pointer
+Private $pAsk As Pointer                                ' room for the X server's answers
+Private $hCovers As Timer                               ' a moment after a window changed
+Private $cWindows As New Collection                     ' the windows known: id -> it can cover (a panel, a toy: not)
+Private $aCovers As New Integer[][]                     ' the opaque places of the windows: x, y, w, h
+Private $aSavers As New Integer[][]                     ' the screensaver's windows, one for each screen
+Private $bDark As Boolean                               ' the screens are off, or another console is shown (locked)
+
 Private $hEnd As Timer                                  ' ends it after a failure, once the event that failed is over
 
 Public Sub Main()
@@ -378,6 +410,11 @@ Private Sub FinishToy()
   If $hLook Then $hLook.Stop()
   If $hToy Then $hToy.Finish()
   $hToy = Null
+  If $hCovers Then $hCovers.Stop()
+  If $hX Then Close $hX
+  $hX = Null
+  If $pX Then XCloseDisplay($pX)
+  $pX = Null
   Detach()
 
 End
@@ -388,8 +425,278 @@ Public Sub Look_Timer()
   Inc $iCount
   If Attach() Then Try Shm[ShmName("count", $sToy)] = $iCount
   Themed(Mode())
+  If $pX Then LookAtScreens()
   If $iCount Mod 3 Then Return
   If $hToy Then $hToy.KeepOnScreen()
+
+End
+
+' ---------------------------------------------------------------- what covers a toy that moves about
+
+'' Begin to follow the windows, for the first toy that moves by itself. Nothing is asked of the X server until a window
+'' opens, closes, moves or is hidden, and once a second whether the screens are on
+Public Sub WatchWindows()
+
+  If $pX Then Return
+  $pX = XOpenDisplay(Null)
+  If $pX = Null Then Return
+  $iRoot = XDefaultRootWindow($pX)
+  $pEvent = Alloc(192)
+  $pAsk = Alloc(192)
+  $hCovers = New Timer As "Covers"
+  $hCovers.Delay = 100
+  XSelectInput($pX, $iRoot, &H400000)                   ' PropertyChangeMask: the window manager's list of windows
+  FindCovers()
+  LookAtScreens()
+  $hX = Open "." & CStr(XConnectionNumber($pX)) For Read Watch
+  WindowEvents()
+
+End
+
+Public Sub File_Read()
+
+  WindowEvents()
+
+Catch
+  Problem($sToy & ": the windows: " & Error.Text & " (" & Error.Where & ")")
+
+End
+
+Private Sub WindowEvents()
+
+  Dim bNew As Boolean
+
+  While XPending($pX) > 0
+    XNextEvent($pX, $pEvent)
+    If Int@($pEvent) <> 28 Then                         ' a window moved, was hidden, shown or closed
+      bNew = True
+    Else If Long@($pEvent + 40) = Atom("_NET_CLIENT_LIST_STACKING") Then
+      bNew = True
+    Endif
+  Wend
+  If bNew And If Not $hCovers.Enabled Then $hCovers.Start()
+
+End
+
+Public Sub Covers_Timer()
+
+  $hCovers.Stop()
+  FindCovers()
+  WindowEvents()                                        ' what came while it asked is read already: no signal for it
+
+Catch
+  $aCovers.Clear()                                      ' rather draw what nobody sees
+  Problem($sToy & ": the windows: " & Error.Text & " (" & Error.Where & ")")
+
+End
+
+Private Sub Atom(sName As String) As Long
+
+  Static cAtoms As New Collection
+
+  If Not cAtoms.Exist(sName) Then cAtoms[sName] = XInternAtom($pX, sName, 0)
+  Return cAtoms[sName]
+
+End
+
+'' The numbers in a window's property, none: it has not got it
+Private Sub Numbers(iWin As Long, sProperty As String) As Long[]
+
+  Dim aNumbers As New Long[]
+  Dim pData As Pointer
+  Dim i As Integer
+
+  Pointer@($pAsk + 32) = Null
+  If XGetWindowProperty($pX, iWin, Atom(sProperty), 0, 4096, 0, 0, $pAsk, $pAsk + 8, $pAsk + 16, $pAsk + 24, $pAsk + 32) Then Return aNumbers
+  pData = Pointer@($pAsk + 32)
+  If pData = Null Then Return aNumbers
+  If Int@($pAsk + 8) = 32 Then
+    For i = 0 To Int@($pAsk + 16) - 1
+      aNumbers.Add(Long@(pData + i * 8))
+    Next
+  Endif
+  XFree(pData)
+  Return aNumbers
+
+End
+
+'' A window's children, the lowest first; its parent comes first of all
+Private Sub Family(iWin As Long) As Long[]
+
+  Dim aFamily As New Long[]
+  Dim pChildren As Pointer
+  Dim i As Integer
+
+  If XQueryTree($pX, iWin, $pAsk, $pAsk + 8, $pAsk + 16, $pAsk + 24) = 0 Then Return aFamily
+  aFamily.Add(Long@($pAsk + 8))
+  pChildren = Pointer@($pAsk + 16)
+  If pChildren = Null Then Return aFamily
+  For i = 0 To Int@($pAsk + 24) - 1
+    aFamily.Add(Long@(pChildren + i * 8))
+  Next
+  XFree(pChildren)
+  Return aFamily
+
+End
+
+'' Where the programs' windows let nothing through: all of a window in a frame, and of others the part they say is opaque
+Private Sub FindCovers()
+
+  Dim aIds, aFamily, aPart As Long[]
+  Dim aCovers As New Integer[][]
+  Dim iWin, iTop As Long
+  Dim i, iX, iY As Integer
+  Dim sId As String
+  Dim cNow As New Collection
+
+  aIds = Numbers($iRoot, "_NET_CLIENT_LIST_STACKING")
+  For Each iWin In aIds
+    sId = CStr(iWin)
+    If Not $cWindows.Exist(sId) Then $cWindows[sId] = CanCover(iWin)
+    cNow[sId] = $cWindows[sId]
+    If Not cNow[sId] Then Continue
+    If Numbers(iWin, "_NET_WM_STATE").Exist(Atom("_NET_WM_STATE_BELOW")) Then Continue   ' as low as the toys
+    iTop = iWin
+    For i = 1 To 10                                     ' its frame, the child of the root window
+      aFamily = Family(iTop)
+      If aFamily.Count = 0 Then Break
+      If aFamily[0] = $iRoot Then Break
+      iTop = aFamily[0]
+    Next
+    If aFamily.Count = 0 Then Continue                  ' closed meanwhile
+    If SeeThrough(iWin) Or If SeeThrough(iTop) Then Continue
+    If XGetWindowAttributes($pX, iTop, $pAsk) = 0 Then Continue
+    If Int@($pAsk + 92) <> 2 Then Continue              ' not shown
+    iX = Int@($pAsk)
+    iY = Int@($pAsk + 4)
+    If Int@($pAsk + 20) < 32 Then
+      aCovers.Add([iX, iY, Int@($pAsk + 8), Int@($pAsk + 12)])
+    Else If iTop = iWin Then
+      aPart = Numbers(iWin, "_NET_WM_OPAQUE_REGION")
+      For i = 0 To aPart.Count - 4 Step 4
+        aCovers.Add([iX + aPart[i], iY + aPart[i + 1], CInt(aPart[i + 2]), CInt(aPart[i + 3])])
+      Next
+    Endif
+  Next
+  $cWindows = cNow
+  $aCovers = aCovers
+
+End
+
+'' A window seen the first time: a panel, a toy or the desktop covers nothing (and a toy that moves would keep us busy);
+'' of any other its changes are told from now on
+Private Sub CanCover(iWin As Long) As Boolean
+
+  Dim aTypes As Long[] = Numbers(iWin, "_NET_WM_WINDOW_TYPE")
+
+  If aTypes.Exist(Atom("_NET_WM_WINDOW_TYPE_DOCK")) Then Return False
+  If aTypes.Exist(Atom("_NET_WM_WINDOW_TYPE_DESKTOP")) Then Return False
+  XSelectInput($pX, iWin, &H20000)                      ' StructureNotifyMask
+  Return True
+
+End
+
+'' It is shown less than solid
+Private Sub SeeThrough(iWin As Long) As Boolean
+
+  Dim aOpacity As Long[] = Numbers(iWin, "_NET_WM_WINDOW_OPACITY")
+
+  If aOpacity.Count = 0 Then Return False
+  Return (aOpacity[0] And &HFFFFFFFF&) < &HFFFFFFFF&
+
+End
+
+'' Once a second: whether the screens are off, or another console is shown (LightDM's login screen locks so), and the
+'' screensaver's windows: they are not in the window manager's list, but above all the others
+Private Sub LookAtScreens()
+
+  Dim aFamily As Long[]
+  Dim aSavers As New Integer[][]
+  Dim aOne As Integer[]
+  Dim hScreen As Screen
+  Dim sConsole As String
+  Dim i As Integer
+  Dim bDark As Boolean
+
+  If DPMSQueryExtension($pX, $pAsk, $pAsk + 8) Then
+    If DPMSInfo($pX, $pAsk, $pAsk + 8) Then bDark = Byte@($pAsk + 8) <> 0 And Short@($pAsk) <> 0
+  Endif
+  If Env["XDG_VTNR"] And If Env["XDG_SEAT"] = "seat0" Then
+    Try sConsole = Trim(File.Load("/sys/class/tty/tty0/active"))
+    If sConsole And If sConsole <> "tty" & Env["XDG_VTNR"] Then bDark = True
+  Endif
+  $bDark = bDark
+  If bDark Then Return
+
+  aFamily = Family($iRoot)
+  For i = aFamily.Max DownTo Max(1, aFamily.Max - 11)
+    If XGetWindowAttributes($pX, aFamily[i], $pAsk) = 0 Then Continue
+    If Int@($pAsk + 92) <> 2 Or If Int@($pAsk + 120) = 0 Or If Int@($pAsk + 20) >= 32 Or If Int@($pAsk + 40) <> 1 Then Continue
+    aOne = [Int@($pAsk), Int@($pAsk + 4), Int@($pAsk + 8), Int@($pAsk + 12)]
+    For Each hScreen In Screens
+      If aOne[0] > hScreen.X Or If aOne[1] > hScreen.Y Then Continue
+      If aOne[0] + aOne[2] < hScreen.X + hScreen.Width Or If aOne[1] + aOne[3] < hScreen.Y + hScreen.Height Then Continue
+      aSavers.Add(aOne)
+      Break
+    Next
+  Next
+  $aSavers = aSavers
+
+Catch
+  $bDark = False
+  $aSavers.Clear()
+
+End
+
+Public Sub ScreensOff() As Boolean
+
+  Return $bDark
+
+End
+
+'' Whether windows cover all of this place
+Public Sub Covered(iX As Integer, iY As Integer, iW As Integer, iH As Integer) As Boolean
+
+  Dim aLeft As New Integer[][]
+  Dim aCover As Integer[]
+
+  aLeft.Add([iX, iY, iX + iW, iY + iH])                 ' what is still seen of it: x, y, and the ends
+  For Each aCover In $aSavers
+    aLeft = Without(aLeft, aCover)
+    If aLeft.Count = 0 Then Return True
+  Next
+  For Each aCover In $aCovers
+    aLeft = Without(aLeft, aCover)
+    If aLeft.Count = 0 Then Return True
+  Next
+  Return False
+
+End
+
+'' The places less what one window covers of them
+Private Sub Without(aLeft As Integer[][], aCover As Integer[]) As Integer[][]
+
+  Dim aRest As New Integer[][]
+  Dim aOne As Integer[]
+  Dim iX As Integer = aCover[0]
+  Dim iY As Integer = aCover[1]
+  Dim iToX As Integer = aCover[0] + aCover[2]
+  Dim iToY As Integer = aCover[1] + aCover[3]
+  Dim iTop, iEnd As Integer
+
+  For Each aOne In aLeft
+    If iX >= aOne[2] Or If iToX <= aOne[0] Or If iY >= aOne[3] Or If iToY <= aOne[1] Then
+      aRest.Add(aOne)
+      Continue
+    Endif
+    iTop = Max(iY, aOne[1])
+    iEnd = Min(iToY, aOne[3])
+    If iY > aOne[1] Then aRest.Add([aOne[0], aOne[1], aOne[2], iY])
+    If iToY < aOne[3] Then aRest.Add([aOne[0], iToY, aOne[2], aOne[3]])
+    If iX > aOne[0] Then aRest.Add([aOne[0], iTop, iX, iEnd])
+    If iToX < aOne[2] Then aRest.Add([iToX, iTop, aOne[2], iEnd])
+  Next
+  Return aRest
 
 End
 
@@ -1030,6 +1337,8 @@ Class Toy
   Private $bGrew As Boolean                             ' larger than when it was put in its place
   Private $sAt As String                                ' its place and size as the others know them
   Private $bRoams As Boolean                            ' it moves itself (MoveTo)
+  Private $bEverywhere As Boolean                       ' it swims across all screens
+  Private $bHidden As Boolean                           ' (one that moves itself) behind a window: not drawn
   Private $aRooms As New Integer[][]                    ' the screens without their panels (Look)
   Private $fLooked As Float                             ' when that was
 
@@ -1083,6 +1392,8 @@ Class Toy
         $hObject.Click()
       Case "Answer"
         $hObject.Answer($sRun)
+      Case "Moved"
+        $hObject.Moved()
     End Select
   Catch
     $bFailed = True
@@ -1171,6 +1482,7 @@ Class Toy
   End
 
   Public Sub Redraw()
+    If $bHidden Then Return
     If $hArea Then $hArea.Refresh()
   End
 
@@ -1184,12 +1496,20 @@ Class Toy
 
   '' Move the toy, by itself
   Public Sub MoveTo(iX As Integer, iY As Integer)
-    $bRoams = True
+    If Not $bRoams Then
+      $bRoams = True
+      MMain.WatchWindows()
+    Endif
     If $aGrab Then Return
     If iX <> $hWin.X Or iY <> $hWin.Y Then $hWin.Move(iX, iY)
   End
 
-  '' The screen its middle is on (else the primary one), without the panels: x, y, width, height
+  '' (One that moves itself) whether it swims across all screens, or has a home: the screen of its place
+  Public Sub Everywhere(bAll As Boolean)
+    $bEverywhere = bAll
+  End
+
+  '' The screen its middle is on (else the first one), without the panels: x, y, width, height
   Public Function Room() As Integer[]
     Dim iScreen As Integer = Max(0, ItsNumber())
     Look()
@@ -1246,14 +1566,47 @@ Class Toy
 
   Private Sub Beat()
     Dim iNow As Integer = CInt(Frac(CFloat(Now)) * 86400000)
-    $hTick.Delay = Max(5, $iEvery - iNow Mod $iEvery + 2)
+    Dim iEvery As Integer = $iEvery
+    If $bHidden Then iEvery = Max(120, iEvery)
+    $hTick.Delay = Max(5, iEvery - iNow Mod iEvery + 2)
     $hTick.Start()
   End
 
   Public Sub Tick_Timer()
     $hTick.Stop()
+    If $bRoams And If Unseen() Then
+      $hTick.Delay = 250                                ' no Tick: only look again if it can be seen
+      $hTick.Start()
+      Return
+    Endif
     Ask("Tick")
     If $iEvery > 0 And Not $bFailed Then Beat()
+  End
+
+  '' Nobody can see a toy that moves itself, nor would by its moving. Behind a window ($bHidden) it may come out
+  Private Function Unseen() As Boolean
+    Dim aRoom As Integer[]
+    Dim bBefore As Boolean = $bHidden
+    If $aGrab Then
+      $bHidden = False
+      Return False
+    Endif
+    $bHidden = MMain.ScreensOff()
+    If $bHidden Then Return True
+    $bHidden = MMain.Covered($hWin.X - 20, $hWin.Y - 20, $hWin.Width + 40, $hWin.Height + 40)
+    If Not $bHidden Then
+      If bBefore Then Redraw()
+      Return False
+    Endif
+    If Not $bEverywhere Then
+      aRoom = Room()
+      Return MMain.Covered(aRoom[0], aRoom[1], aRoom[2], aRoom[3])
+    Endif
+    Look()
+    For Each aRoom In $aRooms
+      If Not MMain.Covered(aRoom[0], aRoom[1], aRoom[2], aRoom[3]) Then Return False
+    Next
+    Return True
   End
 
   Public Sub Area_Draw()
@@ -1295,9 +1648,11 @@ Class Toy
 
   '' That screen's number, -1: its middle is on none
   Private Function ItsNumber() As Integer
+    Return NumberAt($hWin.X + $hWin.Width \ 2, $hWin.Y + $hWin.Height \ 2)
+  End
+
+  Private Function NumberAt(iX As Integer, iY As Integer) As Integer
     Dim i As Integer
-    Dim iX As Integer = $hWin.X + $hWin.Width \ 2
-    Dim iY As Integer = $hWin.Y + $hWin.Height \ 2
     For i = 0 To Screens.Count - 1
       With Screens[i]
         If iX >= .X And iX < .X + .Width And iY >= .Y And iY < .Y + .Height Then Return i
@@ -1310,11 +1665,31 @@ Class Toy
     Return Not IsNull(ItsScreen())
   End
 
-  '' Its screen is gone: to the corner; when the screen is back, back to its place
+  '' Its screen is gone: to the corner; when the screen is back, back to its place (one that swims across all screens
+  '' stays where it is)
   Public Sub KeepOnScreen()
     If $aGrab Or If Not $hWin Then Return
-    If Not $bRoams Or If Not OnScreen() Then Place()
+    If Not $bRoams Then
+      Place()
+    Else If Not OnScreen() Or If Away() Then
+      Place()
+      Ask("Moved")
+    Endif
     TellPlace()
+  End
+
+  '' A toy that moves itself is on another screen than its place, and that screen is there
+  Private Function Away() As Boolean
+    Dim aPlace As Integer[]
+    Dim iHome As Integer
+    Dim vPlace As Variant
+    If $bEverywhere Then Return False
+    vPlace = MMain.Setting(Name & "/Place", Null)
+    If IsNull(vPlace) Then Return False
+    Try aPlace = Split(vPlace, ",")
+    If Not aPlace Or If aPlace.Count <> 2 Then Return False
+    iHome = NumberAt(aPlace[0] + $hWin.Width \ 2, aPlace[1] + $hWin.Height \ 2)
+    Return iHome >= 0 And iHome <> ItsNumber()
   End
 
   Public Sub Area_MouseDown()
