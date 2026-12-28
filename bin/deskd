@@ -57,8 +57,8 @@
 ''' The keeper: deskd starts the desktop's programs again when one ends without being stopped: deskicons, deskpanel,
 ''' deskmenu, desklaunch, deskscreen, desksettings, deskpolkit, desknotify and desktoys (Keep/Programs in config/desktop.conf).
 ''' Each keeps a pid file in $XDG_RUNTIME_DIR; -q, or a signal, removes it. A program seen running whose pid file is
-''' still there with its process gone has crashed or was killed: started again (env -C $HOME, setsid), with deskd's
-''' environment, the session's. Three times in a minute and deskd gives up on it, with a notification, until it runs
+''' still there with its process gone has crashed or was killed, and so has one with a pid file from after deskd's start
+''' that ended before deskd saw it: started again (env -C $HOME, setsid), with deskd's environment, the session's. Three times in a minute and deskd gives up on it, with a notification, until it runs
 ''' again. Every restart is in the log; what the program printed as it died is there too (its output goes to the log).
 ''' The panel does the same for deskd.
 '''
@@ -148,6 +148,7 @@ Private $aMonitors As New Process[]                     ' gsettings monitor: tel
 
 ' The keeper
 Private $hKeep As Timer
+Private $dKeepSince As Date                             ' deskd's start: a pid file from after it is of a program started since
 Private $cKeepSeen As New Collection                    ' program -> its pid last seen running, or "start:<Timer>:<dead pid>" being started
 Private $cKeepTimes As New Collection                   ' program -> Float[] the times it was started again
 Private $cKeepGaveUp As New Collection                  ' program -> the pid it died with when deskd gave up
@@ -243,6 +244,7 @@ Public Sub Main()
   $hTheme.Delay = 100
   Monitor("org.mate.interface")                         ' the GTK theme MATE gives applications
   Monitor("org.gnome.desktop.interface")                ' color-scheme, which the desktop portal reports
+  $dKeepSince = Now
   $hKeep = New Timer As "Keep"
   $hKeep.Delay = KeepDelay
   $hKeep.Start()
@@ -646,7 +648,7 @@ End
 Private Sub Fire(sEvent As String, aArgs As String[], Optional sWindow As String, Optional sTitle As String)
 
   Dim sLine As String = sEvent & " " & aArgs[0]
-  Dim aAny As String[]
+  Dim aAny, aEnv As String[]
 
   Shm["deskevent"] = sLine
   If $bVerbose Then
@@ -654,19 +656,16 @@ Private Sub Fire(sEvent As String, aArgs As String[], Optional sWindow As String
     Note(sLine)
   Endif
 
-  Env["DESK_EVENT"] = sEvent
-  Env["DESK_WINDOW"] = sWindow
-  Env["DESK_TITLE"] = sTitle
-  Env["DESK_WORKSPACE"] = CStr($iCurrent)
-  Env["DESK_THEME"] = $sTheme
-  RunHandler(sEvent, aArgs)
+  ' given to the handler alone: changing deskd's own environment can crash a thread of GTK reading it
+  aEnv = ["DESK_EVENT=" & sEvent, "DESK_WINDOW=" & sWindow, "DESK_TITLE=" & sTitle, "DESK_WORKSPACE=" & CStr($iCurrent), "DESK_THEME=" & $sTheme]
+  RunHandler(sEvent, aArgs, aEnv)
   aAny = aArgs.Copy()
   aAny.Add(sEvent, 0)
-  RunHandler("any", aAny)
+  RunHandler("any", aAny, aEnv)
 
 End
 
-Private Sub RunHandler(sName As String, aArgs As String[])
+Private Sub RunHandler(sName As String, aArgs As String[], aEnv As String[])
 
   Dim sFile As String = $sHandlers &/ sName
   Dim aCommand As String[]
@@ -675,20 +674,35 @@ Private Sub RunHandler(sName As String, aArgs As String[])
   If Stat(sFile).Type <> gb.File Or If Not Access(sFile, gb.Exec) Then Return
   aCommand = [sFile]
   aCommand.Insert(aArgs)
-  Try Exec aCommand                        ' not waited for: a slow handler does not hold up the desktop
+  Try Exec aCommand With aEnv              ' not waited for: a slow handler does not hold up the desktop
   If Error Then Problem("handler " & sFile & ": " & Error.Text)
 
 End
 
 '' The title as the window list shows it: the visible name, else the name, else the old WM_NAME property that
-'' programs such as xmessage set alone
+'' programs such as xmessage set alone. Not by hWin.VisibleName and hWin.Name: they take the first item of the property,
+'' and Gambas crashes there when one window has a list (UTF8_STRING) and another a plain text (STRING, as xdotool sets it)
 Private Sub Title(hWin As DesktopWindow) As String
 
-  Dim sTitle As String = hWin.VisibleName
+  Dim sTitle As String = TextProperty(hWin.Id, "_NET_WM_VISIBLE_NAME")
 
-  If Not sTitle Then sTitle = hWin.Name
-  If Not sTitle Then Try sTitle = X11.GetWindowProperty(hWin.Id, "WM_NAME")
+  If Not sTitle Then sTitle = TextProperty(hWin.Id, "_NET_WM_NAME")
+  If Not sTitle Then sTitle = TextProperty(hWin.Id, "WM_NAME")
   Return sTitle
+
+End
+
+'' A window's property as text, whichever way it was set; "" when it is not there or no text
+Private Sub TextProperty(iId As Integer, sName As String) As String
+
+  Dim vValue As Variant
+  Dim aText As String[]
+
+  Try vValue = X11.GetWindowProperty(iId, sName)
+  If TypeOf(vValue) = gb.String Then Return vValue
+  If TypeOf(vValue) = gb.Object Then Try aText = vValue
+  If aText And If aText.Count Then Return aText[0]
+  Return ""
 
 End
 
@@ -1018,6 +1032,18 @@ Private Sub KeepPid(sProgram As String) As String
 
 End
 
+'' When a program's pid file was written; a date long ago when there is none
+Private Sub KeepFileTime(sProgram As String) As Date
+
+  Dim sDir As String = Env["XDG_RUNTIME_DIR"]
+  Dim dTime As Date = Date(2000, 1, 1)
+
+  If Not sDir Or If Not IsDir(sDir) Then sDir = "/tmp"
+  Try dTime = Stat(sDir &/ sProgram & "-" & $sSegment & ".pid").LastModified
+  Return dTime
+
+End
+
 '' Alive and that program: a pid can be given to another process after a while
 Private Sub KeepAlive(sProgram As String, sPid As String) As Boolean
 
@@ -1048,14 +1074,15 @@ Public Sub Keep_Timer()
       Endif
       Continue
     Endif
-    ' its pid file is there, its process gone: crashed or killed. Only one this deskd saw running (no old files)
+    ' its pid file is there, its process gone: crashed or killed. Only one this deskd saw running, or that was started
+    ' since deskd was and crashed before it looked (no old files)
     If CStr($cKeepSeen[sProgram]) Begins "start:" Then  ' started again: its new pid file comes in a few seconds
       aStart = Split($cKeepSeen[sProgram], ":")
       If sPid = aStart[2] Then                          ' the old pid still: not started yet
         If Timer - CFloat(aStart[1]) < 30 Then Continue
         Note(sProgram & " did not start: no new pid after 30 seconds")
       Endif                                             ' a new pid, dead already: it started and ended at once
-    Else If $cKeepSeen[sProgram] <> sPid Then
+    Else If $cKeepSeen[sProgram] <> sPid And If KeepFileTime(sProgram) < $dKeepSince Then
       Continue
     Endif
     If $cKeepGaveUp.Exist(sProgram) Then Continue
