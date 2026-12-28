@@ -182,6 +182,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   the MATE theme is), `light`, or `system` (the desktop theme as it is). desklist runs with
   `GTK_THEME=Adwaita:dark` or `Adwaita`, so its menus and scroll bars follow too; when the mode changes it starts
   again in the same process with the new colours (GTK reads `GTK_THEME` only when it starts).
+  In system mode another theme starts the programs again in the same way; in dark and light mode they do not use the
+  theme. Another icon theme (Settings, Appearance) is taken over in every mode, without a start: deskd publishes its
+  name (`deskicontheme`), the panel, desktop icons, menu, launcher and notifications read their icons again.
 - `bin/desklaunch` - the launcher: type part of a program's name, Enter starts it; a line that is no program runs
   as a command. Up/Down choose, Escape closes, a right click pins a program to the top or adds it to the desktop. With nothing typed it shows
   the pinned programs, then the most used, then all. It searches the applications MATE's menu shows, with icons from
@@ -513,8 +516,8 @@ The pid files of the running programs are in `$XDG_RUNTIME_DIR`, which is emptie
   `~/.gshdesktop/<user>desk.image`. gsh is not changed: desktop programs use the shmmem library through their own `Use` line.
 - deskd makes the segment (8 MB, 2000 variables) and loads the image when the segment does not exist yet. When it
   ends it frees its own variables (deskwindows, deskactive, deskactivetitle, deskworkspace, deskworkspaces,
-  desktheme, deskthemename, deskevent, deskpid) and saves the image, so only what other desktop programs keep there
-  lasts. The last program to leave removes the segment.
+  desktheme, deskthemename, deskthemecolours, deskicontheme, deskevent, deskpid) and saves the image, so
+  only what other desktop programs keep there lasts. The last program to leave removes the segment.
 - A desktop program written as a Gambas script reads it like this:
 
   ```

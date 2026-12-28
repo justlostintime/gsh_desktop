@@ -34,7 +34,10 @@
 '''   deskworkspace      the current workspace, from 0; deskworkspaces how many there are
 '''   desktheme          dark or light: the color-scheme the desktop portal reports (org.gnome.desktop.interface
 '''                      color-scheme) when it is set, else dark when MATE's GTK theme has dark in its name.
-'''                      deskthemename is that GTK theme. Everything of the gsh desktop follows desktheme
+'''                      deskthemename is that GTK theme: in system mode the desktop's programs start again
+'''                      when it changes
+'''   deskthemecolours   the colours of that theme, a line each as bin/deskcolors writes them: NAME #rrggbb
+'''   deskicontheme      the icon theme: the desktop's programs read their icons again when it changes
 '''   deskevent          the last event, "window_opened 0x03e00007" and so on
 '''   deskpid            the process id of deskd
 '''   deskstarting       the programs being started, a line each: launch id, name, icon (a tab between). A launcher (the
@@ -105,7 +108,7 @@ Private Const TitleDelay As Integer = 500                ' ms: at most two scans
                                                         ' terminal's busy spinner changes its title many times a second
 Private Const StartingTime As Integer = 20               ' s: a program that shows no window by then is no longer starting
 Private Const SettleDelay As Integer = 300              ' ms: a new window often gets its title just after it shows
-Private Const Variables As String = "deskwindows,deskactive,deskactivetitle,deskworkspace,deskworkspaces,desktheme,deskthemename,deskevent,deskpid,deskstarting"
+Private Const Variables As String = "deskwindows,deskactive,deskactivetitle,deskworkspace,deskworkspaces,desktheme,deskthemename,deskthemecolours,deskicontheme,deskevent,deskpid,deskstarting"
 
 Private $sSegment As String
 Private $sPidFile As String
@@ -144,6 +147,9 @@ Private $iWorkspaces As Integer = -1
 Private $iCurrent As Integer                            ' the workspace given to handlers
 Private $sTheme As String                               ' dark or light
 Private $sThemeName As String                           ' the GTK theme of MATE
+Private $sColoursOf As String                           ' the theme whose colours were asked for last
+Private $sColours As String                             ' what deskcolors wrote so far
+Private $hColours As Process
 Private $aMonitors As New Process[]                     ' gsettings monitor: tell us when the theme changes
 
 ' The keeper
@@ -401,6 +407,7 @@ Private Sub ReadTheme(bEvents As Boolean)
 
   Dim sScheme As String = GSetting("org.gnome.desktop.interface", "color-scheme")
   Dim sName As String = GSetting("org.mate.interface", "gtk-theme")
+  Dim sIcons As String = GSetting("org.mate.interface", "icon-theme")
   Dim sTheme As String
 
   If sScheme = "prefer-dark" Then
@@ -414,7 +421,9 @@ Private Sub ReadTheme(bEvents As Boolean)
   Endif
 
   Shm["desktheme"] = sTheme
-  Shm["deskthemename"] = sName
+  ' these two are followed: written only when they are other ones
+  If Not Shm.Exist("deskthemename") Or If Shm["deskthemename"] <> sName Then Shm["deskthemename"] = sName
+  If Not Shm.Exist("deskicontheme") Or If Shm["deskicontheme"] <> sIcons Then Shm["deskicontheme"] = sIcons
   If bEvents And If (sTheme <> $sTheme Or sName <> $sThemeName) Then
     $sTheme = sTheme
     $sThemeName = sName
@@ -422,8 +431,44 @@ Private Sub ReadTheme(bEvents As Boolean)
   Endif
   $sTheme = sTheme
   $sThemeName = sName
+  If sName <> $sColoursOf Then ReadColours(sName)
 
 End
+
+'' Ask deskcolors for the theme's colours, in the background: programs that run on under another theme need them, as
+'' gb.gtk3's Color keeps the colours of the start
+Private Sub ReadColours(sName As String)
+
+  Dim aCmd As String[] = ["deskcolors"]
+
+  $sColoursOf = sName
+  $sColours = ""
+  If sName And If Not Env["GTK_THEME"] Then aCmd = ["env", "GTK_THEME=" & sName, "deskcolors"]
+  If $hColours Then Try $hColours.Kill()
+  $hColours = Exec aCmd For Read As "Colours"
+
+Catch
+  Problem("cannot read the colours of the theme " & sName & ": " & Error.Text)
+
+End
+
+Public Sub Colours_Read()
+
+  Dim sPart As String
+
+  sPart = Read #Last, -4096
+  If Last = $hColours Then $sColours &= sPart
+
+End
+
+Public Sub Colours_Kill()
+
+  If Last <> $hColours Then Return                      ' of a theme before this one
+  $hColours = Null
+  If InStr($sColours, "BACKGROUND #") Then Shm["deskthemecolours"] = $sColours
+
+End
+
 
 '' A gsettings value without its quotes, "" when the schema or key does not exist
 Private Sub GSetting(sSchema As String, sKey As String) As String

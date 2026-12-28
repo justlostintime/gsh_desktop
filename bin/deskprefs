@@ -98,7 +98,7 @@ Public Sub Main()
   If Not Env["DISPLAY"] Then Fail("no X11 display, DISPLAY is not set")
 
   Attach()
-  Themed(Mode())
+  Themed(ModeTheme())
   File.Save($sPidFile, CStr(Application.Id) & "\n")
   Signal[Signal.SIGINT].Catch
   Signal[Signal.SIGTERM].Catch
@@ -481,7 +481,33 @@ Public Sub SetMode(sMode As String)
   If Not Split(Modes).Exist(sMode) Then Return
   Shm["deskmode"] = sMode
   If $hList.Index >= 0 Then $sAsked = $aNames[$hList.Index]
-  Themed(sMode)
+  Themed(ModeTheme())
+
+End
+
+'' Another desktop theme, set by the Appearance page: told to the desktop at once. In system mode every program starts
+'' again with it, this one too, at the same page
+Public Sub SetThemeName(sName As String)
+
+  If Not $bAttached Then Return
+  Shm["deskthemename"] = sName
+  If $hList.Index >= 0 Then $sAsked = $aNames[$hList.Index]
+  Themed(ModeTheme())
+
+End
+
+'' What this program is started for: the colour mode, in system mode with the desktop's theme (system:vimix-dark), so
+'' that another theme starts it again as another mode does. While deskd is away the theme stays what it was
+Private Sub ModeTheme() As String
+
+  Dim sMode As String = Mode()
+  Dim sTheme As String
+
+  If sMode <> "system" Then Return sMode
+  If $bAttached And If Shm.Exist("deskthemename") Then Try sTheme = Shm["deskthemename"]
+  If sTheme Then Return "system:" & sTheme
+  If Env["DESKPREFS_MODE"] Begins "system" Then Return Env["DESKPREFS_MODE"]
+  Return sMode
 
 End
 
@@ -500,6 +526,7 @@ Private Sub Themed(sMode As String)
     Case "light"
       $cNewEnv["GTK_THEME"] = "=Adwaita"
     Case Else
+      If Not sSystem And If sMode Begins "system:" Then sSystem = Mid(sMode, 8)
       $cNewEnv["GTK_THEME"] = "=" & sSystem
   End Select
   Restart()
@@ -1025,6 +1052,11 @@ Class PrefsHost
 
   Public Sub SetMode(sMode As String)
     MMain.SetMode(sMode)
+  End
+
+  '' Another desktop theme was set: the desktop's programs use it in system mode
+  Public Sub SetThemeName(sName As String)
+    MMain.SetThemeName(sName)
   End
 
   Public Sub Problem(sText As String)

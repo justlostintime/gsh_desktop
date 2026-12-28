@@ -617,10 +617,28 @@ Private Sub Reply(pIn As Pointer, sError As String, Optional sText As String)
 
 End
 
+'' Background, text and button colour of the desktop's theme as it is now, as deskd publishes them: Color has those of
+'' the theme this program was started under
+Private Sub ThemeColours() As Integer[]
+
+  Dim aColours As Integer[] = [Color.Background, Color.Foreground, Color.ButtonBackground]
+  Dim sText, sLine As String
+  Dim i As Integer
+
+  If $bAttached And If Shm.Exist("deskthemecolours") Then Try sText = Shm["deskthemecolours"]
+  For Each sLine In Split(sText, "\n", "", True)
+    i = Split("BACKGROUND,FOREGROUND,ACTIVE_BACKGROUND").Find(Split(sLine, " ")[0])
+    If i >= 0 Then aColours[i] = Val("&H" & Right(sLine, 6) & "&")
+  Next
+  Return aColours
+
+End
+
 '' Background, text, dim text, button, border, error text: from the desktop's colour mode
 Private Sub Colours() As Integer[]
 
   Dim sMode As String
+  Dim aTheme As Integer[]
 
   Attach()
   If $bAttached And If Shm.Exist("deskmode") Then Try sMode = Shm["deskmode"]
@@ -629,7 +647,8 @@ Private Sub Colours() As Integer[]
     Case "light"
       Return [&HF2F2F2, &H202020, &H555555, &HDCDCDC, &HB8B8B8, &HB00000]
     Case "system"
-      Return [Color.Background, Color.Foreground, Color.Merge(Color.Foreground, Color.Background, 0.35), Color.ButtonBackground, Color.Merge(Color.Foreground, Color.Background, 0.7), &HD03030]
+      aTheme = ThemeColours()
+      Return [aTheme[0], aTheme[1], Color.Merge(aTheme[1], aTheme[0], 0.35), aTheme[2], Color.Merge(aTheme[1], aTheme[0], 0.7), &HD03030]
     Case Else
       Return [&H2B2B2B, &HEEEEEE, &HAAAAAA, &H3C3C3C, &H555555, &HFF7070]
   End Select

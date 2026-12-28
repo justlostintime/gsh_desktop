@@ -79,6 +79,7 @@ Public Sub Build(hHost As Object)
   hRow = hHost.Row(hHost.Page, "Theme", LabelWidth)
   $hTheme = Combo(hRow, "Theme", "", "", "")
   Fill($hTheme, Themes("gtk-3.0"), hHost.Gs(Iface, "gtk-theme"))
+  hHost.Note(hHost.Page, "The gsh desktop's own windows use this theme only when their colour mode is: The programs' theme.")
   hRow = hHost.Row(hHost.Page, "Window frames", LabelWidth)
   $hFrames = Combo(hRow, "Frames", "", "", "")
   Fill($hFrames, Themes("metacity-1"), hHost.Gs(Marco, "theme"))
@@ -142,6 +143,7 @@ Public Sub Theme_Click()
 
   If $bFilling Then Return
   $hHost.GsSetString(Iface, "gtk-theme", $hTheme.Text)
+  $hHost.SetThemeName($hTheme.Text)                     ' in system mode this window starts again with it
 
 End
 

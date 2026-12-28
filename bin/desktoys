@@ -279,7 +279,7 @@ Public Sub ToyCommand(sName As String) As String[]
   Dim sValue As String
   Dim i As Integer
 
-  SetTheme(Mode())
+  SetTheme(ModeTheme())
   If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
   For i = 2 To Args.Count                               ' without our own arguments
     aArgs.Remove(aArgs.Max)
@@ -351,7 +351,7 @@ Private Sub BeToy()
   Dim sWhy As String
 
   Attach()
-  Themed(Mode())
+  Themed(ModeTheme())
   Signal[Signal.SIGINT].Catch
   Signal[Signal.SIGTERM].Catch
   Signal[Signal.SIGHUP].Catch
@@ -430,7 +430,7 @@ Public Sub Look_Timer()
 
   Inc $iCount
   If Attach() Then Try Shm[ShmName("count", $sToy)] = $iCount
-  Themed(Mode())
+  Themed(ModeTheme())
   If $pX Then LookAtScreens()
   If $iCount Mod 3 Then Return
   If $hToy Then $hToy.KeepOnScreen()
@@ -1047,10 +1047,10 @@ Private Sub ClearToys()
 
 End
 
-'' The desktop's colour mode, told to the toys when it is another one
+'' The desktop's colour mode, in system mode with its theme, told to the toys when it is another one
 Private Sub PassMode()
 
-  Dim sMode As String = Mode()
+  Dim sMode As String = ModeTheme()
 
   If sMode = $sPassed Then Return
   Try Shm[$sToys & "?deskmode"] = sMode
@@ -1061,13 +1061,37 @@ End
 '' The colour mode now: dark, light or system. A toy that was not told yet has the one it was started with
 Public Sub Mode() As String
 
-  Dim sMode As String
+  Return Split(ModeTheme(), ":")[0]
+
+End
+
+'' The same, in system mode with the desktop's theme (system:vimix-dark): another theme starts a toy again as another
+'' mode does. While deskd is away the theme stays what it was
+Private Sub ModeTheme() As String
+
+  Dim sMode, sTheme As String
 
   Attach()
   If $bAttached And If Shm.Exist("deskmode") Then Try sMode = Shm["deskmode"]
-  If Not Split(Modes).Exist(sMode) And If $sToy Then sMode = Env["DESKTOYS_MODE"]
-  If Not Split(Modes).Exist(sMode) Then sMode = "dark"
+  If $sToy Then
+    If Not KnownMode(sMode) Then sMode = Env["DESKTOYS_MODE"]
+  Else If sMode = "system" Then
+    If Shm.Exist("deskthemename") Then Try sTheme = Shm["deskthemename"]
+    If sTheme Then
+      sMode = "system:" & sTheme
+    Else If $sPassed Begins "system" Then
+      sMode = $sPassed
+    Endif
+  Endif
+  If Not KnownMode(sMode) Then sMode = "dark"
   Return sMode
+
+End
+
+Private Sub KnownMode(sMode As String) As Boolean
+
+  If Not sMode Then Return False
+  Return Split(Modes).Exist(Split(sMode, ":")[0])
 
 End
 
@@ -1092,6 +1116,8 @@ End
 '' The environment of a toy in that colour mode
 Private Sub SetTheme(sMode As String)
 
+  Dim sTheme As String
+
   $cNewEnv["DESKTOYS_SYSTEM_THEME"] = "=" & SystemTheme()
   $cNewEnv["DESKTOYS_MODE"] = "=" & sMode
   Select Case sMode
@@ -1100,7 +1126,9 @@ Private Sub SetTheme(sMode As String)
     Case "light"
       $cNewEnv["GTK_THEME"] = "=Adwaita"
     Case Else
-      $cNewEnv["GTK_THEME"] = "=" & SystemTheme()
+      sTheme = SystemTheme()
+      If Not sTheme And If sMode Begins "system:" Then sTheme = Mid(sMode, 8)
+      $cNewEnv["GTK_THEME"] = "=" & sTheme
   End Select
 
 End

@@ -169,7 +169,7 @@ Public Sub Main()
     $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskscreen-" & $sSegment & ".conf", "gsh desktop screensaver")
   Endif
   Attach()
-  Themed(Mode())
+  Themed(ModeTheme())
   File.Save($sPidFile, CStr(Application.Id) & "\n")
 
   Signal[Signal.SIGINT].Catch
@@ -826,6 +826,21 @@ Private Sub Mode() As String
 
 End
 
+'' What this program is started for: the colour mode, in system mode with the desktop's theme (system:vimix-dark), so
+'' that another theme starts it again as another mode does. While deskd is away the theme stays what it was
+Private Sub ModeTheme() As String
+
+  Dim sMode As String = Mode()
+  Dim sTheme As String
+
+  If sMode <> "system" Then Return sMode
+  If $bAttached And If Shm.Exist("deskthemename") Then Try sTheme = Shm["deskthemename"]
+  If sTheme Then Return "system:" & sTheme
+  If Env["DESKSCREEN_MODE"] Begins "system" Then Return Env["DESKSCREEN_MODE"]
+  Return sMode
+
+End
+
 '' The colours come from GTK_THEME, which GTK reads only at start: a new mode starts the program again
 Private Sub Themed(sMode As String)
 
@@ -841,6 +856,7 @@ Private Sub Themed(sMode As String)
     Case "light"
       $cNewEnv["GTK_THEME"] = "=Adwaita"
     Case Else
+      If Not sSystem And If sMode Begins "system:" Then sSystem = Mid(sMode, 8)
       $cNewEnv["GTK_THEME"] = "=" & sSystem
   End Select
   Restart()

@@ -106,6 +106,7 @@ Private $hAppMenu As Menu
 Private $sAppMenuId As String
 
 Private $aThemes As String[]
+Private $sIconTheme As String                           ' the icon theme the icons were read from
 Private $aIconDirs As String[]
 Private $cIcons As New Collection
 
@@ -163,7 +164,7 @@ Public Sub Main()
     $hConf = New Settings(User.Home &/ ".gshdesktop/config/deskmenu-" & $sSegment & ".conf", "gsh desktop menu")
   Endif
   Attach()
-  Themed(Mode())
+  Themed(ModeTheme())
   File.Save($sPidFile, CStr(Application.Id) & "\n")
 
   Signal[Signal.SIGINT].Catch
@@ -269,9 +270,9 @@ Private Sub Open()
     Try sAt = Trim(File.Load($sRequest))
     Try Kill $sRequest
   Endif
-  If Mode() <> Env["DESKMENU_MODE"] Then
+  If ModeTheme() <> Env["DESKMENU_MODE"] Then
     File.Save($sRequest, sAt)                           ' kept for the new start
-    Themed(Mode())
+    Themed(ModeTheme())
     Return
   Endif
   If sAt Begins "settings" Then                         ' a right click on the logo
@@ -289,6 +290,7 @@ Private Sub Open()
     Return
   Endif
   $hConf.Reload()                                       ' the gsh Settings window may have changed it
+  NewIconTheme()
   LoadLook()
   If AppsStamp() <> $sAppsStamp Then ReadApps()
   CountUpdates()
@@ -1450,6 +1452,22 @@ Private Sub Icon(sIcon As String) As Picture
 
 End
 
+'' Another icon theme was chosen: the icons kept are forgotten, True when so
+Private Sub NewIconTheme() As Boolean
+
+  Dim sTheme As String
+
+  If Not $sIconTheme Then Return False                  ' no icon read yet
+  If $bAttached And If Shm.Exist("deskicontheme") Then Try sTheme = Shm["deskicontheme"]
+  If Not sTheme Or If sTheme = $sIconTheme Then Return False
+  $sIconTheme = sTheme
+  $aThemes = Null
+  $aIconDirs = Null
+  $cIcons = New Collection
+  Return True
+
+End
+
 '' The icon themes in the order they are searched: the theme of MATE, the themes it inherits, then hicolor
 Private Sub Themes() As String[]
 
@@ -1461,6 +1479,7 @@ Private Sub Themes() As String[]
   $aThemes = New String[]
   Try Exec ["gsettings", "get", "org.mate.interface", "icon-theme"] To sValue
   sTheme = Trim(Replace(sValue, "'", ""))
+  $sIconTheme = sTheme
   If sTheme Then $aThemes.Add(sTheme)
   While i < $aThemes.Count
     For Each sBase In aBases
@@ -1618,6 +1637,21 @@ Private Sub Mode() As String
 
 End
 
+'' What this program is started for: the colour mode, in system mode with the desktop's theme (system:vimix-dark), so
+'' that another theme starts it again as another mode does. While deskd is away the theme stays what it was
+Private Sub ModeTheme() As String
+
+  Dim sMode As String = Mode()
+  Dim sTheme As String
+
+  If sMode <> "system" Then Return sMode
+  If $bAttached And If Shm.Exist("deskthemename") Then Try sTheme = Shm["deskthemename"]
+  If sTheme Then Return "system:" & sTheme
+  If Env["DESKMENU_MODE"] Begins "system" Then Return Env["DESKMENU_MODE"]
+  Return sMode
+
+End
+
 '' The colours come from GTK_THEME, which GTK reads only at start: a new mode starts the program again
 Private Sub Themed(sMode As String)
 
@@ -1633,6 +1667,7 @@ Private Sub Themed(sMode As String)
     Case "light"
       $cNewEnv["GTK_THEME"] = "=Adwaita"
     Case Else
+      If Not sSystem And If sMode Begins "system:" Then sSystem = Mid(sMode, 8)
       $cNewEnv["GTK_THEME"] = "=" & sSystem
   End Select
   Restart()

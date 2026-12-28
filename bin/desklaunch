@@ -82,6 +82,7 @@ Private $bLeft As Boolean                               ' the last button presse
 Private $bMenu As Boolean                               ' the right click menu is open: losing the focus to it is not leaving
 Private $hConf As Settings                              ' ~/.gshdesktop/config/desklaunch.conf
 
+Private $sIconTheme As String                           ' the icon theme the icons were read from
 Private $aIconDirs As String[]                          ' the icon theme's application folders, best first
 Private $cIcons As New Collection                       ' icon name -> Picture, Null when none was found
 
@@ -134,7 +135,7 @@ Public Sub Main()
   If SignalRunning(IIf(bHidden, "", "USR1")) Then Quit 0
 
   Attach()
-  Themed(Mode(), Not bHidden)                           ' does not return when it starts again with other colours
+  Themed(ModeTheme(), Not bHidden)   ' does not return when it starts again with other colours
   File.Save($sPidFile, CStr(Application.Id) & "\n")
 
   Signal[Signal.SIGINT].Catch
@@ -194,6 +195,21 @@ Private Sub Mode() As String
 
 End
 
+'' What this program is started for: the colour mode, in system mode with the desktop's theme (system:vimix-dark), so
+'' that another theme starts it again as another mode does. While deskd is away the theme stays what it was
+Private Sub ModeTheme() As String
+
+  Dim sMode As String = Mode()
+  Dim sTheme As String
+
+  If sMode <> "system" Then Return sMode
+  If $bAttached And If Shm.Exist("deskthemename") Then Try sTheme = Shm["deskthemename"]
+  If sTheme Then Return "system:" & sTheme
+  If Env["DESKLAUNCH_MODE"] Begins "system" Then Return Env["DESKLAUNCH_MODE"]
+  Return sMode
+
+End
+
 '' GTK reads GTK_THEME only when it starts: for other colours the program starts again in the same process, as
 '' desklist does. bShow: show the launcher once started again
 Private Sub Themed(sMode As String, bShow As Boolean)
@@ -214,6 +230,7 @@ Private Sub Themed(sMode As String, bShow As Boolean)
     Case "light"
       $cNewEnv["GTK_THEME"] = "=Adwaita"
     Case Else
+      If Not sSystem And If sMode Begins "system:" Then sSystem = Mid(sMode, 8)
       $cNewEnv["GTK_THEME"] = "=" & sSystem
   End Select
   If $bAttached Then Shm.End(False)
@@ -927,6 +944,21 @@ Private Sub Icon(sIcon As String) As Picture
 
 End
 
+'' Another icon theme was chosen: the icons kept are forgotten, True when so
+Private Sub NewIconTheme() As Boolean
+
+  Dim sTheme As String
+
+  If Not $sIconTheme Then Return False                  ' no icon read yet
+  If $bAttached And If Shm.Exist("deskicontheme") Then Try sTheme = Shm["deskicontheme"]
+  If Not sTheme Or If sTheme = $sIconTheme Then Return False
+  $sIconTheme = sTheme
+  $aIconDirs = Null
+  $cIcons = New Collection
+  Return True
+
+End
+
 '' The icon themes in the order they are searched: the theme of MATE, the themes it inherits, then hicolor
 Private Sub Themes() As String[]
 
@@ -936,6 +968,7 @@ Private Sub Themes() As String[]
   Dim i As Integer
 
   Try sTheme = Trim(Replace(GSetting("org.mate.interface", "icon-theme"), "'", ""))
+  $sIconTheme = sTheme
   If sTheme Then aThemes.Add(sTheme)
   While i < aThemes.Count                               ' the Inherits= of each theme, in order
     For Each sBase In aBases
@@ -1143,6 +1176,8 @@ Private Sub Watch()
   Publish()                                             ' a new segment, or the first time
   If Not $hWatch Then $hWatch = New LaunchWatch
   Try Shm.Notify("deskmode", $hWatch, "Changed")
+  Try Shm.Notify("deskthemename", $hWatch, "Changed")
+  Try Shm.Notify("deskicontheme", $hWatch, "Changed")
 
 End
 
@@ -1155,7 +1190,8 @@ End
 Public Sub Remode_Timer()
 
   $hRemode.Stop()
-  If Mode() <> Env["DESKLAUNCH_MODE"] Then Themed(Mode(), $hWin.Visible)
+  If ModeTheme() <> Env["DESKLAUNCH_MODE"] Then Themed(ModeTheme(), $hWin.Visible)
+  If NewIconTheme() Then Fill()
 
 End
 
@@ -1163,7 +1199,8 @@ End
 Public Sub Attach_Timer()
 
   If Not Attach() Then Return
-  If Mode() <> Env["DESKLAUNCH_MODE"] Then Themed(Mode(), $hWin.Visible)
+  If ModeTheme() <> Env["DESKLAUNCH_MODE"] Then Themed(ModeTheme(), $hWin.Visible)
+  If NewIconTheme() Then Fill()
   If Shm.Exist("deskpid") Then Watch()
 
 End

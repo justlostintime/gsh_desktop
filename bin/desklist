@@ -98,7 +98,7 @@ Public Sub Main()
   If Not Env["XDG_RUNTIME_DIR"] Then $sPidFile = File.Dir(Temp$()) &/ "desklist-" & $sSegment & ".pid"
   If ShowRunning() Then Quit 0
   Attach()
-  Themed(Mode())                                        ' does not return when it starts again with other colours
+  Themed(ModeTheme())   ' does not return when it starts again with other colours
 
   File.Save($sPidFile, CStr(Application.Id) & "\n")          ' after Themed: a start again keeps the pid
   Signal[Signal.SIGINT].Catch
@@ -163,6 +163,21 @@ Private Sub Mode() As String
 
 End
 
+'' What this program is started for: the colour mode, in system mode with the desktop's theme (system:vimix-dark), so
+'' that another theme starts it again as another mode does. While deskd is away the theme stays what it was
+Private Sub ModeTheme() As String
+
+  Dim sMode As String = Mode()
+  Dim sTheme As String
+
+  If sMode <> "system" Then Return sMode
+  If $bAttached And If Shm.Exist("deskthemename") Then Try sTheme = Shm["deskthemename"]
+  If sTheme Then Return "system:" & sTheme
+  If Env["DESKLIST_MODE"] Begins "system" Then Return Env["DESKLIST_MODE"]
+  Return sMode
+
+End
+
 '' GTK reads GTK_THEME when it starts, before Main: to change it the program starts again, with the same command
 '' line in the same process (exec), with GTK_THEME set for the mode. DESKLIST_MODE says which mode it was started for
 Private Sub Themed(sMode As String)
@@ -181,6 +196,7 @@ Private Sub Themed(sMode As String)
     Case "light"
       $cNewEnv["GTK_THEME"] = "=Adwaita"
     Case Else
+      If Not sSystem And If sMode Begins "system:" Then sSystem = Mid(sMode, 8)
       $cNewEnv["GTK_THEME"] = "=" & sSystem    ' the user's own, "" when none was set
   End Select
   If $bAttached Then Shm.End(False)
@@ -292,6 +308,7 @@ Private Sub Watch()
   Try Shm.Notify("deskwindows", $hWatch, "Changed")
   Try Shm.Notify("deskactive", $hWatch, "Changed")
   Try Shm.Notify("deskmode", $hWatch, "Changed")
+  Try Shm.Notify("deskthemename", $hWatch, "Changed")
 
 End
 
@@ -305,7 +322,7 @@ End
 Public Sub Refresh_Timer()
 
   $hRefresh.Stop()
-  If Mode() <> Env["DESKLIST_MODE"] Then Themed(Mode())
+  If ModeTheme() <> Env["DESKLIST_MODE"] Then Themed(ModeTheme())
   Fill()
 
 End
@@ -317,7 +334,7 @@ Public Sub Attach_Timer()
     Status("deskd is not running, waiting for it")
     Return
   Endif
-  If Mode() <> Env["DESKLIST_MODE"] Then Themed(Mode())   ' deskmode set by desklist -m, or before deskd ran
+  If ModeTheme() <> Env["DESKLIST_MODE"] Then Themed(ModeTheme())   ' deskmode set by desklist -m, or before deskd ran
   If Shm.Exist("deskpid") Then
     If $sPid <> CStr(Shm["deskpid"]) Then
       Watch()
