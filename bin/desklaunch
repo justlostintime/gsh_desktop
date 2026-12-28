@@ -44,7 +44,7 @@ Use "gb.gtk3", "gb.desktop", "gb.desktop.x11", "gb.settings", "westwood.shmmem:2
 Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
 Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
 
-Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+Extern execve(sPath As String, pArgv As Pointer, pEnv As Pointer) As Integer In "libc:6"
 
 Private Const Modes As String = "dark,light,system"
 Private Const IconSize As Integer = 32
@@ -53,6 +53,7 @@ Private Const MostUsed As Integer = 8                   ' how many of the most u
 Private $sSegment As String
 Private $iAnnounced As Integer                          ' programs announced to deskd as starting
 Private $sPidFile As String
+Private $cNewEnv As New Collection                      ' for exec: name -> "=value" ("" alone would be dropped)
 Private $bAttached As Boolean
 Private $sPid As String                                 ' deskpid when the notifications were registered
 Private $hWatch As LaunchWatch
@@ -93,7 +94,6 @@ Public Sub Main()
   XSetErrorHandler(dlsym(Null, "getpid"))            ' a closed window's X error does not end us
 
   $sSegment = User.Name & "desk"
-  If Env["DESKLAUNCH_MODE"] = "" Then Env["DESKLAUNCH_SYSTEM_THEME"] = Env["GTK_THEME"]   ' the first start
   i = 1
   While i < Args.Count
     Select Case Args[i]
@@ -198,21 +198,23 @@ End
 '' desklist does. bShow: show the launcher once started again
 Private Sub Themed(sMode As String, bShow As Boolean)
 
+  Dim sSystem As String = Env["DESKLAUNCH_SYSTEM_THEME"]
   Dim aArgs, aDirs As String[]
   Dim sDir As String
-  Dim pArgv As Pointer
-  Dim i As Integer
 
   If Env["DESKLAUNCH_MODE"] = sMode Then Return
-  Env["DESKLAUNCH_MODE"] = sMode
-  Env["DESKLAUNCH_SHOW"] = IIf(bShow, "1", "0")
+  If Env["DESKLAUNCH_MODE"] = "" Then sSystem = Env["GTK_THEME"]   ' the first start: the user's own
+  $cNewEnv["DESKLAUNCH_SYSTEM_THEME"] = "=" & sSystem
+  $cNewEnv["DESKLAUNCH_MODE"] = "=" & sMode
+  $cNewEnv["DESKLAUNCH_SHOW"] = "=0"
+  If bShow Then $cNewEnv["DESKLAUNCH_SHOW"] = "=1"
   Select Case sMode
     Case "dark"
-      Env["GTK_THEME"] = "Adwaita:dark"
+      $cNewEnv["GTK_THEME"] = "=Adwaita:dark"
     Case "light"
-      Env["GTK_THEME"] = "Adwaita"
+      $cNewEnv["GTK_THEME"] = "=Adwaita"
     Case Else
-      Env["GTK_THEME"] = Env["DESKLAUNCH_SYSTEM_THEME"]
+      $cNewEnv["GTK_THEME"] = "=" & sSystem
   End Select
   If $bAttached Then Shm.End(False)
 
@@ -225,13 +227,39 @@ Private Sub Themed(sMode As String, bShow As Boolean)
 
   aArgs = Split(File.Load("/proc/self/cmdline"), "\x00")
   If aArgs[aArgs.Max] = "" Then aArgs.Remove(aArgs.Max)
-  pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
-  For i = 0 To aArgs.Max
-    Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
-  Next
-  Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
-  execv("/proc/self/exe", pArgv)
+  execve("/proc/self/exe", CTexts(aArgs), CTexts(NewEnvironment()))
   Fail("cannot start again with the " & sMode & " colours")
+
+End
+
+'' The environment for exec: ours with what is in $cNewEnv. Our own must not change while we run: a thread of GTK
+'' reads the fonts at the start, and it crashed when a variable was changed at that moment
+Private Sub NewEnvironment() As String[]
+
+  Dim aEnv As New String[]
+  Dim sName, sValue As String
+
+  For Each sName In Env
+    If Not $cNewEnv.Exist(sName) Then aEnv.Add(sName & "=" & Env[sName])
+  Next
+  For Each sValue In $cNewEnv
+    aEnv.Add($cNewEnv.Key & sValue)
+  Next
+  Return aEnv
+
+End
+
+'' Texts as C wants them for exec: an array of pointers with Null at its end; never freed, exec replaces the process
+Private Sub CTexts(aText As String[]) As Pointer
+
+  Dim pList As Pointer = Alloc(SizeOf(gb.Pointer), aText.Count + 1)
+  Dim i As Integer
+
+  For i = 0 To aText.Max
+    Pointer@(pList + i * SizeOf(gb.Pointer)) = Alloc(aText[i])
+  Next
+  Pointer@(pList + aText.Count * SizeOf(gb.Pointer)) = Null
+  Return pList
 
 End
 

@@ -76,7 +76,7 @@ Extern dlsym(hLib As Pointer, sName As String) As Pointer In "libc:6"
 Extern XSetErrorHandler(pHandler As Pointer) As Pointer In "libX11:6"
 Extern open_(sPath As String, iFlags As Integer) As Integer In "libc:6" Exec "open"
 Extern dup2(iFrom As Integer, iTo As Integer) As Integer In "libc:6"
-Extern execv(sPath As String, pArgv As Pointer) As Integer In "libc:6"
+Extern execve(sPath As String, pArgv As Pointer, pEnv As Pointer) As Integer In "libc:6"
 
 Extern XOpenDisplay(pName As Pointer) As Pointer In "libX11:6"
 Extern XCloseDisplay(hDisplay As Pointer) As Integer In "libX11:6"
@@ -108,6 +108,7 @@ Private Const ToysSymbols As Integer = 500              ' grow: only what is wri
 Private $sSegment As String
 Private $sToys As String                                ' the toys' own segment
 Private $sPidFile As String
+Private $cNewEnv As New Collection                      ' for exec: name -> "=value" ("" alone would be dropped)
 Private $sToy As String                                 ' this process is a toy: its name
 Private $bAttached As Boolean
 Private $hConf As Settings
@@ -144,7 +145,6 @@ Public Sub Main()
 
   XSetErrorHandler(dlsym(Null, "getpid"))              ' GTK ends the program on an X error it did not expect
   $sSegment = User.Name & "desk"
-  If Env["DESKTOYS_MODE"] = "" Then Env["DESKTOYS_SYSTEM_THEME"] = Env["GTK_THEME"]
   i = 1                                                 ' Args[0] is the program
   While i < Args.Count
     Select Case Args[i]
@@ -275,6 +275,8 @@ End
 Public Sub ToyCommand(sName As String) As String[]
 
   Dim aArgs As String[] = Split(File.Load("/proc/self/cmdline"), "\x00")
+  Dim aEnv As String[] = ["setpriv", "--pdeathsig", "TERM", "env"]
+  Dim sValue As String
   Dim i As Integer
 
   SetTheme(Mode())
@@ -282,7 +284,10 @@ Public Sub ToyCommand(sName As String) As String[]
   For i = 2 To Args.Count                               ' without our own arguments
     aArgs.Remove(aArgs.Max)
   Next
-  aArgs.Insert(["setpriv", "--pdeathsig", "TERM"], 0)
+  For Each sValue In $cNewEnv
+    aEnv.Add($cNewEnv.Key & sValue)
+  Next
+  aArgs.Insert(aEnv, 0)
   aArgs.Insert(["--toy", sName, $sSegment])
   Return aArgs
 
@@ -941,7 +946,7 @@ Public Sub OpenSettings(sName As String)
 
   Dim aCmd As String[] = ["setsid", "-f", "env", "-C", User.Home, "-u", "DESKTOYS_MODE", "-u", "DESKTOYS_SYSTEM_THEME", "-u", "GTK_THEME"]
 
-  If Env["DESKTOYS_SYSTEM_THEME"] Then aCmd.Add("GTK_THEME=" & Env["DESKTOYS_SYSTEM_THEME"])
+  If SystemTheme() Then aCmd.Add("GTK_THEME=" & SystemTheme())
   aCmd.Insert(["deskprefs", "--page", "toys", $sSegment])
   Try File.Save(RunPath("desktoys-" & $sSegment & ".settings"), sName)
   Try Exec aCmd
@@ -1076,16 +1081,26 @@ Private Sub Themed(sMode As String)
 
 End
 
+'' The user's own GTK theme, which GTK_THEME was before desktoys set it for a toy
+Private Sub SystemTheme() As String
+
+  If Env["DESKTOYS_MODE"] = "" Then Return Env["GTK_THEME"]
+  Return Env["DESKTOYS_SYSTEM_THEME"]
+
+End
+
+'' The environment of a toy in that colour mode
 Private Sub SetTheme(sMode As String)
 
-  Env["DESKTOYS_MODE"] = sMode
+  $cNewEnv["DESKTOYS_SYSTEM_THEME"] = "=" & SystemTheme()
+  $cNewEnv["DESKTOYS_MODE"] = "=" & sMode
   Select Case sMode
     Case "dark"
-      Env["GTK_THEME"] = "Adwaita:dark"
+      $cNewEnv["GTK_THEME"] = "=Adwaita:dark"
     Case "light"
-      Env["GTK_THEME"] = "Adwaita"
+      $cNewEnv["GTK_THEME"] = "=Adwaita"
     Case Else
-      Env["GTK_THEME"] = Env["DESKTOYS_SYSTEM_THEME"]
+      $cNewEnv["GTK_THEME"] = "=" & SystemTheme()
   End Select
 
 End
@@ -1120,15 +1135,38 @@ End
 '' exec: this process goes on as another program
 Private Sub Become(sPath As String, aArgs As String[])
 
-  Dim pArgv As Pointer
+  execve(sPath, CTexts(aArgs), CTexts(NewEnvironment()))
+
+End
+
+'' The environment for exec: ours with what is in $cNewEnv. Our own must not change while we run: a thread of GTK
+'' reads the fonts at the start, and it crashed when a variable was changed at that moment
+Private Sub NewEnvironment() As String[]
+
+  Dim aEnv As New String[]
+  Dim sName, sValue As String
+
+  For Each sName In Env
+    If Not $cNewEnv.Exist(sName) Then aEnv.Add(sName & "=" & Env[sName])
+  Next
+  For Each sValue In $cNewEnv
+    aEnv.Add($cNewEnv.Key & sValue)
+  Next
+  Return aEnv
+
+End
+
+'' Texts as C wants them for exec: an array of pointers with Null at its end; never freed, exec replaces the process
+Private Sub CTexts(aText As String[]) As Pointer
+
+  Dim pList As Pointer = Alloc(SizeOf(gb.Pointer), aText.Count + 1)
   Dim i As Integer
 
-  pArgv = Alloc(SizeOf(gb.Pointer), aArgs.Count + 1)    ' never freed, exec replaces the process
-  For i = 0 To aArgs.Max
-    Pointer@(pArgv + i * SizeOf(gb.Pointer)) = Alloc(aArgs[i])
+  For i = 0 To aText.Max
+    Pointer@(pList + i * SizeOf(gb.Pointer)) = Alloc(aText[i])
   Next
-  Pointer@(pArgv + aArgs.Count * SizeOf(gb.Pointer)) = Null
-  execv(sPath, pArgv)
+  Pointer@(pList + aText.Count * SizeOf(gb.Pointer)) = Null
+  Return pList
 
 End
 
