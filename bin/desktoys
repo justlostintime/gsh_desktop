@@ -39,6 +39,7 @@
 '''   ' toy-option: Key | tick | yes | Shown text | screens     shown only when there are several screens
 '''   ' toy-option: Key | choice | default | Shown text | value=Shown, value=Shown...
 '''   ' toy-option: Key | number | default | Shown text | lowest, highest, unit
+'''   ' toy-option: Key | slider | default | Shown text | lowest, highest, name of the low end, name of the high end
 '''   ' toy-option: Key | text | default | Shown text | an example, shown while it is empty
 '''   ' toy-option: Key | folders | music | Shown text      folders to add and remove, kept with | between them; the
 '''                                     value is "music", the user's own music folder, until they are changed
@@ -1429,7 +1430,7 @@ Class Toy
       Select Case aOption[0]
         Case "tick"
           vDefault = aOption[1] = "yes"
-        Case "number"
+        Case "number", "slider"
           vDefault = CInt(aOption[1])
         Case Else
           vDefault = aOption[1]

@@ -10,7 +10,7 @@
 ' toy-option: Size | number | 130 | Length | 60, 400, pixels
 ' toy-option: Where | choice | bottom | Where it swims | bottom=Along the bottom, all=All over the desktop
 ' toy-option: Across | tick | no | Swim across all screens | screens
-' toy-option: Speed | choice | normal | Speed | slow=Slow, normal=Normal, fast=Fast
+' toy-option: Pace | slider | 75 | Speed | 10, 150, Slow, Fast
 ' toy-option: Dodge | tick | yes | Flee from the pointer
 ' toy-option: Bubbles | tick | yes | Bubbles
 ' toy-option: Noise | tick | no | Bubble noises
@@ -26,7 +26,8 @@ Use "gb.gtk3"
 
 Private Const UnitW As Float = 200                      ' it is drawn in this box, facing right, then scaled
 Private Const UnitH As Float = 160
-Private Const SwimMs As Integer = 40
+Private Const SwimMs As Integer = 40                    ' between two steps, at the most: 25 a second
+Private Const StepLength As Integer = 3                 ' pixels: slower, it makes fewer steps, not shorter ones
 Private Const RestMs As Integer = 120
 Private Const Near As Integer = 12                      ' pixels: this near a place it is there
 Private Const AtLeft As Integer = 0                     ' the sides of a screen (Doors)
@@ -43,6 +44,7 @@ Private $iSize As Integer
 Private $sWhere As String
 Private $bAcross As Boolean                             ' from screen to screen
 Private $fCruise As Float                               ' pixels a second
+Private $iStep As Integer = SwimMs                      ' milliseconds between two steps at that speed
 Private $bDodge As Boolean
 Private $bBubbles As Boolean
 Private $bNoise As Boolean
@@ -77,7 +79,6 @@ Public Sub Start(hHost As Object)
   $fLast = Timer
   $fX = -1
   Changed()
-  hHost.Every(SwimMs)
 
 End
 
@@ -92,14 +93,9 @@ Public Sub Changed()
   $bNoise = $hHost.Setting("Noise")
   $iVolume = Max(5, Min(100, $hHost.Setting("Volume")))
   If $bNoise And If $aSounds.Count = 0 Then MakeSounds()
-  Select Case $hHost.Setting("Speed")
-    Case "slow"
-      $fCruise = 35
-    Case "fast"
-      $fCruise = 150
-    Case Else
-      $fCruise = 75
-  End Select
+  $fCruise = Max(10, Min(150, CInt($hHost.Setting("Pace"))))
+  $iStep = Max(SwimMs, Min(RestMs, CInt(1000 * StepLength / $fCruise)))
+  If $fRest <= 0 And $fFlee <= 0 Then $hHost.Every($iStep)
   $iDrawn = 0
   $hHost.Resize($iSize, High())
   If $fX >= 0 Then NewPlace()
@@ -112,7 +108,7 @@ Public Sub Moved()
 
   $fX = -1
   $fFlee = 0
-  $hHost.Every(SwimMs)
+  $hHost.Every($iStep)
 
 End
 
@@ -266,7 +262,7 @@ Public Sub Tick()
   Endif
   Bubble(fPast)
   KeepIn()
-  $bOdd = Not $bOdd And $fRest <= 0 And $fFlee <= 0
+  $bOdd = Not $bOdd And $fRest <= 0 And $fFlee <= 0 And $iStep < SwimMs * 1.5
   If Not $bOdd Then $iDrawn = 0
   $hHost.MoveTo(CInt($fX), CInt($fY))
   $hHost.Redraw()
@@ -325,6 +321,7 @@ Private Sub Flee(fPast As Float)
   $fPhase += fPast * 22
   $fFlee -= fPast
   If $fFlee > 0 Then Return
+  $hHost.Every($iStep)
   NewPlace()
   If Timer < $fTired Then
     $fRest = $fTired - Timer
@@ -344,7 +341,7 @@ Private Sub Rest(fPast As Float)
   $fCurl = Max(0, $fCurl - fPast)
   If $fRest <= 0 Then
     NewPlace()
-    $hHost.Every(SwimMs)
+    $hHost.Every($iStep)
   Endif
 
 End
@@ -356,6 +353,7 @@ Private Sub Swim(fPast As Float)
   Dim fFar As Float = Sqr(fDX * fDX + fDY * fDY)
   Dim fEase As Float = Min(1, fPast * 2)
   Dim fPull As Float
+  Dim fTurn As Float = Min(6, $fCruise * 0.2)           ' slower than this one way it does not turn round
 
   If fFar < Near And If $aWay.Count Then
     NextOnWay()
@@ -373,8 +371,8 @@ Private Sub Swim(fPast As Float)
   fPull = $fCruise * (0.8 + 0.35 * Sin($fPhase * 0.5))  ' by strokes, not evenly
   $fVX += (fDX / fFar * fPull - $fVX) * fEase
   $fVY += (fDY / fFar * fPull - $fVY) * fEase
-  If $fVX > 6 Then $iFacing = 1
-  If $fVX < -6 Then $iFacing = -1
+  If $fVX > fTurn Then $iFacing = 1
+  If $fVX < - fTurn Then $iFacing = -1
   $fX += $fVX * fPast
   $fY += $fVY * fPast
   $fPhase += fPast * (5 + $fCruise / 15)
@@ -541,7 +539,7 @@ End
 
 '' Drawn in a picture of its own, then shown whole: drawn straight in the window, each of its 60 or so smooth shapes is
 '' work for the X server, 25 times a second (it took most of a processor core). It moves that often, but its picture is
-'' made for every second step only as it swims; its bubbles are few, and drawn at each step, or they would tremble
+'' made for every second step only as it swims fast; its bubbles are few, and drawn at each step, or they would tremble
 Public Sub Draw(iW As Integer, iH As Integer)
 
   If iW < 1 Or If iH < 1 Then Return
