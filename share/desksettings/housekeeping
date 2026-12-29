@@ -26,8 +26,7 @@
 '''   desksettings --run housekeeping Thumbnails    what the cleanup would delete
 '''   desksettings --run housekeeping Logs          what the log upkeep would archive and delete
 '''
-''' Needs df, timeout, stdbuf (coreutils), notify-send, gdbus; mate-disk-usage-analyzer for Examine, gio for Empty
-''' Trash.
+''' Needs gb.dbus, df, timeout (coreutils), busctl, gdbus; mate-disk-usage-analyzer for Examine, gio for Empty Trash.
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -35,6 +34,10 @@
 ' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
 ' SPDX-License-Identifier: GPL-2.0-or-later
 
+Use "gb.dbus"
+
+Private Const NoteName As String = "org.freedesktop.Notifications"
+Private Const NotePath As String = "/org/freedesktop/Notifications"
 Private Const Schema As String = "org.mate.SettingsDaemon.plugins.housekeeping"
 Private Const ThumbSchema As String = "org.mate.thumbnail-cache"
 Private Const SystemTypes As String = ",proc,sysfs,devtmpfs,devpts,tmpfs,ramfs,securityfs,cgroup,cgroup2,pstore,efivarfs,bpf,debugfs,tracefs,configfs,fusectl,mqueue,hugetlbfs,autofs,binfmt_misc,squashfs,overlay,nsfs,rpc_pipefs,selinuxfs,fuse.gvfsd-fuse,fuse.portal,fuse.snapfuse,iso9660,udf,zram,"
@@ -55,8 +58,10 @@ Private $cWarned As New Collection                      ' disk -> [free fraction
 Private $cIgnored As New Collection                     ' disk -> True: Ignore was chosen
 Private $cShown As New Collection                       ' disk -> True: seen in this round (one warning per disk)
 Private $bMateNoted As Boolean
-Private $aAnswers As New Process[]                      ' the notify-send of each warning still open
-Private $cIds As New Collection                         ' notification id -> True, of the warnings still open
+Private $aSending As New Process[]                      ' the busctl of each warning being sent
+Private $cIds As New Collection                         ' notification id -> [mount, disk], of the warnings still open
+Private $hAction As Object                              ' DBusObserver: a button of a notification was clicked
+Private $hClosed As Object                              ' DBusObserver: a notification closed
 Private $bStopped As Boolean
 
 Public Sub Start(Host As Object)
@@ -64,6 +69,8 @@ Public Sub Start(Host As Object)
   $hHost = Host
   $bStopped = False
   ReadSettings()
+  $hAction = New DBusObserver(DBus.Session, DBus.Signal, NotePath, "ActionInvoked", NoteName, "*") As "Action"
+  $hClosed = New DBusObserver(DBus.Session, DBus.Signal, NotePath, "NotificationClosed", NoteName, "*") As "Closed"
   $hMonitor = Exec ["setpriv", "--pdeathsig", "TERM", "gsettings", "monitor", Schema] For Read As "Monitor"
   $hCheck = New Timer As "Check"
   $hCheck.Delay = 60000
@@ -89,10 +96,12 @@ Public Sub Stop()
     Exec ["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.CloseNotification", $cIds.Key] To sOut
   Next
   $cIds.Clear()
-  For Each hProcess In $aAnswers
+  $hAction = Null
+  $hClosed = Null
+  For Each hProcess In $aSending
     Try hProcess.Kill()
   Next
-  $aAnswers.Clear()
+  $aSending.Clear()
   If $hCheck Then $hCheck.Stop()
   If $hThumbs Then $hThumbs.Stop()
   If $hLogs Then $hLogs.Stop()
@@ -288,64 +297,91 @@ Private Sub DiskKey(sSource As String, fSize As Float) As String
 
 End
 
+'' The warning, sent by busctl: not by notify-send, which leaves the buttons out on Ubuntu 26.04 and Linux Mint 27 (their
+'' AppArmor rule for it forbids the question whether there can be buttons)
 Private Sub Warn(sMount As String, sKey As String, fAvail As Float, fFree As Float)
 
-  Dim aCmd As String[]
+  Dim aCmd, aButtons As String[]
   Dim hProcess As Process
 
-  aCmd = ["stdbuf", "-oL", "notify-send", "-a", "Disk space", "-i", "drive-harddisk", "-u", "critical", "--wait", "--print-id"]
-  If System.Find("mate-disk-usage-analyzer") Then aCmd.Insert(["-A", "examine=Examine"])
-  If TrashHasFiles(sMount) And If System.Find("gio") Then aCmd.Insert(["-A", "trash=Empty Trash"])
-  aCmd.Insert(["-A", "ignore=Ignore"])
-  aCmd.Insert(["Low disk space on " & sMount, "Only " & Gb(fAvail) & " free (" & Format(fFree * 100, "0.#") & " %). Empty the trash, remove files you no longer need, or move some to another disk."])
-  hProcess = Exec aCmd For Read As "Answer"             ' (stdbuf: notify-send prints its id at once, not at its exit)
-  hProcess.Tag = [sMount, sKey, ""]
-  $aAnswers.Add(hProcess)
+  aButtons = New String[]
+  If System.Find("mate-disk-usage-analyzer") Then aButtons.Insert(["disk-examine", "Examine"])
+  If TrashHasFiles(sMount) And If System.Find("gio") Then aButtons.Insert(["disk-trash", "Empty Trash"])
+  aButtons.Insert(["disk-ignore", "Ignore"])
+  aCmd = ["busctl", "--user", "call", "--", NoteName, NotePath, NoteName, "Notify", "susssasa{sv}i"]
+  aCmd.Insert(["Disk space", "0", "drive-harddisk", "Low disk space on " & sMount])
+  aCmd.Add("Only " & Gb(fAvail) & " free (" & Format(fFree * 100, "0.#") & " %). Empty the trash, remove files you no longer need, or move some to another disk.")
+  aCmd.Add(CStr(aButtons.Count))
+  aCmd.Insert(aButtons)
+  aCmd.Insert(["1", "urgency", "y", "2", "-1"])         ' critical: it stays until it is closed
+  hProcess = Exec aCmd For Read As "Sent"
+  hProcess.Tag = [sMount, sKey]
+  $aSending.Add(hProcess)
   $hHost.Log("low disk space on " & sMount & ": " & Gb(fAvail) & " free (" & Format(fFree * 100, "0.#") & " %)")
 
 End
 
-Public Sub Answer_Kill()
+'' busctl's answer: "u 12", the notification's id
+Public Sub Sent_Read()
 
-  Dim aTag As String[]
-  Dim i As Integer
+  Dim aTag As String[] = Last.Tag
+  Dim sLine As String
 
-  aTag = Last.Tag
-  If aTag[2] And If $cIds.Exist(aTag[2]) Then $cIds.Remove(aTag[2])   ' closed: nothing to close at Stop
-  i = $aAnswers.Find(Last)
-  If i >= 0 Then $aAnswers.Remove(i)
+  Line Input #Last, sLine
+  sLine = Trim(Mid(sLine, 3))
+  If IsInteger(sLine) Then $cIds[sLine] = aTag
 
 End
 
-Public Sub Answer_Read()
+Public Sub Sent_Kill()
 
-  Dim sLine, sMount, sKey As String
+  Dim aTag As String[] = Last.Tag
+  Dim i As Integer = $aSending.Find(Last)
+
+  If i >= 0 Then $aSending.Remove(i)
+  If Last.Value <> 0 And If Not $bStopped Then $hHost.Problem("the warning about " & aTag[0] & " could not be shown (busctl ended with " & CStr(Last.Value) & ")")
+
+End
+
+Public Sub Closed_Message()
+
+  Dim aArgs As Variant[]
+  Dim sId As String
+
+  If $bStopped Then Return
+  aArgs = $hClosed.Message.Arguments
+  sId = CStr(aArgs[0])
+  If $cIds.Exist(sId) Then $cIds.Remove(sId)
+
+Catch
+  $hHost.Problem("error: " & Error.Text & " in Closed_Message")
+
+End
+
+Public Sub Action_Message()
+
+  Dim aArgs As Variant[]
   Dim aTag As String[]
+  Dim sId As String
 
-  aTag = Last.Tag
-  sMount = aTag[0]
-  sKey = aTag[1]
+  If $bStopped Then Return
+  aArgs = $hAction.Message.Arguments
+  sId = CStr(aArgs[0])
+  If Not $cIds.Exist(sId) Then Return                   ' another program's notification
+  aTag = $cIds[sId]
+  Select Case CStr(aArgs[1])
+    Case "disk-examine"
+      Exec ["setsid", "-f", "env", "-C", User.Home, "mate-disk-usage-analyzer", aTag[0]]
+    Case "disk-trash"
+      Exec ["gio", "trash", "--empty"]
+      $hHost.Log("emptied the trash")
+    Case "disk-ignore"
+      $cIgnored[aTag[1]] = True
+      $hHost.Log("no more warnings about " & aTag[0] & " until the next login")
+  End Select
 
-  While Not Eof(Last)
-    Line Input #Last, sLine
-    sLine = Trim(sLine)
-    If $bStopped Then Return
-    If IsInteger(sLine) And If Not aTag[2] Then         ' the first line: the notification's id
-      aTag[2] = sLine
-      $cIds[sLine] = True
-      Continue
-    Endif
-    Select Case sLine
-      Case "examine"
-        Exec ["setsid", "-f", "env", "-C", User.Home, "mate-disk-usage-analyzer", sMount]
-      Case "trash"
-        Exec ["gio", "trash", "--empty"]
-        $hHost.Log("emptied the trash")
-      Case "ignore"
-        $cIgnored[sKey] = True
-        $hHost.Log("no more warnings about " & sMount & " until the next login")
-    End Select
-  Wend
+Catch
+  $hHost.Problem("error: " & Error.Text & " in Action_Message")
 
 End
 

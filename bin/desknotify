@@ -857,7 +857,7 @@ Class NotePopup
   Public Sub Fill(sApp As String, hPicture As Picture, sSummary As String, sBody As String, aActions As String[], iTimeout As Integer, aColours As Integer[], bCritical As Boolean)
 
     Dim sText As String
-    Dim iTextWidth, iHeight, i As Integer
+    Dim iTextWidth, iHeight, iRow, i As Integer
     Dim hButton As Button
     Dim hSpring As Panel
 
@@ -895,7 +895,14 @@ Class NotePopup
         hButton.Background = aColours[3]
         hButton.Foreground = aColours[1]                  ' set: gb.gtk3 draws a button's default text dark under the pointer
         hButton.Width = Max(80, hButton.Font.TextWidth(hButton.Text) + 24)
+        iRow += hButton.Width + RowGap
       Next
+      If iRow - RowGap > iTextWidth Then                ' too wide for the row (three buttons): as narrow as their text
+        For i = 1 To $hButtons.Children.Max             ' (0 is the spring)
+          hButton = $hButtons.Children[i]
+          hButton.Width = hButton.Font.TextWidth(hButton.Text) + 18
+        Next
+      Endif
     Endif
     $hButtons.Height = IIf($hButtons.Children.Count > 0, 30, 0)
     $hButtons.Visible = $hButtons.Children.Count > 0
