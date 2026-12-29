@@ -93,12 +93,13 @@ Private $sAfter As String                               ' logout, shutdown or re
 Private $iEndStep As Integer
 Private $fStepEnd As Float
 Private $hEndTimer As Timer
-Private $hAsk As Process
+Private $hAsk As Process                                ' busctl: sends the question (AskAnyway)
+Private $hAskWatch As DBusObserver                      ' a button of a notification was clicked
+Private $sAskId As String                               ' the question's notification id
 Private $hStart As Process                              ' deskstart: the start-up screen
 Private $hStartWait As Timer                            ' at most this long for its "ready"
 Private $bGoing As Boolean                              ' the phases have begun
 Private $pX As Pointer                                  ' our X connection, open for the session (see XInternAtom)
-Private $sAskOut As String
 Private $sAskAfter As String
 
 Private $sLogLevel As String                            ' Log/Level as last read (LogLevel)
@@ -131,6 +132,7 @@ Public Sub Main()
     Quit 1
   Endif
   $hCallWatch = New DBusObserver(DBus.Session, DBus.Method, BusPath, "*", BusName, "*") As "CallWatch"
+  $hAskWatch = New DBusObserver(DBus.Session, DBus.Signal, "/org/freedesktop/Notifications", "ActionInvoked", "org.freedesktop.Notifications", "*") As "AskWatch"
   $hNameWatch = New DBusObserver(DBus.Session, DBus.Signal, "/org/freedesktop/DBus", "NameOwnerChanged", "org.freedesktop.DBus", "*") As "NameWatch"
   Signal[Signal.SIGTERM].Catch
   Signal[Signal.SIGINT].Catch
@@ -1058,10 +1060,14 @@ Private Sub Finish()
 
 End
 
-'' Something holds the end back: a notification names it and offers to end anyway
+'' Something holds the end back: a notification names it and offers to end anyway. Sent by busctl: notify-send leaves the
+'' buttons out on Ubuntu 26.04 and Linux Mint 27 (their AppArmor rule for it forbids the question whether there can be
+'' buttons). Asked again while it is open, it is replaced
 Private Sub AskAnyway(sAfter As String, aWho As String[])
 
   Dim sAction As String
+  Dim sReplaces As String = "0"
+  Dim aCmd As String[]
 
   If $hAsk Then Return
   Select Case sAfter
@@ -1073,9 +1079,12 @@ Private Sub AskAnyway(sAfter As String, aWho As String[])
       sAction = "Log Out Anyway"
   End Select
   Note("held back: " & aWho.Join("; "))
-  $sAskOut = ""
   $sAskAfter = sAfter
-  Try $hAsk = Exec ["notify-send", "-u", "critical", "-a", "Session", "-i", "system-log-out", "-A", "anyway=" & sAction, "-A", "cancel=Cancel", "Programs are keeping the session open", aWho.Join("\n")] For Read As "Ask"
+  If $sAskId Then sReplaces = $sAskId
+  aCmd = ["busctl", "--user", "call", "--", "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify", "susssasa{sv}i"]
+  aCmd.Insert(["Session", sReplaces, "system-log-out", "Programs are keeping the session open", aWho.Join("\n")])
+  aCmd.Insert(["4", "session-anyway", sAction, "session-cancel", "Cancel", "1", "urgency", "y", "2", "-1"])
+  Try $hAsk = Exec aCmd For Read As "Ask"
   If Error Then
     Problem("could not ask: " & Error.Text)
     $hAsk = Null
@@ -1083,27 +1092,42 @@ Private Sub AskAnyway(sAfter As String, aWho As String[])
 
 End
 
+'' busctl's answer: "u 12", the notification's id
 Public Sub Ask_Read()
 
-  Dim sText As String
+  Dim sLine As String
 
-  Try sText = Read #Last, Lof(Last)
-  $sAskOut &= sText
+  Try Line Input #Last, sLine
+  sLine = Trim(Mid(sLine, 3))
+  If IsInteger(sLine) Then $sAskId = sLine
 
 End
 
 Public Sub Ask_Kill()
 
   $hAsk = Null
-  If Trim($sAskOut) = "anyway" Then
-    Note("ending anyway")
-    EndSession($sAskAfter, True)
-  Else
-    Note("the end was cancelled")
-  Endif
+  If Last.Value <> 0 Then Problem("could not ask: busctl ended with " & CStr(Last.Value))
+
+End
+
+Public Sub AskWatch_Message()
+
+  Dim aArgs As Variant[]
+
+  aArgs = $hAskWatch.Message.Arguments
+  If Not $sAskId Or If CStr(aArgs[0]) <> $sAskId Then Return   ' another program's notification
+  Select Case CStr(aArgs[1])
+    Case "session-anyway"
+      $sAskId = ""
+      Note("ending anyway")
+      EndSession($sAskAfter, True)
+    Case "session-cancel"
+      $sAskId = ""
+      Note("the end was cancelled")
+  End Select
 
 Catch
-  Problem("error: " & Error.Text & " in Ask_Kill")
+  Problem("error: " & Error.Text & " in AskWatch_Message")
 
 End
 
