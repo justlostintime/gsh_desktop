@@ -33,6 +33,8 @@
 ''' The sound button (before the tray, when pactl is there: PipeWire or PulseAudio) shows the volume of the default
 ''' output: a click opens the slider, mute and the outputs to choose from; the wheel makes it louder or softer by 5 %,
 ''' a middle click mutes, a right click offers Mute and Sound Settings. It follows every change (pactl subscribe).
+''' The level and mute of each output are kept in ~/.gshdesktop/config/deskpanel-volume and set again after a login and
+''' a lock (the login screen's own sound service changes them).
 '''
 ''' The system tray shows the status icons programs publish on the session D-Bus (org.x.StatusIcon, the XApp status
 ''' icons): MATE's own applets do. The panel registers as a status icon monitor
@@ -200,6 +202,10 @@ Private $hVolEvents As Process                          ' pactl subscribe: told 
 Private $hVolRead As Timer                              ' reads the volume a moment after a change (changes come in bursts)
 Private $hVolSet As Timer                               ' sets the volume the slider asks for, not at every pixel
 Private $hVolRestart As Timer                           ' pactl subscribe again when it ended (the sound server restarted)
+Private $cVolKept As Collection                         ' each output's level and mute as the user left them (KeptPath)
+Private $aVolSet As New String[]                        ' the outputs that have had their kept level in this session
+Private $hVolKeep As Timer                              ' writes $cVolKept a moment after the last change
+Private $hVolBack As Timer                              ' runs while the login screen is in front (locked): waits for our return
 Private $iVolume As Integer = -1                        ' the default output's volume in %; -1: no sound server
 Private $bMuted As Boolean
 Private $sSink As String                                ' the default output
@@ -3366,6 +3372,11 @@ Private Sub VolumeStart()
   $hVolSet.Delay = 40
   $hVolRestart = New Timer As "VolRestart"
   $hVolRestart.Delay = 3000
+  $hVolKeep = New Timer As "VolKeep"
+  $hVolKeep.Delay = 2000
+  $hVolBack = New Timer As "VolBack"
+  $hVolBack.Delay = 1000
+  KeptLoad()
   VolumeRead()
   VolumeSubscribe()
 
@@ -3385,6 +3396,93 @@ Private Sub VolumeStop()
 
   $hVolEvents = Null                                    ' its Kill event then starts no new one
   If hProcess Then Try hProcess.Kill()
+  If $hVolKeep And If $hVolKeep.Enabled Then VolKeep_Timer()
+
+End
+
+'' The file with the kept levels: a line for each output, its name, the volume in % and 1 when muted, tabs between
+Private Sub KeptPath() As String
+
+  Dim sName As String = "deskpanel-volume"
+
+  If $sSegment <> User.Name & "desk" Then sName &= "-" & $sSegment
+  Return User.Home &/ ".gshdesktop/config" &/ sName
+
+End
+
+Private Sub KeptLoad()
+
+  Dim sLine, sText As String
+  Dim aPart As String[]
+
+  $cVolKept = New Collection
+  Try sText = File.Load(KeptPath())                     ' none yet: nothing kept
+  For Each sLine In Split(sText, "\n", "", True)
+    aPart = Split(sLine, "\t")
+    If aPart.Count = 3 And If IsInteger(aPart[1]) Then $cVolKept[aPart[0]] = aPart[1] & "\t" & aPart[2]
+  Next
+
+End
+
+Public Sub VolKeep_Timer()
+
+  Dim sText, sKept As String
+
+  $hVolKeep.Stop()
+  For Each sKept In $cVolKept
+    sText &= $cVolKept.Key & "\t" & sKept & "\n"
+  Next
+  Try File.Save(KeptPath(), sText)
+  If Error Then Problem("the volume could not be kept: " & Error.Text)
+
+End
+
+'' The login screen has a sound service of its own, which sets every output to its standard 40 %, at a login and when
+'' the screen is locked; ours takes that for the user's wish. So the user's own level is kept here, and an output gets it
+'' again when it is first the default one in a session, and after the login screen was in front
+Private Sub VolumeKeep()
+
+  Dim sNow As String = CStr($iVolume) & "\t" & CStr(Abs(CInt($bMuted)))
+  Dim aPart As String[]
+
+  If $iVolume < 0 Or Not $sSink Then Return
+  If $hVolBack.Enabled Then Return
+  If Not OurScreen() Then                               ' what changes now is not the user's doing
+    $hVolBack.Start()
+    Return
+  Endif
+  If Not $aVolSet.Exist($sSink) Then
+    $aVolSet.Add($sSink)
+    If $cVolKept.Exist($sSink) And If $cVolKept[$sSink] <> sNow Then
+      aPart = Split($cVolKept[$sSink], "\t")
+      Exec ["pactl", "set-sink-volume", $sSink, aPart[0] & "%"]
+      Exec ["pactl", "set-sink-mute", $sSink, aPart[1]]
+      Return                                            ' the event of the change shows it
+    Endif
+  Endif
+  If $cVolKept.Exist($sSink) And If $cVolKept[$sSink] = sNow Then Return
+  $cVolKept[$sSink] = sNow
+  $hVolKeep.Restart()
+
+End
+
+'' Whether this session has the screen (a lock and a switch of users put the login screen in front)
+Private Sub OurScreen() As Boolean
+
+  Dim sConsole As String
+
+  If Not Env["XDG_VTNR"] Then Return True
+  Try sConsole = Trim(File.Load("/sys/class/tty/tty0/active"))
+  Return Not sConsole Or sConsole = "tty" & Env["XDG_VTNR"]
+
+End
+
+Public Sub VolBack_Timer()
+
+  If Not OurScreen() Then Return
+  $hVolBack.Stop()
+  $aVolSet.Clear()
+  VolumeRead()
 
 End
 
@@ -3443,6 +3541,7 @@ Private Sub VolumeRead()
   Try Exec ["pactl", "get-sink-mute", "@DEFAULT_SINK@"] To sOut
   $bMuted = InStr(sOut, "yes") > 0
   $sSinkName = SinkName($sSink)
+  VolumeKeep()
   VolumeShow()
 
 Catch
@@ -3706,9 +3805,9 @@ Private Sub VolumePopup()
   $hVolWin.Resize(Min(iW, 560), iH + (iGaps + 2) * Desktop.Scale)   ' the spacing between the rows, the margin above and below
 
   PlaceBeside($hVolWin, $hVolume)
-  $hVolWin.Show()
+  $hVolSlider.SetFocus()                                ' before Show: the window gives it the focus when it becomes active
+  $hVolWin.Show()                                       ' the arrow keys then move it, Escape closes
   $hVolWin.Activate()
-  $hVolSlider.SetFocus()                                ' the arrow keys move it, Escape closes
 
 End
 
