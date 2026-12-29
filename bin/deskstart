@@ -108,7 +108,7 @@ Public Sub Main()
     Inc i
   Wend
   If Not Env["DISPLAY"] Then
-    Error "deskstart: no X11 display"
+    Try Error "deskstart: no X11 display"
     Ready()
     Quit 1
   Endif
@@ -135,7 +135,7 @@ Private Sub Problem(sText As String)
   Dim hFile As File
   Dim sDir As String = User.Home &/ ".gshdesktop"
 
-  Error "deskstart: "; sText
+  Try Error "deskstart: "; sText                         ' desksession does not read it: a broken pipe
   If Not IsDir(sDir) Then Return
   Try hFile = Open sDir &/ "deskstart.log" For Append
   If Not hFile Then Return
@@ -294,7 +294,7 @@ Private Sub GiveUp()
   For i = 0 To $aParts.Max
     If $aAlive[i] = 0 Then aMissing.Add($aLabels[i] & " (" & $aParts[i] & ")")
   Next
-  Error "deskstart: not started after 10 minutes: "; aMissing.Join(", ")
+  Try Error "deskstart: not started after 10 minutes: "; aMissing.Join(", ")
   Try Exec ["notify-send", "-u", "critical", "-i", "dialog-warning", "The gsh desktop did not fully start", "Not running after 10 minutes: " & aMissing.Join(", ")]
   Finish()
 
