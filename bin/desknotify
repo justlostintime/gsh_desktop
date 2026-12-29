@@ -717,6 +717,7 @@ End
 
 '' The object on D-Bus: org.freedesktop.Notifications, spec 1.2. Unsigned values (u) arrive as Integers
 Class NotifyServer
+Export
 Inherits DBusObject
 
   Public Function org_freedesktop_Notifications_GetCapabilities() As NoteStrings
@@ -754,18 +755,22 @@ Inherits DBusObject
 
 End Class
 
-'' The types D-Bus needs back: an unsigned id, the server's four strings, the list of capabilities
+'' The types D-Bus needs back: an unsigned id, the server's four strings, the list of capabilities. gb.dbus describes
+'' only exported classes to other programs (Python's dbus reads that before it calls), so these and the server are
 Class NoteId
+Export
 Inherits DBusVariant
   Public Const Signature As String = "u"
 End Class
 
 Class NoteInfo
+Export
 Inherits DBusValues
   Public Const Signature As String = "ssss"
 End Class
 
 Class NoteStrings
+Export
 Inherits DBusValues
   Public Const Signature As String = "as"
 End Class
