@@ -1,5 +1,6 @@
 #!/bin/bash
-# Build the gsh desktop's Debian package: gsh-desktop_<version>_all.deb in this folder.
+# Build the gsh desktop's Debian package, gsh-desktop_<version>_all.deb: into ../Distribution/gsh_desktop when there is
+# a folder ../Distribution beside this one, else into this folder.
 #
 #   ./build-deb.sh [version]     the version: the argument, else the file VERSION
 #
@@ -30,7 +31,9 @@ cd "$(dirname "$0")"
 VERSION="${1:-$(cat VERSION 2>/dev/null)}"
 [ -n "$VERSION" ] || { echo "build-deb.sh: no version (give one, or put it in the file VERSION)" >&2; exit 2; }
 NAME=gsh-desktop
-DEB="${NAME}_${VERSION}_all.deb"
+OUT=.
+if [ -d ../Distribution ]; then OUT=../Distribution/gsh_desktop; mkdir -p "$OUT"; fi
+DEB="$OUT/${NAME}_${VERSION}_all.deb"
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/gsh-desktop-deb.XXXXXX")
 trap 'rm -rf "$ROOT"' EXIT
 chmod 755 "$ROOT"                                       # (mktemp makes it private; dpkg would copy that)

@@ -462,7 +462,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   never start in the gsh desktop. `install.sh --uninstall` stops the programs and removes the files, and prints the
   `sudo rm` for the login screen's files. The installed programs are copies: install again after a change.
 - `build-deb.sh [version]` - builds the Debian package `gsh-desktop_<version>_all.deb` (the version: the argument,
-  else the file `VERSION`, now 0.1.2): the programs in `/usr/bin`, gsh Settings' pages and desksettings' plugins in
+  else the file `VERSION`), into this folder, or into `../Distribution/gsh_desktop` when there is a folder
+  `../Distribution` beside the project: the programs in `/usr/bin`, gsh Settings' pages and desksettings' plugins in
   `/usr/share/gsh-desktop`, the startup entries in `/etc/xdg/autostart` (each `OnlyShowIn=GSH`), the menu entries,
   the login screen's choice and its gsh logo, the icon and the portal settings. It depends on gsh (1.8.5-24 or later,
   its PPA), Gambas 3.22 or later and the components the desktop uses, the tools it runs (xrandr, xinput, dconf,
