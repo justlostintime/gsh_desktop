@@ -28,8 +28,8 @@
 ''' error.
 '''
 ''' Variables, kept up to date while deskd runs and freed when it ends:
-'''   deskwindows        Collection: window id -> Collection of title, desktop, x, y, w, h, minimized, maximized,
-'''                      fullscreen. Windows with skip taskbar set, docks (panels) and the desktop are left out
+'''   deskwindows        Collection, in the order the windows opened: window id -> Collection of title, desktop, x, y, w,
+'''                      h, minimized, maximized, fullscreen. Windows with skip taskbar set, docks (panels) and the desktop are left out
 '''   deskactive         id of the active window, "" when none; deskactivetitle its title
 '''   deskworkspace      the current workspace, from 0; deskworkspaces how many there are
 '''   desktheme          dark or light: the color-scheme the desktop portal reports (org.gnome.desktop.interface
@@ -583,6 +583,7 @@ Private Sub ReadDesktop(bEvents As Boolean)
     Endif
   Next
 
+  cNow = InOrder(cNow)
   iId = ActiveId()
   If iId Then sActive = WindowId(iId)
   If Not cNow.Exist(sActive) Then sActive = ""          ' the desktop or a panel: no window of yours is active
@@ -721,6 +722,29 @@ Private Sub RunHandler(sName As String, aArgs As String[], aEnv As String[])
   aCommand.Insert(aArgs)
   Try Exec aCommand With aEnv              ' not waited for: a slow handler does not hold up the desktop
   If Error Then Problem("handler " & sFile & ": " & Error.Text)
+
+End
+
+'' The windows in the order they opened (_NET_CLIENT_LIST). Desktop.Windows has them as they lie on each other, which
+'' changes with each click: the panel's buttons and the window list changed places
+Private Sub InOrder(cWindows As Collection) As Collection
+
+  Dim cOrdered As New Collection
+  Dim cWin As Collection
+  Dim aIds As Integer[]
+  Dim iId As Integer
+  Dim sId As String
+
+  Try aIds = X11.GetWindowProperty(X11.RootWindow, "_NET_CLIENT_LIST")
+  If Not aIds Then Return cWindows
+  For Each iId In aIds
+    sId = WindowId(iId)
+    If cWindows.Exist(sId) Then cOrdered[sId] = cWindows[sId]
+  Next
+  For Each cWin In cWindows                             ' any not in that list (yet): at the end
+    If Not cOrdered.Exist(cWindows.Key) Then cOrdered[cWindows.Key] = cWin
+  Next
+  Return cOrdered
 
 End
 
