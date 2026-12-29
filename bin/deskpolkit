@@ -9,11 +9,13 @@
 '''         deskpolkit -q [segment]             stop it
 '''         deskpolkit --process PID [segment]  the agent of that one process only (a test: the session keeps its own)
 '''
-''' deskpolkit never checks a password: polkit's own helper (polkit-agent-helper-1, setuid root) is given the request's
-''' cookie and the password through a pipe, asks PAM, and tells polkit itself. The password is never written to the
-''' log or kept: the field is cleared once it is sent. A wrong password says so and asks again; Cancel, Escape or
-''' closing the box refuses; polkit can withdraw a request (the program asking ended), and the box closes. Several
-''' requests at once are shown one after the other.
+''' deskpolkit never checks a password: polkit's own helper (polkit-agent-helper-1) is given the request's cookie and
+''' the password, asks PAM, and tells polkit itself. Where polkit has the socket /run/polkit/agent-helper.socket
+''' (polkit 127, Linux Mint 27) systemd runs the helper behind it; without it deskpolkit starts the helper (setuid
+''' root) and talks to it through a pipe. The password is never written to the log or kept: the field is cleared once
+''' it is sent. A wrong password says so and asks again; a helper that fails without asking says so and is not tried
+''' again; Cancel, Escape or closing the box refuses; polkit can withdraw a request (the program asking ended), and
+''' the box closes. Several requests at once are shown one after the other.
 '''
 ''' D-Bus: polkit calls the agent on the system bus and waits while the box is open, so each call is answered later.
 ''' gb.dbus answers a call only inside its handler, and serves an object only after taking a bus name, which the
@@ -24,7 +26,8 @@
 ''' says so and ends. Colours follow the desktop's colour mode (deskmode, as for the other programs; without deskd:
 ''' dark). Log: ~/.gshdesktop/deskpolkit.log (each request's action and program, and how it ended).
 '''
-''' Needs X11, gb.gtk3, gb.form, gb.desktop, gb.desktop.x11, gb.signal, libdbus-1, polkit (polkitd and its helper).
+''' Needs X11, gb.gtk3, gb.form, gb.desktop, gb.desktop.x11, gb.signal, gb.net, libdbus-1, polkit (polkitd,
+''' its helper).
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -34,7 +37,7 @@
 
 ClassRef Shm
 ClassRef ShmMem
-Use "gb.gtk3", "gb.form", "gb.desktop", "gb.desktop.x11", "westwood.shmmem:2.4", "gb.signal"
+Use "gb.gtk3", "gb.form", "gb.desktop", "gb.desktop.x11", "westwood.shmmem:2.4", "gb.signal", "gb.net"
 
 ' X errors: GTK ends the program on one it did not expect. A handler of our own ignores them (getpid as a C
 ' callback that does nothing); GTK puts its handler back in place for the errors it checks
@@ -75,6 +78,7 @@ Private Const Authority As String = "org.freedesktop.PolicyKit1"
 Private Const AuthorityPath As String = "/org/freedesktop/PolicyKit1/Authority"
 Private Const AgentPath As String = "/org/gsh/desktop/PolkitAgent"
 Private Const AgentIface As String = "org.freedesktop.PolicyKit1.AuthenticationAgent"
+Public Const HelperSocket As String = "/run/polkit/agent-helper.socket"
 Private Const Cancelled As String = "org.freedesktop.PolicyKit1.Error.Cancelled"
 Private Const Modes As String = "dark,light,system"
 Private Const MethodCall As Integer = 1
@@ -832,7 +836,8 @@ Class AuthBox
   Private $hInfo As TextLabel
   Private $hOk As Button
   Private $hCancel As Button
-  Private $hHelper As Process
+  Private $hHelper As Stream                            ' a Socket to the helper, or its Process
+  Private $bAsked As Boolean                            ' this try has asked for something
   Private $sBuffer As String
   Private $aColours As Integer[]
   Private $bDone As Boolean
@@ -1059,19 +1064,41 @@ Class AuthBox
     StopHelper()
     If Not Who() Then Return
     $sBuffer = ""
-    $hHelper = Exec [MMain.HelperPath, Who()] For Read Write As "Helper"
+    $bAsked = False
+    If Not ConnectHelper() Then $hHelper = Exec [MMain.HelperPath, Who()] For Read Write As "Helper"
     Print #$hHelper, Request.Cookie
+
+  End
+
+  '' The helper behind polkit's socket: it wants the user's name first. False when there is no such socket
+  Private Sub ConnectHelper() As Boolean
+
+    Dim hSocket As Socket
+
+    If Not Exist(MMain.HelperSocket) Then Return False
+    hSocket = New Socket As "Helper"
+    hSocket.Connect(MMain.HelperSocket)
+    If hSocket.Status <> Net.Connected Then Return False
+    $hHelper = hSocket
+    Print #$hHelper, Who()
+    Return True
+  Catch
+    MMain.Problem("polkit's socket: " & Error.Text)
+    Return False
 
   End
 
   Private Sub StopHelper()
 
-    Dim hOld As Process = $hHelper
+    Dim hOld As Stream = $hHelper
+    Dim hProcess As Process
 
     $hHelper = Null
-    If hOld Then
-      Try Close #hOld                                   ' no more input: the helper fails and ends
-      Try hOld.Kill
+    If Not hOld Then Return
+    Try Close #hOld                                     ' no more input: the helper fails and ends
+    If hOld Is Process Then
+      hProcess = hOld
+      Try hProcess.Kill
     Endif
 
   End
@@ -1097,11 +1124,19 @@ Catch
 
   End
 
+  '' The socket was closed with no answer
+  Public Sub Helper_Closed()
+
+    If Last = $hHelper Then HelperLine("FAILURE")
+
+  End
+
   Private Sub HelperLine(sLine As String)
 
     Dim sText As String
 
     If sLine Begins "PAM_PROMPT_ECHO_OFF " Or If sLine Begins "PAM_PROMPT_ECHO_ON " Then
+      $bAsked = True
       sText = Trim(Mid(sLine, InStr(sLine, " ") + 1))
       If sText Ends ":" Then sText = Left(sText, -1)
       $hPrompt.Text = sText
@@ -1116,6 +1151,10 @@ Catch
     Else If sLine = "SUCCESS" Then
       Request.AnsweredAs = Who()
       Finish(True)
+    Else If sLine = "FAILURE" And If Not $bAsked Then ' it never asked: a new try would end the same way
+      MMain.Problem("polkit's helper failed without asking for a password")
+      StopHelper()
+      If Not $hInfo.Text Then ShowInfo("The password cannot be checked: polkit's helper does not work.")
     Else If sLine = "FAILURE" Then                    ' after PAM's delay (about 2 s): the try is over only now
       ShowInfo("That did not work. Try again.")
       $hField.Text = ""

@@ -261,8 +261,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   administrator (updates, Synaptic, `pkexec`, a printer, a disk), polkit asks it to check who is at the keyboard. A
   dark box, as tall as what it shows, on the screen the pointer is on: polkit's message, the program and the action,
   who may answer (a choice when there are several administrators), the password. It never checks the password
-  itself: polkit's own helper (`polkit-agent-helper-1`, setuid root) gets the request's cookie and the password
-  through a pipe, asks PAM and tells polkit. The password is never logged or kept. A wrong one asks again; Cancel,
+  itself: polkit's own helper (`polkit-agent-helper-1`) gets the request's cookie and the password, through polkit's
+  socket where it has one (polkit 127, Linux Mint 27), else through a pipe; it asks PAM and tells polkit. The
+  password is never logged or kept. A wrong one asks again; a helper that cannot work says why, once; Cancel,
   Escape or closing refuses; a request polkit withdraws (the program asking ended) closes the box; several requests
   are shown one after the other; when polkit restarts it registers again. Its connection to the system bus is
   libdbus-1 by Extern: polkit waits while the box is open, and gb.dbus can answer a call only inside its handler
