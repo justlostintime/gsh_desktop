@@ -413,15 +413,15 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   `~/.gshdesktop/deskstart.log`. The compile options cannot be lowered to save time: they are part of the cached
   file's name, so the parts would compile it again.
 - `bin/gsh_assets` - the parts of the gsh desktop, from an icon in the panel's tray (the gsh logo with an orange
-  dot). A click opens a list of the desktop's programs, gsh Settings' pages and desksettings' plugins, each with its
+  dot). A click opens a list of the desktop's programs, gsh Settings' pages, desksettings' plugins and the desktop toys, each with its
   version (the date and commit of its stamp), the file in use (the installed one, or your copy) and what it is (its
   `''` summary line). A double click opens the file in an editor (Gambas
   colours, dark in the dark mode): **Save local copy** (Ctrl+S) saves your copy where it is found first, a program
   in `~/.local/bin` (before `/usr/bin` in the PATH), a page in `~/.gshdesktop/prefs`, a plugin in
-  `~/.gshdesktop/plugins`; the installed files are never changed (with install.sh the programs are in
+  `~/.gshdesktop/plugins`, a toy in `~/.gshdesktop/toys`; the installed files are never changed (with install.sh the programs are in
   `~/.local/bin` themselves, so saving a program there replaces it). **Check** compiles the text as it is and lists
   the compiler's messages (a double click goes to the line). A right click on a part: Edit, Check (in its editor),
-  Restart (a running program), Revert to distribution version (when you have your own copy), and Help (when the file has help
+  Restart (a running program; for a toy on the desktop **Restart the toys**: all of them start again), Revert to distribution version (when you have your own copy), and Help (when the file has help
   comments: its `''` summary and `'''` text in a window). **Revert to distribution version** deletes your copy (asks first, and offers to save it elsewhere first, by default in `~/.gshdesktop/saved`).
   **Restart it** stops a running program and starts it again with the file now in use. Closing with changes asks:
   save and close, close without saving, or cancel. The icon's menu: show the list, start with the desktop or not,

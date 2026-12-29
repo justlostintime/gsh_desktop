@@ -1647,9 +1647,20 @@ End
 
 ' ---------------------------------------------------------------- install, download, remove, run
 
+'' The script farm-install: beside this file, or the installed one when this is your own copy
+Private Sub Helper() As String
+
+  Dim sDir As String
+
+  Try sDir = $hHost.Folder("farm-install")
+  If Error Then sDir = $hHost.Folder()                  ' a desktoys from before an upgrade still runs
+  Return sDir &/ "farm-install"
+
+End
+
 Private Sub Work(sDoes As String)
 
-  Dim aCmd As String[] = ["gsh", "-u", "--", $hHost.Folder() &/ "farm-install"]
+  Dim aCmd As String[] = ["gsh", "-u", "--", Helper()]
   Dim cItem As Collection
   Dim sKey As String = KeyOf($sChosen)
   Dim sPath As String

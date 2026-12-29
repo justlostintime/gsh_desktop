@@ -6,20 +6,21 @@
 '''         gsh_assets -q [segment]    stop it
 '''
 ''' A click on the icon opens the list, another closes it; its menu (right click) opens it, starts the icon with the
-''' desktop or not, and quits. The list has the desktop's programs, the gsh Settings window's pages and desksettings'
-''' plugins, each with the file in use (installed, or your local copy) and what it is. A double click opens the file in
-''' an editor (Gambas colours):
+''' desktop or not, and quits. The list has the desktop's programs, the gsh Settings window's pages, desksettings'
+''' plugins and the desktop toys, each with the file in use (installed, or your local copy) and what it is. A double
+''' click opens the file in an editor (Gambas colours):
 '''   Save local copy   your copy, where it is found first: a program in ~/.local/bin (before /usr/bin in your PATH),
-'''                     a page in ~/.gshdesktop/prefs, a plugin in ~/.gshdesktop/plugins. The installed files are never
-'''                     changed (they belong to the package); when the desktop was installed by install.sh into
-'''                     ~/.local/bin, a program saved is that one
+'''                     a page in ~/.gshdesktop/prefs, a plugin in ~/.gshdesktop/plugins, a toy in
+'''                     ~/.gshdesktop/toys. The installed files are never changed (they belong to the package);
+'''                     when the desktop was installed by install.sh into ~/.local/bin, a program saved is that one
 '''   Check             compiles the text as it is in the editor and lists the compiler's messages
 '''   Revert to distribution version
 '''                     deletes your local copy (asks first, and offers to save it elsewhere first, by default in
 '''                     ~/.gshdesktop/saved): the file the package installed is used again
 '''   Restart it        a program that runs: stopped and started again with the file now in use
+'''   Restart the toys  for a toy on your desktop: all toys start again, each with the file now in use
 ''' A change takes effect when the program starts again, a page when gsh Settings shows it again, a plugin when
-''' desksettings starts again.
+''' desksettings starts again, a toy when the toys start again.
 '''
 ''' Needs X11, gb.gtk3, gb.form, gb.form.editor, gb.gui.trayicon, gb.settings and gsh's gb.scripter.
 '
@@ -38,7 +39,7 @@ Extern execve(sPath As String, pArgv As Pointer, pEnv As Pointer) As Integer In 
 Private Const AutostartName As String = "gsh-assets.desktop"
 Private Const IconSize As Integer = 64
 ' the programs that can be restarted while the desktop runs, and how they start (desksession not: it is the session)
-Private Const Restartable As String = "deskd deskicons deskpanel deskmenu desklaunch desknotify deskscreen desksettings deskpolkit deskwm gsh_assets"
+Private Const Restartable As String = "deskd deskicons deskpanel deskmenu desklaunch desknotify deskscreen desksettings deskpolkit deskwm desktoys gsh_assets"
 
 Private $sSegment As String
 Private $sPidFile As String
@@ -244,12 +245,12 @@ Private Sub Fill()
   Dim sKind, sName, sKey, sOpen As String
   Dim aOpen As New String[]
 
-  For Each sKind In ["program", "page", "plugin"]
+  For Each sKind In ["program", "page", "plugin", "toy"]
     If $hList.Exist(sKind) And If $hList[sKind].Expanded Then aOpen.Add(sKind)
   Next
-  If $hList.Count = 0 Then aOpen = ["program", "page", "plugin"]
+  If $hList.Count = 0 Then aOpen = ["program", "page", "plugin", "toy"]
   $hList.Clear()
-  For Each sKind In ["program", "page", "plugin"]
+  For Each sKind In ["program", "page", "plugin", "toy"]
     $hList.Add(sKind, KindTitle(sKind))
     For Each sName In Names(sKind)
       sKey = sKind & "/" & sName
@@ -287,7 +288,9 @@ Public Sub List_Menu()
   $sMenuKey = sKey
   sKind = KeyKind(sKey)
   sName = KeyName(sKey)
-  $hRestartItem.Visible = sKind = "program" And CanRestart(sName) And sName <> "gsh_assets"
+  $hRestartItem.Visible = CanRestartPart(sKind, sName) And sName <> "gsh_assets"
+  $hRestartItem.Text = "Restart"
+  If sKind = "toy" Then $hRestartItem.Text = "Restart the toys"
   $hInstalledItem.Visible = LocalPath(sKind, sName) <> "" And InstalledPath(sKind, sName) <> ""
   $hHelpItem.Visible = HelpOf(InUse(sKind, sName))[0] <> ""
   $hHelpLine.Visible = $hHelpItem.Visible
@@ -313,7 +316,7 @@ End
 '' With its editor open the editor does it (it warns about changes not saved and shows the outcome)
 Public Sub RowRestart_Click()
 
-  Dim sName As String = KeyName($sMenuKey)
+  Dim sName As String = RestartName(KeyKind($sMenuKey), KeyName($sMenuKey))
   Dim sWhy As String
 
   If $cEditors.Exist($sMenuKey) Then
@@ -511,6 +514,8 @@ Private Sub KindTitle(sKind As String) As String
       Return "Programs"
     Case "page"
       Return "gsh Settings pages"
+    Case "toy"
+      Return "Desktop toys"
     Case Else
       Return "desksettings plugins"
   End Select
@@ -535,6 +540,12 @@ Public Sub InstalledDir(sKind As String) As String
         aDirs.Add(sDir &/ "gsh-desktop/deskprefs")
       Next
       aDirs.Add(File.Dir(File.Dir(ScriptPath())) &/ "share/deskprefs")
+    Case "toy"
+      aDirs.Add(DataHome() &/ "gsh-desktop/desktoys")
+      For Each sDir In DataDirs()
+        aDirs.Add(sDir &/ "gsh-desktop/desktoys")
+      Next
+      aDirs.Add(File.Dir(File.Dir(ScriptPath())) &/ "share/desktoys")
     Case Else
       aDirs.Add(DataHome() &/ "gsh-desktop/desksettings")
       For Each sDir In DataDirs()
@@ -557,16 +568,19 @@ Public Sub LocalDir(sKind As String) As String
       Return User.Home &/ ".local/bin"
     Case "page"
       Return User.Home &/ ".gshdesktop/prefs"
+    Case "toy"
+      Return User.Home &/ ".gshdesktop/toys"
     Case Else
       Return User.Home &/ ".gshdesktop/plugins"
   End Select
 
 End
 
-'' A part's file name: a page's has -page after its name
+'' A part's file name: a page's has -page after its name, a toy's -toy
 Public Sub FileName(sKind As String, sName As String) As String
 
   If sKind = "page" Then Return sName & "-page"
+  If sKind = "toy" Then Return sName & "-toy"
   Return sName
 
 End
@@ -631,6 +645,9 @@ Private Sub Names(sKind As String) As String[]
       If sKind = "page" Then
         If Not (sFile Ends "-page") Then Continue
         sName = Left(sFile, -5)
+      Else If sKind = "toy" Then                        ' (not the scripts beside them, which toys run)
+        If Not (sFile Ends "-toy") Then Continue
+        sName = Left(sFile, -4)
       Else If sKind = "program" Then
         If Not IsDesktopProgram(sDir &/ sFile) Then Continue
       Else
@@ -851,6 +868,38 @@ Public Sub CanRestart(sName As String) As Boolean
 
   If Not Split(Restartable, " ").Exist(sName) Then Return False
   Return RunningPid(sName) <> ""
+
+End
+
+'' A part's file is used again by a restart: a program that runs, a toy on the desktop (all toys start again: one that
+'' failed is tried again only so)
+Public Sub CanRestartPart(sKind As String, sName As String) As Boolean
+
+  If sKind = "program" Then Return CanRestart(sName)
+  If sKind = "toy" Then Return CanRestart("desktoys") And ToyInstalled(sName)
+  Return False
+
+End
+
+'' The program to restart for a part
+Public Sub RestartName(sKind As String, sName As String) As String
+
+  If sKind = "toy" Then Return "desktoys"
+  Return sName
+
+End
+
+'' The toy is on the desktop (installed on the Desktop Toys page of gsh Settings)
+Public Sub ToyInstalled(sName As String) As Boolean
+
+  Dim sConf As String = "desktoys.conf"
+  Dim hConf As Settings
+
+  If $sSegment <> User.Name & "desk" Then sConf = "desktoys-" & $sSegment & ".conf"
+  sConf = User.Home &/ ".gshdesktop/config" &/ sConf
+  If Not Exist(sConf) Then Return False
+  hConf = New Settings(sConf)
+  Return Split(hConf["Toys/Installed", ""], ",", "", True).Exist(sName)
 
 End
 
@@ -1139,8 +1188,13 @@ Public Sub _new(sKind As String, sName As String)
   hButton.Tooltip = "Compile the text as it is now and list the compiler's messages"
   $hInstalled = MakeButton(hRow, "Revert to distribution version", "Installed")
   $hInstalled.Tooltip = "Delete your local copy: the distribution version is used again"
-  $hRestart = MakeButton(hRow, "Restart it", "Restart")
-  $hRestart.Tooltip = "Stop the program and start it again with the file now in use"
+  If $sKind = "toy" Then
+    $hRestart = MakeButton(hRow, "Restart the toys", "Restart")
+    $hRestart.Tooltip = "Start all toys again, each with the file now in use"
+  Else
+    $hRestart = MakeButton(hRow, "Restart it", "Restart")
+    $hRestart.Tooltip = "Stop the program and start it again with the file now in use"
+  Endif
   With New Panel(hRow)
     .Expand = True
   End With
@@ -1232,7 +1286,7 @@ Private Sub ShowState()
   $hStatus.Text = sText
   $hWin.Title = $sName & If2($bChanged, " *", "") & " — gsh assets"
   $hInstalled.Visible = sLocal <> "" And MMain.InstalledPath($sKind, $sName) <> ""
-  $hRestart.Visible = $sKind = "program" And MMain.CanRestart($sName)
+  $hRestart.Visible = MMain.CanRestartPart($sKind, $sName)
 
 End
 
@@ -1305,6 +1359,9 @@ Private Sub TakesEffect() As String
       Return "It is used the next time " & $sName & " starts."
     Case "page"
       Return "gsh Settings shows it the next time the page is opened."
+    Case "toy"
+      If MMain.CanRestartPart($sKind, $sName) Then Return "It is used when the toys start again (Restart the toys)."
+      Return "It is used once the toy is installed on the Desktop Toys page of gsh Settings."
     Case Else
       Return "desksettings uses it when it starts again."
   End Select
@@ -1330,23 +1387,24 @@ End
 Public Sub Restart_Click()
 
   Dim sWhy As String
+  Dim sProgram As String = MMain.RestartName($sKind, $sName)
 
   If $bChanged Then
     If Not Confirm("Your changes are not saved: " & $sName & " starts with the file as it was saved.\n\nRestart it anyway?", "Restart") Then Return
   Endif
-  Say("Restarting " & $sName & "…")
+  Say("Restarting " & sProgram & "…")
   Wait
-  sWhy = MMain.Restart($sName)
+  sWhy = MMain.Restart(sProgram)
   If sWhy Then
     Say(sWhy)
   Else
-    Say($sName & " started again with " & MMain.Home(MMain.InUse("program", $sName)) & ".")
+    Say($sName & " started again with " & MMain.Home(MMain.InUse($sKind, $sName)) & ".")
   Endif
 
 End
 
 '' Compile the text in the editor (saved to a scratch file of the same name): a program as gsh would (gb.scripter,
-'' build only), a page or a plugin as their host loads them (a class)
+'' build only), a page, a plugin or a toy as their host loads them (a class)
 Public Sub Check_Click()
 
   Dim sDir As String = Temp$("check")

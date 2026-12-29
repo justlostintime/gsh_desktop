@@ -724,7 +724,7 @@ Private Sub FindCover()
   Inc $iArt
   $sArt = RunPath("desktoys-music-player.cover" & CStr($iArt Mod 10))
   Try Kill $sArt
-  $hArt = Exec ["gsh", "-u", "--", $hHost.Folder() &/ "music-index", "--cover", Split($aQueue[$iAt], "\t")[0], $sArt] As "Art"
+  $hArt = Exec ["gsh", "-u", "--", Helper(), "--cover", Split($aQueue[$iAt], "\t")[0], $sArt] As "Art"
 
 End
 
@@ -979,10 +979,21 @@ Private Sub IndexPath() As String
 
 End
 
+'' The script music-index: beside this file, or the installed one when this is your own copy
+Private Sub Helper() As String
+
+  Dim sDir As String
+
+  Try sDir = $hHost.Folder("music-index")
+  If Error Then sDir = $hHost.Folder()                  ' a desktoys from before an upgrade still runs
+  Return sDir &/ "music-index"
+
+End
+
 '' Look through the folders again, beside; what was known is there to search meanwhile
 Private Sub ReadFolders()
 
-  Dim aCmd As String[] = ["gsh", "-u", "--", $hHost.Folder() &/ "music-index", IndexPath()]
+  Dim aCmd As String[] = ["gsh", "-u", "--", Helper(), IndexPath()]
 
   If $hReader Then Try $hReader.Kill()
   $sFolders = Folders().Join("|")
