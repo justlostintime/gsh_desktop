@@ -262,9 +262,9 @@ Private $sLogLevel As String                            ' Log/Level as last read
 Private $sLogStamp As String                            ' desktop.conf's date then
 Private $sDrawn As String                               ' what the window buttons show now: redraw only when it changes
 Private $sPinnedDrawn As String                         ' the pinned list drawn: its buttons are rebuilt only when it changes
-Private $sSpacesDrawn As String                         ' the workspaces drawn
 Private $sWinIdsDrawn As String                         ' the windows and starting programs drawn: same ones -> update in place
 Private $bFilling As Boolean                            ' setting a toggle button's Value raises Click: not a user's click
+Private $fPressed As Float                              ' a button is held down since (Timer): no redraw deletes it; 0: none
 Private $bMenuOpen As Boolean                           ' a window button's menu is open: no redraw deletes that button
 Private $hAction As Timer                               ' a window action runs after the menu's click has returned
 Private $sAction As String
@@ -1116,6 +1116,7 @@ End
 
 Public Sub PinButton_MouseDown()
 
+  Held()
   If Not Mouse.Right Then Return
   $bMenuOpen = True                                     ' pinned buttons are made again by a redraw: none while the menu is open
   AppMenu(Last.Tag)
@@ -1281,6 +1282,10 @@ Private Sub Fill()
   Dim aField As String[]
   Dim iCount As Integer
 
+  If $fPressed And If Timer - $fPressed < 2 Then        ' let go of soon (2 s: should its release never come)
+    Changed()
+    Return
+  Endif
   If $bAttached And If Shm.Exist("deskwindows") Then
     cWindows = Shm["deskwindows"]                       ' one copy: each read is a copy
     sActive = Shm["deskactive"]
@@ -1317,23 +1322,28 @@ Private Sub Fill()
     $bFilling = False
   Endif
 
-  sKey = CStr(iSpace) & "/" & CStr(iSpaces)
-  If sKey <> $sSpacesDrawn Then
-    $sSpacesDrawn = sKey
-    $bFilling = True
+  ' the workspaces' buttons stay while there are as many: made again at each change of workspace, about half of the
+  ' clicks that follow each other quickly were lost (the button pressed was deleted before it was let go)
+  $bFilling = True
+  If $hSpaces.Children.Count <> iSpaces Then
     $hSpaces.Children.Clear()
     For i = 0 To iSpaces - 1
       hButton = New ToolButton($hSpaces) As "SpaceButton"
       hButton.Tag = i
       hButton.Text = CStr(i + 1)
       hButton.Toggle = True
-      hButton.Value = i = iSpace
       hButton.Tooltip = "Workspace " & CStr(i + 1)
       hButton.Resize($iHeight - 4, $iHeight - 4)
-      If $iBack >= 0 Then hButton.Foreground = ButtonText(hButton.Value)
+      If $iBack >= 0 Then hButton.Foreground = ButtonText(False)
     Next
-    $bFilling = False
   Endif
+  For i = 0 To iSpaces - 1
+    hButton = $hSpaces.Children[i]
+    If hButton.Value = (i = iSpace) Then Continue
+    hButton.Value = i = iSpace
+    If $iBack >= 0 Then hButton.Foreground = ButtonText(hButton.Value)
+  Next
+  $bFilling = False
 
   sKey = sActive & "|" & sStarting & "|"
   For Each sId In aIds
@@ -1537,8 +1547,40 @@ Public Sub PinButton_Click()
 
 End
 
+'' The left button went down on a pinned, window or workspace button: Fill waits until it is let go
+Private Sub Held()
+
+  If Mouse.Left Then $fPressed = Timer
+
+End
+
+Public Sub PinButton_MouseUp()
+
+  $fPressed = 0
+
+End
+
+Public Sub WinButton_MouseUp()
+
+  $fPressed = 0
+
+End
+
+Public Sub SpaceButton_MouseDown()
+
+  Held()
+
+End
+
+Public Sub SpaceButton_MouseUp()
+
+  $fPressed = 0
+
+End
+
 Public Sub WinButton_MouseDown()
 
+  Held()
   If Mouse.Right Then
     $sMenuId = Last.Tag
     $bMenuOpen = True
@@ -1553,12 +1595,14 @@ Public Sub WinButton_Click()
 
   Dim sId As String = Last.Tag
   Dim hDesk As DesktopWindow
+  Dim aActive As Integer[]
 
   If $bFilling Then Return
+  Try aActive = X11.GetWindowProperty(X11.RootWindow, "_NET_ACTIVE_WINDOW")   ' deskactive may be a moment behind
   Try hDesk = New DesktopWindow(Val("&H" & Mid$(sId, 3)))
   If Not hDesk Then Return
   Try hDesk.Refresh()
-  If $bAttached And If Shm["deskactive"] = sId And If Not hDesk.Minimized Then
+  If aActive And If aActive.Count And If aActive[0] = Val("&H" & Mid$(sId, 3)) And If Not hDesk.Minimized Then
     Try hDesk.Minimized = True                          ' in front already: away with it
   Else
     If hDesk.Minimized Then Try hDesk.Minimized = False
