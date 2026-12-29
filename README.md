@@ -376,7 +376,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   itself when the panel is up, after 5 minutes, or on a click.
 - `bin/desksession` - the gsh desktop's session manager, in place of mate-session (the login screen's "gsh desktop").
   It starts deskstart first and the rest once deskstart says the shared library is ready (or ends, or after 5
-  minutes). Before that it makes the X name `_NET_SUPPORTED` (on a fresh X server gb.gtk3 reads it before any window
+  minutes; it waits longer while deskstart shows that the desktop cannot start). Before that it makes the X name `_NET_SUPPORTED` (on a fresh X server gb.gtk3 reads it before any window
   manager has made it, and GTK ends the program on the X error). Then it starts the session's programs in
   mate-session's phases: Initialization (the keyring...), WindowManager (it waits until the window manager has registered, at most 10 s), Panel, Desktop, Application. The programs are the
   startup entries for the desktop name `GSH` (`~/.config/autostart` first, then `/etc/xdg/autostart`; OnlyShowIn and
@@ -406,7 +406,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   in the root's `_GSH_STARTSCREEN`, and deskwm keeps that window above every window it stacks (the desktop, the panel,
   new frames); it also puts itself on top again every 50 ms. It closes when all are up; a click hides it (the
   desktop still starts); after 10 minutes it gives up and a notification names the parts missing. Shown only when
-  the start takes more than a second. `deskstart --demo` shows it without starting anything. Problems only:
+  the start takes more than a second. When the shared library cannot be loaded, or every part ends with an error, the
+  screen stays and says "The gsh desktop cannot start", with the reason, what to do, and the buttons Try Again (T;
+  only for the library) and Back to the Login Screen (L); desksession waits as long. `deskstart --demo` shows the
+  start-up screen without starting anything, `--demo-failed` the one that says it cannot start. Problems only:
   `~/.gshdesktop/deskstart.log`. The compile options cannot be lowered to save time: they are part of the cached
   file's name, so the parts would compile it again.
 - `bin/gsh_assets` - the parts of the gsh desktop, from an icon in the panel's tray (the gsh logo with an orange

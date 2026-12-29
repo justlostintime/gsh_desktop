@@ -12,9 +12,14 @@
 '''
 ''' Usage:  deskstart [--parts deskwm,deskd,...] [segment]   (desksession runs it; the parts it will start)
 '''         deskstart --demo                                  the screen with pretend parts, for a look
+'''         deskstart --demo-failed                           what it shows when the library cannot be loaded
 '''
 ''' The screen shows itself only when the parts are not all running after a second. A click hides it (the parts
 ''' still start). It gives up after 10 minutes and names the parts that did not start.
+'''
+''' When the shared library cannot be loaded, no part can run: the screen then stays and says so, with the reason, what
+''' to do, and two buttons, Try Again (T) and Back to the Login Screen (L). desksession waits meanwhile (it is told
+''' "failed", then "ready" or "logout"). The same when the library loads but every part ends at once.
 '''
 ''' Problems (only those) go to ~/.gshdesktop/deskstart.log.
 '''
@@ -41,6 +46,7 @@ Extern gdk_window_set_override_redirect(hWindow As Pointer, bOn As Boolean) In "
 Extern XMoveResizeWindow(hDisplay As Pointer, iWindow As Long, iX As Integer, iY As Integer, iW As Integer, iH As Integer) As Integer In "libX11:6"
 Extern XRaiseWindow(hDisplay As Pointer, iWindow As Long) As Integer In "libX11:6"
 Extern XFlush(hDisplay As Pointer) As Integer In "libX11:6"
+Extern XSetInputFocus(hDisplay As Pointer, iWindow As Long, iRevert As Integer, iTime As Long) As Integer In "libX11:6"
 ' its name on the root (_GSH_STARTSCREEN), so the window manager keeps it above the windows it stacks
 Extern XDefaultRootWindow(hDisplay As Pointer) As Long In "libX11:6"
 Extern XInternAtom(hDisplay As Pointer, sName As String, bOnlyIfExists As Boolean) As Long In "libX11:6"
@@ -64,6 +70,13 @@ Private $fStart As Float
 Private $fWarmDone As Float                             ' 0: still compiling
 Private $bFirst As Boolean                              ' the library was compiled now: a first start
 Private $hWarm As Process
+Private $sWarmError As String                           ' what it wrote to its error output
+Private $sFailed As String                              ' why the desktop cannot start (one line each), empty: it can
+Private $bPartsEnded As Boolean                         ' the library loaded, but every part ended: no Try Again
+Private $aBad As New Boolean[]                          ' the part ended with an error
+Private $bDemoFailed As Boolean
+Private $aAgain As Integer[]                            ' the buttons' places: x, y, width, height
+Private $aLogin As Integer[]
 Private $hWin As Window
 Private $hArea As DrawingArea
 Private $hTick As Timer                                 ' the drawing, 20 a second, while shown
@@ -94,9 +107,13 @@ Public Sub Main()
         If i < Args.Count Then sParts = Args[i]
       Case "--demo"
         $bDemo = True
+      Case "--demo-failed"
+        $bDemo = True
+        $bDemoFailed = True
       Case "-h", "--help"
         Print "deskstart [--parts deskwm,deskd,...] [segment]   the start-up screen (desksession runs it)"
         Print "deskstart --demo                                  a look at it, with pretend parts"
+        Print "deskstart --demo-failed                           a look at what it shows when the desktop cannot start"
         Quit 0
       Case Else
         If Args[i] Begins "-" Then
@@ -160,7 +177,8 @@ Private Sub Warm()
   Try Chmod sScript To "rwx------"
   ' Gambas's own compile options (GB_JIT_CFLAGS left alone): they are part of the cached file's name, so the parts find
   ' it only when they match (a quicker -O1 here alone made every part compile it again)
-  Try $hWarm = Exec [sScript] As "Warm"
+  $sWarmError = ""
+  Try $hWarm = Exec [sScript] For Read As "Warm"
   If Error Then
     Problem("cannot run " & sScript & ": " & Error.Text)
     WarmDone()
@@ -168,10 +186,99 @@ Private Sub Warm()
 
 End
 
+Public Sub Warm_Read()
+
+  Dim sText As String
+
+  Try Read #Last, sText, -4096                          ' it prints nothing we want
+
+End
+
+Public Sub Warm_Error(sText As String)
+
+  If Len($sWarmError) < 8000 Then $sWarmError &= sText
+
+End
+
 Public Sub Warm_Kill()
 
-  If Last.Value <> 0 Then Problem("the library's compile ended with " & CStr(Last.Value))
+  Dim sHow As String
+
+  If Last.State = Process.Stopped And If Last.Value = 0 Then
+    WarmDone()
+    Return
+  Endif
+  sHow = "ended with " & CStr(Last.Value)
+  If Last.State = Process.Signaled Then sHow = "was ended by signal " & CStr(Last.Value)
+  Problem("the shared library could not be loaded (" & sHow & "):\n" & Trim($sWarmError))
+  Failed(Reason($sWarmError, "Loading it " & sHow & " and gave no reason."))
+
+End
+
+'' The lines of an error output that say what is wrong, 3 at most, each once
+Private Sub Reason(sText As String, sNone As String) As String
+
+  Dim aLines As New String[]
+  Dim sLine As String
+
+  For Each sLine In Split(sText, "\n", "", True)
+    sLine = Trim(sLine)
+    If sLine Begins "| " Then sLine = Trim(Mid(sLine, 3))   ' gb.jit's mark before the compiler's lines
+    If InStr(sLine, "error", 1, gb.IgnoreCase) = 0 And If InStr(sLine, "unknown", 1, gb.IgnoreCase) = 0 And If InStr(sLine, "cannot", 1, gb.IgnoreCase) = 0 Then Continue
+    If InStr(sLine, "INTERNAL ERROR") Or If InStr(sLine, "CompileError._Call") Then Continue
+    If String.Len(sLine) > 120 Then sLine = String.Left(sLine, 119) & "…"
+    If Not aLines.Exist(sLine) Then aLines.Add(sLine)
+    If aLines.Count = 3 Then Break
+  Next
+  If aLines.Count = 0 Then Return sNone
+  Return aLines.Join("\n")
+
+End
+
+'' The desktop cannot start: the screen stays and says why (DrawFailed); desksession waits
+Private Sub Failed(sWhy As String)
+
+  Dim pDisplay As Pointer
+
+  $sFailed = sWhy
+  $hLook.Stop()
+  Try Kill RunDir() &/ "deskstart-warm"
+  Print "failed"
+  Flush
+  $bHidden = False
+  If Not $hWin Then ShowScreen()
+  $hTick.Delay = 500                                    ' nothing moves now
+  $hArea.Refresh()
+  pDisplay = gdk_x11_display_get_xdisplay(gdk_display_get_default())
+  XSetInputFocus(pDisplay, $hWin.Handle, 1, 0)          ' the keys T and L: no window manager gives it the focus
+  XFlush(pDisplay)
+
+Catch
+  Problem("the screen that says why cannot be shown: " & Error.Text & " (" & Error.Where & ")")
   WarmDone()
+
+End
+
+Private Sub TryAgain()
+
+  If Not $sFailed Or If $bPartsEnded Then Return
+  $sFailed = ""
+  $sStatus = "Preparing the shared library…"
+  $fStart = Timer
+  $hTick.Delay = 50
+  $hLook.Start()
+  Warm()
+
+End
+
+Private Sub ToLogin()
+
+  If Not $sFailed Then Return
+  Print "logout"
+  Flush
+  If $bDemo Then Quit 0
+  $sFailed = "Going back to the login screen…"
+  $hArea.Refresh()
 
 End
 
@@ -231,6 +338,7 @@ Private Sub AddPart(sName As String, aEntry As String[])
   $aGrey.Add(Greyed(hImage))
   $aAlive.Add(0)
   $aEnded.Add(0)
+  $aBad.Add(False)
   Try Kill RunDir() &/ "deskended-" & sName              ' from a login before
 
 End
@@ -238,7 +346,7 @@ End
 '' Look at the pid files: a part runs once it wrote its own (after it was compiled and started)
 Public Sub Look_Timer()
 
-  Dim i, iAlive As Integer
+  Dim i, iAlive, iRuns, iBad As Integer
   Dim sRun As String = RunDir()
   Dim sEnded, sHow As String
 
@@ -258,16 +366,33 @@ Public Sub Look_Timer()
         sHow = ""
         Try sHow = File.Load(sEnded)
         Try Kill sEnded
-        If sHow <> "with 0" Then Problem($aParts[i] & " ended " & sHow & " while starting")
+        $aBad[i] = sHow <> "with 0"
+        If $aBad[i] Then Problem($aParts[i] & " ended " & sHow & " while starting")
       Endif
-      If $aEnded[i] And If Timer - $aEnded[i] > 3 Then Inc iAlive
+      If $aEnded[i] And If Timer - $aEnded[i] > 3 Then
+        Inc iAlive
+        If $aBad[i] Then Inc iBad
+      Endif
     Endif
-    If $aAlive[i] Then Inc iAlive
+    If $aAlive[i] Then
+      Inc iAlive
+      If $aParts[i] <> "deskwm" Then Inc iRuns          ' the window manager alone is an empty screen
+    Endif
   Next
+  If $bDemoFailed And If Timer - $fStart > 2 Then
+    Failed("Unknown Library: westwood.shmmem:2.4")
+    Return
+  Endif
   If $bDemo And If Not $fWarmDone And If Timer - $fStart > 3 Then WarmDone()
   If Timer - $fStart > 2 And If $fWarmDone = 0 Then $bFirst = True
 
   If iAlive = $aParts.Count And If $fWarmDone Then
+    If iRuns = 0 And If iBad > 0 Then
+      $bPartsEnded = True
+      Problem("no part of the desktop stays running")
+      Failed("The shared library loads, but all parts of the desktop end with an error.")
+      Return
+    Endif
     If $fReady = 0 Then
       $fReady = Timer
       $sStatus = "The gsh desktop is ready"
@@ -395,6 +520,11 @@ End
 
 Public Sub Area_MouseDown()
 
+  If $sFailed Then
+    If Inside($aAgain) Then TryAgain()
+    If Inside($aLogin) Then ToLogin()
+    Return
+  Endif
   $bHidden = True
   $hTick.Stop()
   EndSplash()
@@ -402,6 +532,96 @@ Public Sub Area_MouseDown()
   If $hWin Then $hWin.Close()
   $hWin = Null
   If $fReady Then Finish()
+
+End
+
+Private Sub Inside(aRect As Integer[]) As Boolean
+
+  If Not aRect Then Return False
+  Return Mouse.X >= aRect[0] And Mouse.X < aRect[0] + aRect[2] And Mouse.Y >= aRect[1] And Mouse.Y < aRect[1] + aRect[3]
+
+End
+
+Public Sub Win_KeyPress()
+
+  If Not $sFailed Then Return
+  If UCase(Key.Text) = "T" Then TryAgain()
+  If UCase(Key.Text) = "L" Then ToLogin()
+
+End
+
+'' What the user sees when the desktop cannot start, from iY down: what, why, what to do, the buttons
+Private Sub DrawFailed(iW As Integer, iH As Integer, iY As Integer)
+
+  Dim sLine As String
+  Dim iX, iWide As Integer
+
+  Paint.Font = Font["Sans,+10"]
+  Paint.Brush = Paint.Color(&HE8E8E8)
+  Paint.DrawText("The gsh desktop cannot start", 0, iY, iW, 50, Align.Center)
+  iY += 56
+  Paint.Font = Font["Sans,+2"]
+  Paint.Brush = Paint.Color(&HE0B060)
+  If $bPartsEnded Then
+    sLine = "None of its parts keeps running."
+  Else
+    sLine = "The library that all its parts share (shmmem) cannot be loaded."
+  Endif
+  Paint.DrawText(sLine, 0, iY, iW, 30, Align.Center)
+  iY += 40
+  Paint.Font = Font["Monospace,+0"]
+  Paint.Brush = Paint.Color(&H9AA4AE)
+  For Each sLine In Split($sFailed, "\n")
+    Paint.DrawText(sLine, 0, iY, iW, 22, Align.Center)
+    iY += 22
+  Next
+  iY += 26
+
+  iWide = Min(iW - 40, 760)
+  iX = (iW - iWide) \ 2
+  Paint.Font = Font["Sans,+1"]
+  Paint.Brush = Paint.Color(&HE8E8E8)
+  For Each sLine In ["What you can do:", "1.  Go back to the login screen and choose another desktop there, or press Ctrl+Alt+F2 for a text screen.", "2.  Type this in a terminal:", "", "3.  Log in to the gsh desktop again."]
+    If sLine Then
+      Paint.DrawText(sLine, iX, iY, iWide, 26, Align.Left)
+    Else
+      Paint.Font = Font["Monospace,+1"]
+      Paint.Brush = Paint.Color(&H9AC8F0)
+      Paint.DrawText("sudo apt update && sudo apt install --reinstall gsh gsh-desktop", iX + 28, iY, iWide, 26, Align.Left)
+      Paint.Font = Font["Sans,+1"]
+      Paint.Brush = Paint.Color(&HE8E8E8)
+    Endif
+    iY += 28
+  Next
+  iY += 24
+
+  $aAgain = Null
+  $aLogin = [(iW - 260) \ 2, iY, 260, 40]
+  If Not $bPartsEnded Then
+    $aAgain = [iW \ 2 - 270, iY, 260, 40]
+    $aLogin = [iW \ 2 + 10, iY, 260, 40]
+    DrawButton($aAgain, "Try Again (T)")
+  Endif
+  DrawButton($aLogin, "Back to the Login Screen (L)")
+
+  Paint.Font = Font["Sans,-1"]
+  Paint.Brush = Paint.Color(&H7C868E)
+  Paint.DrawText("The details are in ~/.gshdesktop/deskstart.log", 0, iH - 36, iW, 20, Align.Center)
+
+End
+
+Private Sub DrawButton(aRect As Integer[], sText As String)
+
+  Paint.Brush = Paint.Color(&H33383E)
+  Paint.Rectangle(aRect[0], aRect[1], aRect[2], aRect[3], 5)
+  Paint.Fill()
+  Paint.Brush = Paint.Color(&H7C868E)
+  Paint.LineWidth = 1
+  Paint.Rectangle(aRect[0] + 0.5, aRect[1] + 0.5, aRect[2] - 1, aRect[3] - 1, 5)
+  Paint.Stroke()
+  Paint.Font = Font["Sans,+1"]
+  Paint.Brush = Paint.Color(&HE8E8E8)
+  Paint.DrawText(sText, aRect[0], aRect[1], aRect[2], aRect[3], Align.Center)
 
 End
 
@@ -423,6 +643,10 @@ Public Sub Area_Draw()
   If Not $hLogo Then $hLogo = Logo(iLogo)
   If $hLogo Then Paint.DrawImage($hLogo, (iW - $hLogo.Width) \ 2, iY)
   iY += iLogo + 24
+  If $sFailed Then
+    DrawFailed(iW, iH, iY)
+    Return
+  Endif
 
   ' the title, the line under it
   Paint.Font = Font["Sans,+10"]

@@ -5,7 +5,8 @@
 '''
 ''' At the start it runs deskstart, the start-up screen: it compiles the shared library the parts use once (at a first
 ''' login, before the parts, instead of in each part at once) and shows the parts coming to life; the phases begin at
-''' its "ready" (or when it ends; at most 5 minutes). Then it runs the session's programs in phases, as mate-session
+''' its "ready" (or when it ends; at most 5 minutes, but as long as it takes when it shows that the desktop cannot
+''' start: "failed"). Then it runs the session's programs in phases, as mate-session
 ''' does: Initialization (the settings, the keyring), WindowManager (it waits until the window manager has registered,
 ''' at most 10 s), Panel, Desktop, then Application (the rest). The programs are the autostart entries
 ''' (~/.config/autostart first, then each $XDG_CONFIG_DIRS/autostart, /etc/xdg/autostart: one of a name, the first
@@ -256,7 +257,15 @@ Public Sub Start_Read()
   Dim sLine As String
 
   Try Line Input #Last, sLine
-  If Trim(sLine) = "ready" Then Go("the shared library is ready")
+  Select Case Trim(sLine)
+    Case "ready"
+      Go("the shared library is ready")
+    Case "failed"                                       ' it says so on the screen and stays: Try Again (ready) or logout
+      Problem("the desktop cannot start: see deskstart.log")
+      $hStartWait.Stop()
+    Case "logout"
+      EndSession("logout", True)
+  End Select
 
 End
 
@@ -275,7 +284,7 @@ End
 
 Private Sub Go(sWhy As String)
 
-  If $bGoing Then Return
+  If $bGoing Or $bEnding Then Return
   $bGoing = True
   If $hStartWait Then $hStartWait.Stop()
   If sWhy Then Note(sWhy)
