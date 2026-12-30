@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.34). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.35). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
@@ -469,7 +469,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   else the file `VERSION`), into this folder, or into `../Distribution/gsh_desktop` when there is a folder
   `../Distribution` beside the project: the programs in `/usr/bin`, gsh Settings' pages and desksettings' plugins in
   `/usr/share/gsh-desktop`, the startup entries in `/etc/xdg/autostart` (each `OnlyShowIn=GSH`), the menu entries,
-  the login screen's choice and its gsh logo, the icon and the portal settings. It depends on gsh (1.8.5-24 or later,
+  the login screen's choice and its gsh logo, the icon and the portal settings. It depends on gsh (1.8.5-27 or later,
   its PPA), Gambas 3.22 or later and the components the desktop uses, the tools it runs (xrandr, xinput, dconf,
   gsettings, pactl, nmcli, udisksctl, glxinfo, picom, xsecurelock...) and MATE's settings schemas (the desktop keeps
   its settings in MATE's keys: mate-desktop-common, marco-common, mate-settings-daemon-common,
