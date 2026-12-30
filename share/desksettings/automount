@@ -464,7 +464,7 @@ Public Sub Ejected_Kill()
     Try Exec ["notify-send", "-a", "Drives", "-i", "drive-removable-media", aTag[0] & " can be removed now"]
   Else
     $hHost.Problem("could not eject " & aTag[0] & ": " & Trim(aTag[1]))
-    Try Exec ["notify-send", "-a", "Drives", "-i", "dialog-warning", aTag[0] & " could not be ejected", "A program may still be using it: close it and try again. " & Trim(aTag[1])]
+    Send(aTag[0] & " could not be ejected", "A program may still be using it: close it and try again. " & Trim(aTag[1]), ["drive-ok", "OK"], [aTag[0], "", "", ""], "dialog-warning", 120)
   Endif
 
 Catch
