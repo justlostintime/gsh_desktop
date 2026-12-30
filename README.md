@@ -20,7 +20,7 @@ Two ways to install:
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.35). Tested on a fresh
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.36). Tested on a fresh
   Linux Mint 22.3 MATE.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
@@ -98,7 +98,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   The `automount` plugin mounts drives when they are plugged in (USB sticks, SD cards, external disks: every
   partition that can be mounted, not those udisks2 marks to be ignored) through udisks2, each announced for 30 s
   with Open and Eject (Eject unmounts every partition of the drive, then powers it off); the drives already plugged
-  in at login are mounted without a notification. Each may also be opened in the default file manager. Its own
+  in at login are mounted without a notification. A drive that cannot be mounted is announced with the reason. Each may also be opened in the default file manager. Its own
   settings, set in the gsh Settings window: `automount/Mount`, `Open`, `AtLogin`, `AtLoginOpen`;
   `--run automount Drives` lists what it would mount.
   Started 1 s after login.
