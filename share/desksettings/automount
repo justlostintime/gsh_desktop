@@ -5,7 +5,9 @@
 ''' mounted when it appears, opened in the default file manager (gio open: Dolphin, caja...) and announced by a
 ''' notification with an Eject button. Eject unmounts every file system of that drive and powers it off: then it may
 ''' be pulled out. A drive that cannot be mounted is announced too, with the reason. At the start (login) the drives
-''' already plugged in are mounted without a notification or a password asked, and opened only when AtLoginOpen says so.
+''' already plugged in are mounted without a notification or a password asked, and opened only when AtLoginOpen says
+''' so. A drive the system does not let be mounted without a question (ext4 and xfs on Ubuntu 26.04 and Linux Mint
+''' 27) is announced with a Mount button instead, and not at the login.
 '''
 ''' Its settings, in ~/.gshdesktop/config/desksettings.conf, section [automount], read each time (the gsh Settings
 ''' window's Drives page sets them; MATE's own media-handling settings stay MATE's):
@@ -41,7 +43,7 @@ Private Const FsIface As String = "org.freedesktop.UDisks2.Filesystem"
 Private $hHost As Object
 Private $hWatch As Object                               ' DBusObserver: InterfacesAdded
 Private $aRunning As New Process[]                      ' udisksctl and busctl processes still running
-Private $cIds As New Collection                         ' the notifications open: id -> [label, mount, drive]
+Private $cIds As New Collection                         ' the notifications open: id -> [label, mount, drive, object path]
 Private $hAction As Object                              ' DBusObserver: a button of a notification was clicked
 Private $hClosed As Object                              ' DBusObserver: a notification closed
 Private $bStopped As Boolean
@@ -123,10 +125,27 @@ Private Sub Excluded(cIfaces As Collection) As String
   If Not cIfaces.Exist(BlockIface) Or If Not cIfaces.Exist(FsIface) Then Return "no file system"
   cBlock = cIfaces[BlockIface]
   cFs = cIfaces[FsIface]
+  If cFs["MountPoints"] And If cFs["MountPoints"].Count > 0 Then Return "mounted already"
+  If AskFirst(cIfaces) Then Return "the system wants the user asked first: a message with a Mount button"
   If Not cBlock["HintAuto"] Then Return "not a drive to mount by the session (an internal disk)"
   If cBlock["HintIgnore"] Then Return "marked to be ignored"
-  If cFs["MountPoints"] And If cFs["MountPoints"].Count > 0 Then Return "mounted already"
   Return ""
+
+End
+
+'' A drive that was plugged in (no internal disk: HintSystem), but a rule of the system keeps from being mounted
+'' without a question: ext4 and xfs on Ubuntu 26.04 and Linux Mint 27, against a stick plugged into a locked computer
+Private Sub AskFirst(cIfaces As Collection) As Boolean
+
+  Dim cBlock, cFs As Collection
+
+  If Not cIfaces.Exist(BlockIface) Or If Not cIfaces.Exist(FsIface) Then Return False
+  cBlock = cIfaces[BlockIface]
+  cFs = cIfaces[FsIface]
+  If cBlock["HintAuto"] Or If cBlock["HintSystem"] Or If cBlock["HintIgnore"] Then Return False
+  If CStr(cBlock["Drive"]) = "/" Then Return False      ' no drive of its own: a loop device, an unlocked LUKS...
+  If cFs["MountPoints"] And If cFs["MountPoints"].Count > 0 Then Return False
+  Return True
 
 End
 
@@ -193,8 +212,12 @@ Public Sub Watch_Message()
     If Not cAll Or If Not cAll.Exist(sPath) Then Return
     cIfaces = cAll[sPath]
   Endif
-  If Excluded(cIfaces) Then Return
   If Not $hHost.Setting("Mount", True) Then Return
+  If AskFirst(cIfaces) Then
+    Offer(sPath, cIfaces)
+    Return
+  Endif
+  If Excluded(cIfaces) Then Return
   Mount(sPath, cIfaces, False)
 
 Catch
@@ -233,7 +256,7 @@ Public Sub Mounted_Read()
 
 End
 
-'' udisksctl's reason when it cannot: "Error mounting /dev/sdb4: GDBus.Error:org.freedesktop.UDisks2.Error.Failed: ..."
+'' udisksctl's reason when it cannot: "Error mounting /dev/sdb4: GDBus.Error:...UDisks2.Error.Failed: ..."
 Public Sub Mounted_Error(sText As String)
 
   Dim aTag As String[] = Last.Tag
@@ -291,18 +314,36 @@ End
 
 ' ---------------------------------------------------------------- the notification, Eject
 
-'' "STICK is mounted", with Open and Eject, for 30 seconds. Sent by busctl: notify-send leaves the buttons out on Ubuntu
-'' 26.04 and Linux Mint 27 (their AppArmor rule for it forbids the question whether there can be buttons)
+'' "STICK is mounted", with Open and Eject
 Private Sub Announce(sLabel As String, sMount As String, sDrive As String)
+
+  Send(sLabel & " is mounted", sMount, ["drive-open", "Open", "drive-eject", "Eject"], [sLabel, sMount, sDrive, ""])
+
+End
+
+'' "STICK is plugged in", with Mount: a drive the system does not let us mount without a question
+Private Sub Offer(sPath As String, cIfaces As Collection)
+
+  Dim sText As String = "This system does not mount " & CStr(cIfaces[BlockIface]["IdType"]) & " drives by itself."
+
+  Send(Label(cIfaces) & " is plugged in", sText, ["drive-mount", "Mount"], [Label(cIfaces), "", "", sPath])
+
+End
+
+'' A notification with buttons (key, text, key, text...), for 30 seconds; aTag: [label, mount, drive, object path].
+'' Sent by busctl: notify-send leaves the buttons out on Ubuntu 26.04 and Linux Mint 27 (their AppArmor rule for it
+'' forbids the question whether there can be buttons)
+Private Sub Send(sTitle As String, sText As String, aButton As String[], aTag As String[])
 
   Dim aCmd As String[]
   Dim hProcess As Process
 
   aCmd = ["busctl", "--user", "call", "--", NoteName, NotePath, NoteName, "Notify", "susssasa{sv}i"]
-  aCmd.Insert(["Drives", "0", "drive-removable-media", sLabel & " is mounted", sMount])
-  aCmd.Insert(["4", "drive-open", "Open", "drive-eject", "Eject", "0", "30000"])
+  aCmd.Insert(["Drives", "0", "drive-removable-media", sTitle, sText, CStr(aButton.Count)])
+  aCmd.Insert(aButton)
+  aCmd.Insert(["0", "30000"])
   hProcess = Exec aCmd For Read As "Sent"
-  hProcess.Tag = [sLabel, sMount, sDrive]
+  hProcess.Tag = aTag
   $aRunning.Add(hProcess)
 
 End
@@ -348,6 +389,7 @@ Public Sub Action_Message()
 
   Dim aArgs As Variant[]
   Dim aTag As String[]
+  Dim cAll As Collection
   Dim sId As String
 
   If $bStopped Then Return
@@ -360,6 +402,9 @@ Public Sub Action_Message()
       Exec ["setsid", "-f", "gio", "open", aTag[1]]
     Case "drive-eject"
       Eject(aTag[2], aTag[0])
+    Case "drive-mount"
+      cAll = Objects()
+      If cAll And If cAll.Exist(aTag[3]) Then Mount(aTag[3], cAll[aTag[3]], False)    ' else pulled out meanwhile
   End Select
 
 Catch
