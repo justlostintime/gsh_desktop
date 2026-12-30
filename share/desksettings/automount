@@ -4,8 +4,8 @@
 ''' hot-plugged drives, never the internal disks) and does not mark to be ignored (HintIgnore: boot partitions...) is
 ''' mounted when it appears, opened in the default file manager (gio open: Dolphin, caja...) and announced by a
 ''' notification with an Eject button. Eject unmounts every file system of that drive and powers it off: then it may
-''' be pulled out. At the start (login) the drives already plugged in are mounted without a notification or a password
-''' asked, and opened only when AtLoginOpen says so.
+''' be pulled out. A drive that cannot be mounted is announced too, with the reason. At the start (login) the drives
+''' already plugged in are mounted without a notification or a password asked, and opened only when AtLoginOpen says so.
 '''
 ''' Its settings, in ~/.gshdesktop/config/desksettings.conf, section [automount], read each time (the gsh Settings
 ''' window's Drives page sets them; MATE's own media-handling settings stay MATE's):
@@ -211,7 +211,7 @@ Private Sub Mount(sPath As String, cIfaces As Collection, bQuiet As Boolean)
   aCmd = ["udisksctl", "mount", "--object-path", Mid(sPath, Len(Root) + 2)]
   If bQuiet Then aCmd.Add("--no-user-interaction")
   hProcess = Exec aCmd For Read As "Mounted"
-  hProcess.Tag = [sPath, Label(cIfaces), CStr(cIfaces[BlockIface]["Drive"]), CStr(bQuiet), ""]
+  hProcess.Tag = [sPath, Label(cIfaces), CStr(cIfaces[BlockIface]["Drive"]), CStr(bQuiet), "", "", CStr(cIfaces[BlockIface]["IdType"])]
   $aRunning.Add(hProcess)
 
 End
@@ -229,6 +229,15 @@ Public Sub Mounted_Read()
 
 End
 
+'' udisksctl's reason when it cannot: "Error mounting /dev/sdb4: GDBus.Error:org.freedesktop.UDisks2.Error.Failed: ..."
+Public Sub Mounted_Error(sText As String)
+
+  Dim aTag As String[] = Last.Tag
+
+  aTag[5] &= sText
+
+End
+
 Public Sub Mounted_Kill()
 
   Dim hProcess As Process = Last
@@ -241,7 +250,9 @@ Public Sub Mounted_Kill()
   If $bStopped Then Return
   If sMount Ends "." Then sMount = Left(sMount, -1)
   If hProcess.Value <> 0 Or If Not sMount Then
-    If aTag[3] <> "True" Then $hHost.Problem("could not mount " & aTag[1] & " (" & File.Name(aTag[0]) & ")")
+    If aTag[3] = "True" Or If InStr(aTag[5], "Error.AlreadyMounted") Then Return     ' another program was quicker
+    $hHost.Problem("could not mount " & aTag[1] & " (" & File.Name(aTag[0]) & "): " & Replace(Trim(aTag[5]), "\n", " "))
+    Try Exec ["notify-send", "-a", "Drives", "-i", "dialog-warning", aTag[1] & " could not be mounted", MountReason(aTag[5], aTag[6])]
     Return
   Endif
   $hHost.Log("mounted " & aTag[1] & " at " & sMount)
@@ -254,6 +265,23 @@ Public Sub Mounted_Kill()
 
 Catch
   $hHost.Problem("error: " & Error.Text & " in Mounted_Kill")
+
+End
+
+'' Why a drive was not mounted, in plain words where udisks2's own are known; sType: its file system (ufs, ext4...)
+Private Sub MountReason(sText As String, sType As String) As String
+
+  Dim iPos As Integer
+
+  If InStr(sText, "unknown filesystem type") Or If InStr(sText, "wrong fs type") Then
+    If Not sType Then sType = "unknown"
+    Return "This computer cannot read its file system (" & sType & "), or the file system is damaged."
+  Endif
+  sText = Trim(sText)
+  iPos = InStr(sText, "UDisks2.Error.")                 ' the words after "...UDisks2.Error.Failed: " are for people
+  If iPos Then iPos = InStr(sText, ": ", iPos)
+  If iPos Then sText = Mid(sText, iPos + 2)
+  Return sText
 
 End
 
