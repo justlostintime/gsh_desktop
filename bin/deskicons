@@ -1676,7 +1676,9 @@ Private Sub OpenItems(aItems As DeskItem[])
   Dim aInfo As String[]
 
   For Each hItem In aItems
-    If hItem.IsLauncher Then
+    If hItem.IsLauncher And If LinkUrl(hItem.Path) Then
+      OpenLink(hItem)
+    Else If hItem.IsLauncher Then
       aInfo = AppInfo(hItem.Path)
       Announce(hItem.Label, aInfo[1], hItem.Path, "")
       Start(["gio", "launch", hItem.Path], User.Home)
@@ -1692,6 +1694,40 @@ Private Sub OpenItems(aItems As DeskItem[])
 
 Catch
   Error "deskicons: open: "; Error.Text
+
+End
+
+'' The address of a launcher file that is a link (Type=Link), "" for a program's
+Private Sub LinkUrl(sFile As String) As String
+
+  Dim sText, sLine, sUrl As String
+  Dim bEntry, bLink As Boolean
+
+  Try sText = File.Load(sFile)
+  For Each sLine In Split(sText, "\n")
+    sLine = Trim(sLine)
+    If sLine Begins "[" Then
+      bEntry = sLine = "[Desktop Entry]"
+      Continue
+    Endif
+    If Not bEntry Then Continue
+    If sLine = "Type=Link" Then bLink = True
+    If sLine Begins "URL=" Then sUrl = Trim(Mid(sLine, 5))
+    If sLine Begins "URL[$e]=" Then sUrl = Trim(Mid(sLine, 9))   ' as KDE writes it
+  Next
+  If bLink Then Return sUrl
+  Return ""
+
+End
+
+'' Opens a link's address with the default program of its kind (http: the web browser); gio launch starts programs only
+Private Sub OpenLink(hItem As DeskItem)
+
+  Dim sUrl As String = LinkUrl(hItem.Path)
+  Dim iColon As Integer = InStr(sUrl, ":")
+
+  If iColon > 1 Then AnnounceApp(MimeApps("x-scheme-handler/" & LCase(Left(sUrl, iColon - 1)))[0])
+  Start(["sh", "-c", "gio open -- \"$1\" > /dev/null 2>&1 || notify-send -i dialog-error \"Cannot open $2\" \"No program opened its address: $1\"", "sh", sUrl, hItem.Label], User.Home)
 
 End
 
