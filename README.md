@@ -98,7 +98,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   The `automount` plugin mounts drives when they are plugged in (USB sticks, SD cards, external disks: every
   partition that can be mounted, not those udisks2 marks to be ignored) through udisks2, each announced for 30 s
   with Open and Eject (Eject unmounts every partition of the drive, then powers it off); the drives already plugged
-  in at login are mounted without a notification. A drive that cannot be mounted is announced with the reason. One
+  in at login are mounted without a notification. A drive that cannot be mounted is announced with the reason, for
+  two minutes or until OK is clicked. One
   that the system wants the user asked about first (ext4 and xfs on Linux Mint 27) is announced with a Mount
   button. Each may also be opened in the default file manager. Its own settings, set in the gsh Settings window: `automount/Mount`, `Open`, `AtLogin`, `AtLoginOpen`;
   `--run automount Drives` lists what it would mount.

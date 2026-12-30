@@ -279,7 +279,7 @@ Public Sub Mounted_Kill()
   If hProcess.Value <> 0 Or If Not sMount Then
     If aTag[3] = "quiet" Or If InStr(aTag[5], "Error.AlreadyMounted") Then Return     ' another program was quicker
     $hHost.Problem("could not mount " & aTag[1] & " (" & File.Name(aTag[0]) & "): " & Replace(Trim(aTag[5]), "\n", " "))
-    Try Exec ["notify-send", "-a", "Drives", "-i", "dialog-warning", aTag[1] & " could not be mounted", MountReason(aTag[5], aTag[6])]
+    Send(aTag[1] & " could not be mounted", MountReason(aTag[5], aTag[6]), ["drive-ok", "OK"], [aTag[1], "", "", ""], "dialog-warning", 120)   ' time to read it
     Return
   Endif
   $hHost.Log("mounted " & aTag[1] & " at " & sMount)
@@ -317,7 +317,7 @@ End
 '' "STICK is mounted", with Open and Eject
 Private Sub Announce(sLabel As String, sMount As String, sDrive As String)
 
-  Send(sLabel & " is mounted", sMount, ["drive-open", "Open", "drive-eject", "Eject"], [sLabel, sMount, sDrive, ""])
+  Send(sLabel & " is mounted", sMount, ["drive-open", "Open", "drive-eject", "Eject"], [sLabel, sMount, sDrive, ""], "drive-removable-media", 30)
 
 End
 
@@ -326,22 +326,22 @@ Private Sub Offer(sPath As String, cIfaces As Collection)
 
   Dim sText As String = "This system does not mount " & CStr(cIfaces[BlockIface]["IdType"]) & " drives by itself."
 
-  Send(Label(cIfaces) & " is plugged in", sText, ["drive-mount", "Mount"], [Label(cIfaces), "", "", sPath])
+  Send(Label(cIfaces) & " is plugged in", sText, ["drive-mount", "Mount"], [Label(cIfaces), "", "", sPath], "drive-removable-media", 30)
 
 End
 
-'' A notification with buttons (key, text, key, text...), for 30 seconds; aTag: [label, mount, drive, object path].
+'' A notification with buttons (key, text, key, text...), for iSeconds at most; aTag: [label, mount, drive, object path].
 '' Sent by busctl: notify-send leaves the buttons out on Ubuntu 26.04 and Linux Mint 27 (their AppArmor rule for it
 '' forbids the question whether there can be buttons)
-Private Sub Send(sTitle As String, sText As String, aButton As String[], aTag As String[])
+Private Sub Send(sTitle As String, sText As String, aButton As String[], aTag As String[], sIcon As String, iSeconds As Integer)
 
   Dim aCmd As String[]
   Dim hProcess As Process
 
   aCmd = ["busctl", "--user", "call", "--", NoteName, NotePath, NoteName, "Notify", "susssasa{sv}i"]
-  aCmd.Insert(["Drives", "0", "drive-removable-media", sTitle, sText, CStr(aButton.Count)])
+  aCmd.Insert(["Drives", "0", sIcon, sTitle, sText, CStr(aButton.Count)])
   aCmd.Insert(aButton)
-  aCmd.Insert(["0", "30000"])
+  aCmd.Insert(["0", CStr(iSeconds * 1000)])
   hProcess = Exec aCmd For Read As "Sent"
   hProcess.Tag = aTag
   $aRunning.Add(hProcess)
@@ -402,6 +402,7 @@ Public Sub Action_Message()
       Exec ["setsid", "-f", "gio", "open", aTag[1]]
     Case "drive-eject"
       Eject(aTag[2], aTag[0])
+    Case "drive-ok"                                       ' read: the click has closed it
     Case "drive-mount"
       cAll = Objects()
       If cAll And If cAll.Exist(aTag[3]) Then Mount(aTag[3], cAll[aTag[3]], False)    ' else pulled out meanwhile
