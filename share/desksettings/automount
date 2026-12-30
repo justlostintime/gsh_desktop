@@ -207,11 +207,15 @@ Private Sub Mount(sPath As String, cIfaces As Collection, bQuiet As Boolean)
 
   Dim aCmd As String[]
   Dim hProcess As Process
+  Dim sQuiet As String
 
   aCmd = ["udisksctl", "mount", "--object-path", Mid(sPath, Len(Root) + 2)]
-  If bQuiet Then aCmd.Add("--no-user-interaction")
+  If bQuiet Then
+    aCmd.Add("--no-user-interaction")
+    sQuiet = "quiet"
+  Endif
   hProcess = Exec aCmd For Read As "Mounted"
-  hProcess.Tag = [sPath, Label(cIfaces), CStr(cIfaces[BlockIface]["Drive"]), CStr(bQuiet), "", "", CStr(cIfaces[BlockIface]["IdType"])]
+  hProcess.Tag = [sPath, Label(cIfaces), CStr(cIfaces[BlockIface]["Drive"]), sQuiet, "", "", CStr(cIfaces[BlockIface]["IdType"])]
   $aRunning.Add(hProcess)
 
 End
@@ -250,13 +254,13 @@ Public Sub Mounted_Kill()
   If $bStopped Then Return
   If sMount Ends "." Then sMount = Left(sMount, -1)
   If hProcess.Value <> 0 Or If Not sMount Then
-    If aTag[3] = "True" Or If InStr(aTag[5], "Error.AlreadyMounted") Then Return     ' another program was quicker
+    If aTag[3] = "quiet" Or If InStr(aTag[5], "Error.AlreadyMounted") Then Return     ' another program was quicker
     $hHost.Problem("could not mount " & aTag[1] & " (" & File.Name(aTag[0]) & "): " & Replace(Trim(aTag[5]), "\n", " "))
     Try Exec ["notify-send", "-a", "Drives", "-i", "dialog-warning", aTag[1] & " could not be mounted", MountReason(aTag[5], aTag[6])]
     Return
   Endif
   $hHost.Log("mounted " & aTag[1] & " at " & sMount)
-  If aTag[3] = "True" Then                              ' at the start: no notification
+  If aTag[3] = "quiet" Then                             ' at the start: no notification
     If $hHost.Setting("AtLoginOpen", False) Then Exec ["setsid", "-f", "gio", "open", sMount]
     Return
   Endif
