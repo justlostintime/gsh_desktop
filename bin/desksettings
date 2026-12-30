@@ -459,7 +459,7 @@ Private Sub Reread()
 
   Try sStamp = CStr(Stat($hConf.Path).LastModified)
   If sStamp = $sConfStamp Then Return
-  If $sConfStamp Then $hConf.Reload()
+  $hConf.Reload()
   $sConfStamp = sStamp
 
 End

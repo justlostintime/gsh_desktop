@@ -678,7 +678,7 @@ Public Sub Conf() As Settings
 
   Try sStamp = CStr(Stat($hConf.Path).LastModified)
   If sStamp <> $sConfStamp Then
-    If $sConfStamp Then $hConf.Reload()
+    $hConf.Reload()
     $sConfStamp = sStamp
   Endif
   Return $hConf
