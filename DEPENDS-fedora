@@ -1,6 +1,6 @@
 # What the gsh desktop needs on Fedora, one package a line, with its lowest version in brackets: Fedora's names for the
 # file DEPENDS. build-rpm.sh makes the package's Requires from it. gcc: Gambas compiles its fast code with it (its JIT).
-gsh (>= 1.8.5-27)
+gsh (>= 1.8.5-35)
 gcc
 gambas3-runtime (>= 3.22)
 gambas3-dev-tools (>= 3.22)
