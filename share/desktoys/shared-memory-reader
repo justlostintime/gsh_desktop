@@ -2,18 +2,19 @@
 '' shared-memory-reader: reads the variables in gsh's and the desktop's shared memory for the shared-memory toy.
 ''' The shared-memory toy starts it and asks it by lines on its input; it is no toy itself.
 '''
-'''   shared-memory-reader            answer the lines on its input until that ends
+'''   shared-memory-reader            answer the lines on its input until "end"
 '''
 ''' "all" is answered by a line for each memory there is now, with tabs between: gsh (sharedmem) or shm (shmmem), its
 ''' name, the bytes used, the bytes in all, how many variables it has and how many it has room for (0: no limit).
 ''' "gsh NAME" or "shm NAME" is answered by a line for each variable of that memory: its name, type and value. In a
 ''' value \n is a new line, \t a tab and \\ a backslash; a long one is cut. "!" and a text is why something could not
 ''' be read. A line with a full stop alone ends each answer.
+''' "*" alone is no answer: something changed since the last "all". It is said once, until "all" is asked again.
 '''
-''' It only reads, by the calls of the two libraries, and never makes a memory that is not there. gsh's memory is opened
-''' for each look alone and closed again, so it does not outlive the last gsh session. While it is being opened a lock
-''' on its file makes sure that it is not removed: opening one that was just removed would make a new one. The others
-''' stay open, and are closed when no other program has them open any more.
+''' It only reads, by the calls of the two libraries. Each memory is opened once, to watch it: a watcher is not counted
+''' as a user and never makes or removes a memory. It asks once to be told of new, changed and removed variables and of
+''' the memory's end, and stays connected until then: it never looks by itself. Only a gsh session that starts is not
+''' told; the toy sees gsh's memory come and asks "all".
 '
 ' Copyright (C) 2026 Brian G
 ' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
@@ -25,42 +26,230 @@ ClassRef Shm
 ClassRef ShmMem
 Use "westwood.shmmem:2.4", "westwood.sharedmem:3"
 
-Extern open_(sPath As String, iFlags As Integer) As Integer In "libc:6" Exec "open"
-Extern close_(iFile As Integer) As Integer In "libc:6" Exec "close"
-Extern flock(iFile As Integer, iWhat As Integer) As Integer In "libc:6"
+Extern poll(pFiles As Pointer, iCount As Long, iTimeout As Integer) As Integer In "libc:6"
 
-Private Const LockShared As Integer = 1                 ' LOCK_SH
-Private Const LockNoWait As Integer = 4                 ' LOCK_NB
 Private Const Longest As Integer = 4000                 ' letters of a value
 
-Private $sBase As String                                ' the shmmem memory opened first; the others are its namespaces
+Private $cDesktop As New Collection                     ' the Watched of each shmmem memory we have open, by its name
+Private $hGsh As Watched                                ' that of gsh's
+Private $bSaid As Boolean = True                        ' "*" was said, or nothing was asked yet
+Private $hLeave As Timer                                ' the toy is gone: we end
+Private $sLeft As String                                ' the begin of a question that is not all here yet
+
+'' A memory we have open, and what the libraries call when something happens in it
+Class Watched
+
+  Public Name As String
+  Public Memory As ShmMem                               ' Null for gsh's
+  Public Closed As Boolean                              ' its last user closed it: we close it at the next "all"
+
+  ' ---- shmmem
+  Public Sub ShmTold(sVariable As String, vValue As Variant, bTimedOut As Boolean)
+    MMain.Say()
+  End
+
+  ' ---- sharedmem: a request is for one variable, so a new one gets its own
+  Public Sub GshNew(vValue As Variant, sVariable As String)
+    MMain.WatchVariable(Me, sVariable)
+    MMain.Say()
+  End
+
+  Public Sub GshChanged(vValue As Variant, sVariable As String)
+    MMain.Say()
+  End
+
+  Public Sub GshGone(sVariable As String)
+    MMain.Say()
+  End
+
+  ' ---- both
+  Public Sub WasClosed(sName As String)
+    Closed = True
+    MMain.Say()
+  End
+
+End Class
 
 Public Sub Main()
 
-  Dim sLine, sName As String
-
-  While Not Eof(File.In)
-    Line Input #File.In, sLine
-    sName = Mid(sLine, 5)
-    If sLine = "all" Then
-      ShowAll()
-    Else If sLine Begins "shm " Then
-      If ThereIs(sName & "_Data") Then ReadDesktop(sName)
-    Else If sLine Begins "gsh " Then
-      If ThereIs(sName) Then ReadGsh(sName)
-    Endif
-    Print "."
-    Flush
-  Wend
-  If $sBase Then Shm.End(False)
+  ShmMem.Observe(MMain, "CameOrWent")
 
 End
 
-Private Sub ThereIs(sFile As String) As Boolean
+'' The questions come: the event loop calls this
+Public Sub Application_Read()
 
-  If Exist("/dev/shm" &/ sFile) Then Return True
-  Print "!It is not there now."
-  Return False
+  Dim sPart As String
+  Dim aLines As String[]
+  Dim i As Integer
+
+  Try sPart = Read #File.In, -4096
+  If Not sPart Then Return
+  aLines = Split($sLeft & sPart, "\n")
+  For i = 0 To aLines.Max - 1
+    Answer(aLines[i])
+  Next
+  $sLeft = aLines[aLines.Max]
+
+End
+
+Private Sub Answer(sLine As String)
+
+  Dim sName As String = Mid(sLine, 5)
+
+  If sLine = "end" Then Leave()
+  If sLine = "all" Then
+    $bSaid = False                                      ' (first: what changes while we read is said)
+    OpenNew()
+    ShowAll()
+  Else If sLine Begins "shm " Then
+    If $cDesktop.Exist(sName) Then
+      ReadDesktop($cDesktop[sName].Memory)
+    Else
+      Print "!It is not there now."
+    Endif
+  Else If sLine Begins "gsh " Then
+    If $hGsh And If $hGsh.Name = sName Then
+      ReadGsh()
+    Else
+      Print "!It is not there now."
+    Endif
+  Endif
+  Print "."
+  Flush
+
+End
+
+'' Something changed: one line, however much it was, until the toy asks again
+Public Sub Say()
+
+  If Alone() Then
+    If Not $hLeave Then
+      $hLeave = New Timer As "Leaving"                  ' after this call: a library is in the middle of it, with the
+      $hLeave.Delay = 1                                 ' memory that Leave closes
+      $hLeave.Start()
+    Endif
+    Return
+  Endif
+  If $bSaid Then Return
+  $bSaid = True
+  Print "*"
+  Flush
+
+End
+
+'' The toy is gone without "end". Gambas does not tell that an input ended, so it is looked at with each change
+Private Sub Alone() As Boolean
+
+  Dim aInput As Integer[] = [0, 0]                      ' a pollfd: the input's number, then what we ask and the answer
+
+  poll(aInput.Data, 1, 0)
+  Return aInput[1] <> 0                                 ' (asked for nothing: only the other end's closing is told)
+
+End
+
+Public Sub Leaving_Timer()
+
+  $hLeave.Stop()
+  Leave()
+
+End
+
+Private Sub Leave()
+
+  Dim hOne As Watched
+
+  For Each hOne In $cDesktop
+    Try hOne.Memory.Close()
+  Next
+  If $hGsh Then Try SharedMem.End()
+  Quit
+
+End
+
+'' A shmmem memory of this user was made or removed
+Public Sub CameOrWent(sName As String, bAdded As Boolean)
+
+  Say()
+
+End
+
+' ---------------------------------------------------------------- opening and closing
+
+'' Close the memories that ended and open those that are new
+Private Sub OpenNew()
+
+  Dim aGone As New String[]
+  Dim hOne As Watched
+  Dim sName As String
+
+  For Each hOne In $cDesktop
+    If hOne.Closed Then aGone.Add(hOne.Name)
+  Next
+  For Each sName In aGone
+    hOne = $cDesktop[sName]
+    Try hOne.Memory.Close()
+    hOne.Memory = Null
+    $cDesktop.Remove(sName)
+  Next
+  For Each sName In ShmMem.Segments()
+    If Not $cDesktop.Exist(sName) Then OpenDesktop(sName)
+  Next
+
+  If $hGsh And If $hGsh.Closed Then
+    $hGsh = Null
+    Try SharedMem.End()
+  Endif
+  If Not $hGsh And If Exist("/dev/shm" &/ User.Name & "gsh") Then OpenGsh(User.Name & "gsh")
+
+End
+
+Private Sub OpenDesktop(sName As String)
+
+  Dim hOne As New Watched
+
+  hOne.Name = sName
+  hOne.Memory = ShmMem.OpenWatcher(sName)
+  If Not hOne.Memory.NotifyOnClose(True, hOne, "WasClosed") Then hOne.Closed = True    ' it ended just now
+  hOne.Memory.NotifyOnNew(True, hOne, "ShmTold")
+  hOne.Memory.NotifyOnAny(True, hOne, "ShmTold")
+  hOne.Memory.NotifyOnRemove(True, hOne, "ShmTold")
+  $cDesktop[sName] = hOne
+
+Catch
+  Print "!"; sName; ": "; Escaped(Error.Text)
+  If hOne.Memory Then Try hOne.Memory.Close()
+
+End
+
+Private Sub OpenGsh(sName As String)
+
+  Dim hOne As New Watched
+  Dim sVariable As String
+
+  hOne.Name = sName
+  SharedMem.BeginWatcher(sName)
+  $hGsh = hOne
+  If Not SharedMem.NotifyClose(hOne, "WasClosed") Then hOne.Closed = True
+  SharedMem.NotifyNew(hOne, "GshNew")                   ' (before the list is read: none is missed)
+  SharedMem.NotifyDeleted(hOne, "GshGone")
+  For Each sVariable In SharedMem.Variables("*")
+    WatchVariable(hOne, sVariable)
+  Next
+
+Catch
+  Print "!"; sName; ": "; Escaped(Error.Text)
+  If $hGsh Then Try SharedMem.End()
+  $hGsh = Null
+
+End
+
+'' Be told of each change of a variable of gsh's, once for one change
+Public Sub WatchVariable(hOne As Watched, sVariable As String)
+
+  If sVariable Begins "#" Then Return
+  Try SharedMem.NotifyCancel(sVariable, hOne)           ' that of an older one of this name
+  Try SharedMem.NotifyChange(sVariable, hOne, -1, "GshChanged")    ' (it may be gone by now)
 
 End
 
@@ -69,109 +258,54 @@ End
 '' Every memory of this user: gsh's, the desktop's, its namespaces and those of other programs
 Private Sub ShowAll()
 
-  Dim aNames As New String[]
-  Dim sFile, sName As String
+  Dim hOne As Watched
+  Dim sName As String
 
-  If InStr(File.Load("/proc/self/maps"), "_Data (deleted)") Then
-    ' A memory we have open was removed and may have been made anew: end at once, without closing it, for the last one
-    ' to close it would remove the new one. The toy starts us again
-    Exec ["kill", "-9", CStr(Application.Id)] Wait
+  If $hGsh Then
+    Print "gsh\t"; $hGsh.Name; "\t"; SharedMem.UsedMem; "\t"; SharedMem.SizeMem; "\t"; Shown(SharedMem.Variables("*")).Count; "\t0"
   Endif
-  If Exist("/dev/shm" &/ User.Name & "gsh") Then
-    If OpenGsh(User.Name & "gsh") Then
-      Print "gsh\t"; User.Name; "gsh\t"; SharedMem.UsedMem; "\t"; SharedMem.SizeMem; "\t"; SharedMem.Count; "\t0"
-      SharedMem.End()
-    Endif
-  Endif
-  For Each sFile In Dir("/dev/shm", "*_Data")
-    sName = Left(sFile, -5)
-    If Not Exist("/dev/shm" &/ sName & "_Symbols") Then Continue
-    If Stat("/dev/shm" &/ sFile).User = User.Name Then aNames.Add(sName)
+  For Each sName In ShmMem.Segments()                   ' (sorted: the desktop's before its namespaces)
+    hOne = $cDesktop[sName]
+    If hOne Then SizeOfDesktop(hOne)
   Next
-  For Each sName In aNames.Sort()                       ' (the desktop's before its namespaces)
-    SizeOfDesktop(sName)
-  Next
+
+Catch
+  Print "!"; Escaped(Error.Text)
 
 End
 
 '' The line of one shmmem memory
-Private Sub SizeOfDesktop(sName As String)
+Private Sub SizeOfDesktop(hOne As Watched)
 
-  Dim hMemory As ShmMem = OpenDesktop(sName)
-  Dim iAll, iFree As Long
-  Dim pBlock As Pointer
+  Dim hMemory As ShmMem = hOne.Memory
 
-  If hMemory.Users <= 1 Then                            ' only we have it open still: closed, it goes, as it would have
-    hMemory = Null                                      ' without us
-    If sName = $sBase Then
-      Shm.End(False)
-      $sBase = ""
-    Else
-      Shm.RemoveNameSpace(sName)
-    Endif
-    Return
-  Endif
-  hMemory.VarStore.Exclusive()                          ' the list of free blocks must not change meanwhile
-  iAll = hMemory.VarStore.Length
-  pBlock = hMemory.VarMnge.ManagedInfo.FreeList
-  While pBlock <> Null
-    iFree += hMemory.VarMnge.AllocPtr(pBlock).Length
-    pBlock = hMemory.VarMnge.AllocPtr(pBlock).Next
-  Wend
-  hMemory.VarStore.Release()
-  Print "shm\t"; sName; "\t"; iAll - iFree; "\t"; iAll; "\t"; hMemory.Count; "\t"; hMemory.Vars.MaxSymbols
+  Print "shm\t"; hOne.Name; "\t"; hMemory.UsedMem; "\t"; hMemory.SizeMem; "\t"; Shown(hMemory.Variables("*")).Count; "\t"; hMemory.Vars.MaxSymbols
 
 Catch
-  If hMemory Then Try hMemory.VarStore.Release()
-  Print "!"; sName; ": "; Escaped(Error.Text)
-
-End
-
-'' A shmmem memory that is there: the first one stays open, the others are used as its namespaces
-Private Sub OpenDesktop(sName As String) As ShmMem
-
-  If Not $sBase Then
-    Shm.Begin(sName, 0, 0, "", True)                    ' attach only
-    $sBase = sName
-  Endif
-  If sName = $sBase Then Return Shm.Mem
-  Return Shm.NameSpace(sName)                           ' (opens it when it is not open yet)
-
-End
-
-'' Open gsh's memory, when it is there: True. A line says why not
-Private Sub OpenGsh(sName As String) As Boolean
-
-  Dim iFile As Integer = open_("/dev/shm" &/ sName, 0)
-  Dim sWhy As String = "It is not there now."
-
-  If iFile < 0 Then
-    Print "!"; sWhy
-    Return False
-  Endif
-  If flock(iFile, LockShared Or LockNoWait) <> 0 Then
-    sWhy = "gsh is starting or ending."
-  Else If Exist("/dev/shm" &/ sName) Then               ' with our lock on it nobody removes it now
-    Try SharedMem.BeginNamed(sName)
-    sWhy = Error.Text
-    If Not Error Then sWhy = ""
-  Endif
-  close_(iFile)
-  If Not sWhy Then Return True
-  Print "!"; Escaped(sWhy)
-  Return False
+  Print "!"; hOne.Name; ": "; Escaped(Error.Text)
 
 End
 
 ' ---------------------------------------------------------------- their variables
 
-'' The variables of a shmmem memory
-Private Sub ReadDesktop(sName As String)
+'' The names without the libraries' own (#...), sorted
+Private Sub Shown(aNames As String[]) As String[]
 
-  Dim hMemory As ShmMem = OpenDesktop(sName)
+  Dim i As Integer
+
+  For i = aNames.Max To 0 Step -1
+    If aNames[i] Begins "#" Then aNames.Remove(i)
+  Next
+  Return aNames.Sort(gb.IgnoreCase)
+
+End
+
+'' The variables of a shmmem memory
+Private Sub ReadDesktop(hMemory As ShmMem)
+
   Dim sVariable As String
 
-  For Each sVariable In hMemory.Variables("*").Sort(gb.IgnoreCase)
+  For Each sVariable In Shown(hMemory.Variables("*"))
     ShowDesktop(hMemory, sVariable)
   Next
 
@@ -191,30 +325,20 @@ Catch                                                   ' freed since the list w
 
 End
 
-'' The variables of a sharedmem memory, opened and closed again
-Private Sub ReadGsh(sName As String)
+'' The variables of gsh's memory
+Private Sub ReadGsh()
 
-  Dim cVariables As Collection
-  Dim aNames As New String[]
+  Dim cVariables As Collection = SharedMem.Vars
   Dim vValue As Variant
   Dim sVariable As String
 
-  If Not OpenGsh(sName) Then Return
-  cVariables = SharedMem.Vars
-  For Each vValue In cVariables
-    If cVariables.Key Not Begins "#" Then aNames.Add(cVariables.Key)
-  Next
-  For Each sVariable In aNames.Sort(gb.IgnoreCase)
+  For Each sVariable In Shown(SharedMem.Variables("*"))
     vValue = cVariables[sVariable]
     Show(sVariable, vValue)
   Next
-  vValue = Null
-  cVariables = Null
-  SharedMem.End()
 
 Catch
   Print "!"; Escaped(Error.Text)
-  Try SharedMem.End()
 
 End
 

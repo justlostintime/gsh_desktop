@@ -4,10 +4,10 @@
 ''' toys' and other namespaces, and gsh's while a gsh session runs. An arc turns orange from 75 percent and red from 90.
 ''' A click opens a window with a page for each: how full it is and its variables with type and value, kept up to
 ''' date while it is open. The page only shows them; varwatch can change gsh's.
-''' The toy itself never opens those memories: a program beside it, shared-memory-reader, reads them.
+''' The toy itself never opens those memories: a program beside it, shared-memory-reader, watches them and says when
+''' something changed; only then are they read again. A watcher is not counted as a user and keeps no memory alive.
 '
 ' toy-option: Size | number | 150 | Width of the dial | 90, 300, pixels
-' toy-option: Pace | choice | 5 | A look every | 2=2 seconds, 5=5 seconds, 10=10 seconds, 30=30 seconds
 ' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
 ' toy-option: SeeThrough | number | 16 | Plate see-through | 0, 100, percent (100: no plate)
 '
@@ -26,6 +26,8 @@ Private Const RedLine As Integer = &HE8606A
 Private Const PurpleLine As Integer = &HA98BF0
 Private Const PinkLine As Integer = &HE57FC0
 Private Const MostArcs As Integer = 5
+Private Const SoonDial As Integer = 1000                ' milliseconds from a change to the look: many come together
+Private Const SoonWindow As Integer = 300               ' while the window is open
 
 Private $hHost As Object
 Private $iSee As Integer
@@ -36,13 +38,16 @@ Private $iPlate As Integer
 Private $iDim As Integer
 
 Private $hReader As Process                             ' shared-memory-reader
-Private $sSaid As String                                ' what it said, up to its full stop
+Private $aSaid As New String[]                          ' the lines of its answer, up to its full stop
+Private $sHalf As String                                ' the begin of a line that is not all here yet
 Private $aAsk As New String[]                           ' the questions for it; the first one is asked
 Private $bAsked As Boolean
 Private $fAsked As Float                                ' when that was
 Private $fBegan As Float                                ' when it was started
 Private $iShort As Integer                              ' how often in a row it ended soon after its start
 Private $aMemory As New Object[]                        ' String[]s: gsh or shm, name, used, all, variables, room for
+Private $hSoon As Timer                                 ' the look after a change
+Private $bAgain As Boolean                              ' something could not be opened: the next Tick asks again
 
 Private $hWin As Window
 Private $hTabs As TabPanel
@@ -50,7 +55,6 @@ Private $hSays As Label
 Private $hFind As TextBox
 Private $hList As GridView
 Private $hValue As TextArea
-Private $hSoon As Timer                                 ' the next look, while the window is open
 Private $aPages As New String[]                         ' the memory of each tab, "gsh NAME" or "shm NAME"
 Private $sPage As String                                ' the one shown
 Private $aAll As New Object[]                           ' its variables, String[]s: name, type, value
@@ -63,6 +67,7 @@ Private $bFilling As Boolean
 Public Sub Start(hHost As Object)
 
   $hHost = hHost
+  $hSoon = New Timer As "Soon"
   Changed()
   Look()
 
@@ -92,21 +97,26 @@ Public Sub Changed()
   $iDim = Color.Merge($iInk, $iPlate, 0.35)
   If $bFaint Then $iDim = $iInk
   $hHost.Resize(iSize, iSize)
-  $hHost.Every(1000 * Max(1, CInt($hHost.Setting("Pace"))))
+  $hHost.Every(5000)
   $hHost.Redraw()
 
 End
 
+'' Changes are told. This is for what nobody tells: a gsh session that started, a reader that ended
 Public Sub Tick()
 
-  Look()
+  Dim bGsh As Boolean
+
+  If $aMemory.Count Then bGsh = $aMemory[$aMemory.Max][0] = "gsh"
+  If Not $hReader Or If $bAgain Or If $bAsked Or If Exist("/dev/shm" &/ User.Name & "gsh") <> bGsh Then Look()
 
 End
 
 Public Sub Stop()
 
+  $hSoon.Stop()
   If $hWin Then $hWin.Close()
-  If $hReader Then Try Close #$hReader                  ' its input ends, and so does it
+  If $hReader Then Try Print #$hReader, "end"
 
 End
 
@@ -121,7 +131,7 @@ End
 
 Private Sub Ask(sQuestion As String)
 
-  If $bAsked And If Timer - $fAsked > 60 And If $hReader Then $hReader.Kill()   ' it hangs: another one, at its end
+  If $bAsked And If Timer - $fAsked > 180 And If $hReader Then $hReader.Kill()  ' it hangs (its first start compiles, long)
   If Not $aAsk.Exist(sQuestion) Then $aAsk.Add(sQuestion)
   AskNext()
 
@@ -136,7 +146,8 @@ Private Sub AskNext()
     If $iShort >= 3 And If Timer - $fBegan < 300 Then Return   ' it cannot work now: one try in 5 minutes
     Try sDir = $hHost.Folder("shared-memory-reader")
     $fBegan = Timer
-    $sSaid = ""
+    $aSaid.Clear()
+    $sHalf = ""
     $hReader = Exec ["gsh", "-u", "--", sDir &/ "shared-memory-reader"] For Read Write As "Reader"
   Endif
   $bAsked = True
@@ -145,30 +156,62 @@ Private Sub AskNext()
 
 End
 
+'' Its lines: "*" is a change, a full stop ends an answer, all others belong to the answer
 Public Sub Reader_Read()
 
-  Dim sPart, sAnswer, sQuestion As String
+  Dim sPart, sLine As String
+  Dim aLines As String[]
+  Dim i As Integer
 
   Try sPart = Read #Last, -65536
   If Last <> $hReader Then Return
-  $sSaid &= sPart
-  If $sSaid = ".\n" Then
-    sAnswer = ""
-  Else If $sSaid Ends "\n.\n" Then
-    sAnswer = Left($sSaid, -3)
-  Else
-    Return
-  Endif
-  $sSaid = ""
+  aLines = Split($sHalf & sPart, "\n")
+  $sHalf = aLines[aLines.Max]
+  For i = 0 To aLines.Max - 1
+    sLine = aLines[i]
+    If sLine = "*" Then
+      Soon()
+    Else If sLine = "." Then
+      Answered($aSaid)
+      $aSaid = New String[]
+    Else
+      $aSaid.Add(sLine)
+    Endif
+  Next
+
+End
+
+'' Something changed: look a moment later, not again and again
+Private Sub Soon()
+
+  If $hSoon.Enabled Then Return
+  $hSoon.Delay = SoonDial
+  If $hWin Then $hSoon.Delay = SoonWindow
+  $hSoon.Start()
+
+End
+
+Public Sub Soon_Timer()
+
+  $hSoon.Stop()
+  Look()
+  If $hWin And If $sPage Then Ask($sPage)
+
+End
+
+Private Sub Answered(aSaid As String[])
+
+  Dim sQuestion As String
+
   $bAsked = False
   $iShort = 0
   If $aAsk.Count = 0 Then Return
   sQuestion = $aAsk[0]
   $aAsk.Remove(0)
   If sQuestion = "all" Then
-    TakeSizes(sAnswer)
+    TakeSizes(aSaid)
   Else If sQuestion = $sPage And If $hWin Then
-    TakeVariables(sAnswer)
+    TakeVariables(aSaid)
   Endif
   AskNext()
 
@@ -193,17 +236,20 @@ Public Sub Reader_Kill()
 
 End
 
-Private Sub TakeSizes(sAnswer As String)
+Private Sub TakeSizes(aSaid As String[])
 
   Dim sLine As String
   Dim aNew As New Object[]
   Dim aGsh As String[]
 
-  For Each sLine In Split(sAnswer, "\n", "", True)
+  $bAgain = False
+  For Each sLine In aSaid
     If sLine Begins "gsh\t" Then
       aGsh = Split(sLine, "\t")
     Else If sLine Begins "shm\t" Then
       aNew.Add(Split(sLine, "\t"))
+    Else If sLine Begins "!" Then
+      $bAgain = True
     Endif
   Next
   If aGsh Then aNew.Add(aGsh)
@@ -314,8 +360,6 @@ Public Sub Click()
   $sPage = ""
   $sChosen = ""
   $aPages.Clear()
-  $hSoon = New Timer As "Soon"
-  $hSoon.Delay = 2000
   ShowTabs()
   iX = Max(aRoom[0], Min($hHost.X() - iW \ 2, aRoom[0] + aRoom[2] - iW - 10))
   iY = Max(aRoom[1] + 30, Min($hHost.Y(), aRoom[1] + aRoom[3] - iH - 10))
@@ -323,13 +367,11 @@ Public Sub Click()
   $hWin.Show()
   $hWin.Activate()
   $hFind.SetFocus()
-  $hSoon.Start()
 
 End
 
 Public Sub Shown_Close()
 
-  $hSoon.Stop()
   $hWin = Null
   $aAll.Clear()
   $aRows.Clear()
@@ -339,14 +381,6 @@ End
 Public Sub Shown_KeyPress()
 
   If Key.Code = Key.Escape Then $hWin.Close()
-
-End
-
-Public Sub Soon_Timer()
-
-  If Not $hWin Then Return
-  Look()
-  If $sPage Then Ask($sPage)
 
 End
 
@@ -440,7 +474,7 @@ Private Sub ShowSize()
 
 End
 
-Private Sub TakeVariables(sAnswer As String)
+Private Sub TakeVariables(aSaid As String[])
 
   Dim sLine As String
   Dim aField As String[]
@@ -448,7 +482,7 @@ Private Sub TakeVariables(sAnswer As String)
   $aAll.Clear()
   $sTrouble = ""
   $bRead = True
-  For Each sLine In Split(sAnswer, "\n", "", True)
+  For Each sLine In aSaid
     If sLine Begins "!" Then
       $sTrouble = Plain(Mid(sLine, 2))
       Continue

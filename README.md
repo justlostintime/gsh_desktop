@@ -293,7 +293,9 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   - `shared-memory` - a round dial of how full the memories are that programs share: the desktop's (shmmem), the toys'
     and any other namespace, and gsh's (sharedmem) while a gsh session runs. A click opens a window with a tab for
     each, which come and go with them: its variables with type and value, kept up to date, and a search. It only
-    shows them. `shared-memory-reader`, a program beside it, reads them, so the toy itself opens none.
+    shows them. `shared-memory-reader`, a program beside it, watches them and is told
+    of every change: it is not counted as a user and keeps no memory alive. It needs shmmem 2.4.4-2 and sharedmem
+    3.25.1-2 or newer.
   - `calendar` - the month, today marked, just its text or on a round plate whose ring is how far the month has
     come; arrows show other months, a click on the month's name (or a minute without a click) this one again; the
     week begins as in your language, or on the day you choose.
