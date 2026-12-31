@@ -6,9 +6,11 @@
 '''
 ''' "all" is answered by a line for each memory there is now, with tabs between: gsh (sharedmem) or shm (shmmem), its
 ''' name, the bytes used, the bytes in all, how many variables it has and how many it has room for (0: no limit).
-''' "gsh NAME" or "shm NAME" is answered by a line for each variable of that memory: its name, type and value. In a
-''' value \n is a new line, \t a tab and \\ a backslash; a long one is cut. "!" and a text is why something could not
-''' be read. A line with a full stop alone ends each answer.
+''' "gsh NAME" or "shm NAME" is answered by a line for each variable of that memory: its name, type, tag and value. In a
+''' value \n is a new line, \t a tab and \\ a backslash; a long one is cut.
+''' "blk NAME" is answered by a line for each block of that shmmem memory: address, type (Free: nobody uses it), bytes,
+''' tag, the variable it belongs to, the address of the object without a name it belongs to.
+''' "!" and a text is why something could not be read. A line with a full stop alone ends each answer.
 ''' "*" alone is no answer: something changed since the last "all". It is said once, until "all" is asked again.
 '''
 ''' It only reads, by the calls of the two libraries. Each memory is opened once, to watch it: a watcher is not counted
@@ -105,6 +107,12 @@ Private Sub Answer(sLine As String)
   Else If sLine Begins "shm " Then
     If $cDesktop.Exist(sName) Then
       ReadDesktop($cDesktop[sName].Memory)
+    Else
+      Print "!It is not there now."
+    Endif
+  Else If sLine Begins "blk " Then
+    If $cDesktop.Exist(sName) Then
+      ReadBlocks($cDesktop[sName].Memory)
     Else
       Print "!It is not there now."
     Endif
@@ -325,6 +333,29 @@ Catch                                                   ' freed since the list w
 
 End
 
+'' Every block of a shmmem memory, those too that no variable has
+Private Sub ReadBlocks(hMemory As ShmMem)
+
+  Dim aBlocks As ShmBlockInfo[] = hMemory.Blocks()
+  Dim hBlock As ShmBlockInfo
+  Dim aWaiting As New Long[]
+  Dim sPart As String
+
+  For Each hBlock In aBlocks                            ' the library's own: what a program that waits is told by
+    If hBlock.PartOf = hBlock.Address And If hBlock.Tag Begins "nq_" Then aWaiting.Add(hBlock.Address)
+  Next
+  For Each hBlock In aBlocks
+    sPart = ""
+    If hBlock.PartOf And If aWaiting.Exist(hBlock.PartOf) Then hBlock.Variable = "#notify"
+    If hBlock.PartOf Then sPart = Hex$(hBlock.PartOf)
+    Print Hex$(hBlock.Address); "\t"; hBlock.TypeName; "\t"; hBlock.Length; "\t"; Escaped(hBlock.Tag); "\t"; Escaped(hBlock.Variable); "\t"; sPart
+  Next
+
+Catch
+  Print "!"; Escaped(Error.Text)
+
+End
+
 '' The variables of gsh's memory
 Private Sub ReadGsh()
 
@@ -344,15 +375,17 @@ End
 
 Private Sub Show(sName As String, vValue As Variant)
 
-  Dim sText As String
+  Dim sText, sTag As String
+  Dim sKind As String = Kind(vValue)
 
+  If sKind Begins "Shm" Then Try sTag = vValue.Tag
   If TypeOf(vValue) = gb.String Then
     sText = vValue
   Else
     sText = Literal(vValue, 0)
   Endif
   If String.Len(sText) > Longest Then sText = String.Left(sText, Longest) & "..."
-  Print Escaped(sName); "\t"; Kind(vValue); "\t"; Escaped(sText)
+  Print Escaped(sName); "\t"; sKind; "\t"; Escaped(sTag); "\t"; Escaped(sText)
 
 End
 
@@ -406,6 +439,9 @@ Private Sub Literal(vValue As Variant, iDeep As Integer) As String
     Case "Boolean"
       If vValue Then Return "True"
       Return "False"
+    Case "ShmList", "ShmFiFo", "ShmFiLo", "ShmQueue"
+      If iDeep > 4 Then Return "..."
+      Return Entries(vValue, iDeep)
   End Select
   If TypeOf(vValue) <> gb.Object Then Return CStr(vValue)
   If iDeep > 4 Then Return "..."
@@ -422,6 +458,28 @@ Private Sub Literal(vValue As Variant, iDeep As Integer) As String
 
 Catch
   Return "(" & sKind & ")"
+
+End
+
+'' A list or queue: its entries, with tag and priority where they have one. (A loop over a ShmQueue itself makes a
+'' block in the memory to know its place, this does not.)
+Private Sub Entries(vList As Variant, iDeep As Integer) As String
+
+  Dim aItems As New String[]
+  Dim aMore As String[]
+  Dim vEntry As Variant
+  Dim sText As String
+
+  For Each vEntry In vList.AllEntries
+    sText = Literal(vEntry.Value, iDeep + 1)
+    aMore = New String[]
+    If vEntry.Tag Then aMore.Add("tag " & Quote(vEntry.Tag))
+    If vEntry.Priority <> 0 Then aMore.Add("priority " & CStr(vEntry.Priority))
+    If aMore.Count Then sText &= " (" & aMore.Join(", ") & ")"
+    aItems.Add(sText)
+    If aItems.Count > 300 Then Break
+  Next
+  Return "[" & aItems.Join(", ") & "]"
 
 End
 

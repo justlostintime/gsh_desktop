@@ -3,10 +3,13 @@
 ''' the toys keep the variables they share in memory of their own. The dial has an arc for each: the desktop's, the
 ''' toys' and other namespaces, and gsh's while a gsh session runs. An arc turns orange from 75 percent and red from 90.
 ''' A click opens a window with a page for each: how full it is and its variables with type and value, kept up to
-''' date while it is open. The page only shows them; varwatch can change gsh's.
+''' date while it is open. The page only shows them; varwatch can change gsh's. Its button Blocks shows every block of
+''' the memory instead, with its tag and the variable it belongs to: lists and arrays without a variable are there too.
+''' The switch Watching (a setting too) turns it all off: no memory is open then, and no program tells us anything.
 ''' The toy itself never opens those memories: a program beside it, shared-memory-reader, watches them and says when
 ''' something changed; only then are they read again. A watcher is not counted as a user and keeps no memory alive.
 '
+' toy-option: Watching | tick | yes | Watch the memories (off: the dial is grey and nothing is open)
 ' toy-option: Size | number | 150 | Width of the dial | 90, 300, pixels
 ' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
 ' toy-option: SeeThrough | number | 16 | Plate see-through | 0, 100, percent (100: no plate)
@@ -28,6 +31,7 @@ Private Const PinkLine As Integer = &HE57FC0
 Private Const MostArcs As Integer = 5
 Private Const SoonDial As Integer = 1000                ' milliseconds from a change to the look: many come together
 Private Const SoonWindow As Integer = 300               ' while the window is open
+Private Const SoonBlocks As Integer = 2000              ' with the blocks: the memory is locked while they are read
 
 Private $hHost As Object
 Private $iSee As Integer
@@ -37,6 +41,9 @@ Private $iInk As Integer
 Private $iPlate As Integer
 Private $iDim As Integer
 
+Private $bOn As Boolean                                 ' the setting Watching
+Private $bKnown As Boolean                              ' the memories were told since it is on
+Private $bEnding As Boolean                             ' we told the reader to end
 Private $hReader As Process                             ' shared-memory-reader
 Private $aSaid As New String[]                          ' the lines of its answer, up to its full stop
 Private $sHalf As String                                ' the begin of a line that is not all here yet
@@ -52,12 +59,17 @@ Private $bAgain As Boolean                              ' something could not be
 Private $hWin As Window
 Private $hTabs As TabPanel
 Private $hSays As Label
+Private $hSwitch As SwitchButton
+Private $hBlocks As Button
+Private $bBlocks As Boolean                             ' the blocks are shown, not the variables
+Private $aFields As New Integer[]                       ' which field of a row each column shows
 Private $hFind As TextBox
 Private $hList As GridView
 Private $hValue As TextArea
 Private $aPages As New String[]                         ' the memory of each tab, "gsh NAME" or "shm NAME"
 Private $sPage As String                                ' the one shown
-Private $aAll As New Object[]                           ' its variables, String[]s: name, type, value
+Private $aAll As New Object[]                           ' its variables, String[]s: name, type, tag, value; or its
+                                                        ' blocks: address, type, bytes, tag, belongs to
 Private $aRows As New Object[]                          ' those shown
 Private $sChosen As String                              ' the variable whose value is shown below
 Private $sTrouble As String                             ' why it could not be read
@@ -69,13 +81,13 @@ Public Sub Start(hHost As Object)
   $hHost = hHost
   $hSoon = New Timer As "Soon"
   Changed()
-  Look()
 
 End
 
 Public Sub Changed()
 
   Dim iSize As Integer = Max(90, Min(300, $hHost.Setting("Size")))
+  Dim bOn As Boolean = $hHost.Setting("Watching")
 
   $iSee = Max(0, Min(100, $hHost.Setting("SeeThrough")))
   $bFaint = $iSee >= 50
@@ -98,7 +110,44 @@ Public Sub Changed()
   If $bFaint Then $iDim = $iInk
   $hHost.Resize(iSize, iSize)
   $hHost.Every(5000)
+  If bOn <> $bOn Then Watch(bOn)
   $hHost.Redraw()
+
+End
+
+'' On: open the memories and be told. Off: the reader closes them all and ends
+Private Sub Watch(bOn As Boolean)
+
+  $bOn = bOn
+  $bKnown = False
+  $aAsk.Clear()
+  If $bOn Then
+    Look()
+  Else
+    $hSoon.Stop()
+    EndReader()
+    $aMemory.Clear()
+    $aAll.Clear()
+    $sTrouble = ""
+  Endif
+  If $hWin Then
+    $bFilling = True
+    $hSwitch.Value = $bOn
+    $bFilling = False
+    $bRead = False
+    ShowTabs()
+    Filter()
+    If $sPage Then Ask(Wanted())
+  Endif
+  $hHost.Redraw()
+
+End
+
+Private Sub EndReader()
+
+  If Not $hReader Or If $bEnding Then Return
+  $bEnding = True
+  Try Print #$hReader, "end"
 
 End
 
@@ -107,6 +156,7 @@ Public Sub Tick()
 
   Dim bGsh As Boolean
 
+  If Not $bOn Then Return
   If $aMemory.Count Then bGsh = $aMemory[$aMemory.Max][0] = "gsh"
   If Not $hReader Or If $bAgain Or If $bAsked Or If Exist("/dev/shm" &/ User.Name & "gsh") <> bGsh Then Look()
 
@@ -116,7 +166,7 @@ Public Sub Stop()
 
   $hSoon.Stop()
   If $hWin Then $hWin.Close()
-  If $hReader Then Try Print #$hReader, "end"
+  EndReader()
 
 End
 
@@ -131,6 +181,7 @@ End
 
 Private Sub Ask(sQuestion As String)
 
+  If Not $bOn Then Return
   If $bAsked And If Timer - $fAsked > 180 And If $hReader Then $hReader.Kill()  ' it hangs (its first start compiles, long)
   If Not $aAsk.Exist(sQuestion) Then $aAsk.Add(sQuestion)
   AskNext()
@@ -141,7 +192,7 @@ Private Sub AskNext()
 
   Dim sDir As String
 
-  If $bAsked Or If $aAsk.Count = 0 Then Return
+  If $bAsked Or If $bEnding Or If $aAsk.Count = 0 Then Return
   If Not $hReader Then
     If $iShort >= 3 And If Timer - $fBegan < 300 Then Return   ' it cannot work now: one try in 5 minutes
     Try sDir = $hHost.Folder("shared-memory-reader")
@@ -170,7 +221,7 @@ Public Sub Reader_Read()
   For i = 0 To aLines.Max - 1
     sLine = aLines[i]
     If sLine = "*" Then
-      Soon()
+      If $bOn Then Soon()
     Else If sLine = "." Then
       Answered($aSaid)
       $aSaid = New String[]
@@ -187,6 +238,7 @@ Private Sub Soon()
   If $hSoon.Enabled Then Return
   $hSoon.Delay = SoonDial
   If $hWin Then $hSoon.Delay = SoonWindow
+  If $hWin And If $bBlocks Then $hSoon.Delay = SoonBlocks
   $hSoon.Start()
 
 End
@@ -195,7 +247,7 @@ Public Sub Soon_Timer()
 
   $hSoon.Stop()
   Look()
-  If $hWin And If $sPage Then Ask($sPage)
+  If $hWin And If $sPage Then Ask(Wanted())
 
 End
 
@@ -210,7 +262,7 @@ Private Sub Answered(aSaid As String[])
   $aAsk.Remove(0)
   If sQuestion = "all" Then
     TakeSizes(aSaid)
-  Else If sQuestion = $sPage And If $hWin Then
+  Else If $hWin And If sQuestion = Wanted() Then
     TakeVariables(aSaid)
   Endif
   AskNext()
@@ -227,6 +279,11 @@ Public Sub Reader_Kill()
   $hReader = Null
   $bAsked = False
   $aAsk.Clear()                                         ' (the next look asks again)
+  If $bEnding Then
+    $bEnding = False
+    If $bOn Then Look()                                 ' switched on again meanwhile
+    Return
+  Endif
   If Timer - $fBegan < 10 Then Inc $iShort
   If $iShort = 3 Then
     $hHost.Problem("shared-memory-reader ends at once: it is tried again every 5 minutes")
@@ -243,6 +300,7 @@ Private Sub TakeSizes(aSaid As String[])
   Dim aGsh As String[]
 
   $bAgain = False
+  $bKnown = $bOn
   For Each sLine In aSaid
     If sLine Begins "gsh\t" Then
       aGsh = Split(sLine, "\t")
@@ -315,6 +373,8 @@ Public Sub Click()
 
   Dim hAll As Panel
   Dim hBelow As VSplit
+  Dim hRow As HBox
+  Dim hText As Label
   Dim aRoom As Integer[] = $hHost.Room()
   Dim iW, iH, iX, iY As Integer
 
@@ -324,6 +384,7 @@ Public Sub Click()
   Endif
   iW = Min(860, aRoom[2] - 40)
   iH = Min(620, aRoom[3] - 60)
+  $bFilling = True                                      ' (the switch raises Click when it is set)
   $hWin = New Window As "Shown"
   $hWin.Title = "Shared memory"
   $hWin.Arrangement = Arrange.Fill
@@ -333,11 +394,29 @@ Public Sub Click()
   hAll.Padding = 12
   hAll.Margin = True
   hAll.Spacing = True
-  $hTabs = New TabPanel(hAll) As "Tabs"                 ' (a TabStrip hides a tab with nothing in it)
+  hRow = New HBox(hAll)
+  hRow.Height = 34
+  hRow.Spacing = True
+  $hTabs = New TabPanel(hRow) As "Tabs"                 ' (a TabStrip hides a tab with nothing in it)
   $hTabs.Border = False
-  $hTabs.Height = 34
-  $hSays = New Label(hAll)
-  $hSays.Height = 24
+  $hTabs.Expand = True
+  hText = New Label(hRow)
+  hText.Text = "Watching"
+  hText.Alignment = Align.Right
+  hText.Width = hText.Font.TextWidth("Watching") + 12
+  $hSwitch = New SwitchButton(hRow) As "Switch"
+  $hSwitch.Width = 56
+  $hSwitch.Value = $bOn
+  $hSwitch.Tooltip = "Off: no memory is open and the dial is grey"
+  hRow = New HBox(hAll)
+  hRow.Height = 30
+  hRow.Spacing = True
+  $hSays = New Label(hRow)
+  $hSays.Expand = True
+  $hBlocks = New Button(hRow) As "Blocks"
+  $hBlocks.Width = 110
+  $hBlocks.Foreground = Color.TextForeground
+  $hBlocks.Tooltip = "Every piece of the memory, those too that no variable has"
   $hFind = New TextBox(hAll) As "Find"
   $hFind.Height = 30
   $hFind.Placeholder = "Search names and values"
@@ -346,19 +425,15 @@ Public Sub Click()
   $hList = New GridView(hBelow) As "Variables"
   $hList.Mode = Select.Single
   $hList.Header = GridView.Horizontal
-  $hList.Columns.Count = 3
-  $hList.Columns[0].Title = "Variable"
-  $hList.Columns[0].Width = 210
-  $hList.Columns[1].Title = "Type"
-  $hList.Columns[1].Width = 100
-  $hList.Columns[2].Title = "Value"
-  $hList.Columns[2].Expand = True
   $hValue = New TextArea(hBelow)
   $hValue.ReadOnly = True
   $hValue.Wrap = True
   hBelow.Layout = [3, 1]
   $sPage = ""
   $sChosen = ""
+  $bBlocks = False
+  $bFilling = False
+  $aFields.Clear()
   $aPages.Clear()
   ShowTabs()
   iX = Max(aRoom[0], Min($hHost.X() - iW \ 2, aRoom[0] + aRoom[2] - iW - 10))
@@ -384,6 +459,75 @@ Public Sub Shown_KeyPress()
 
 End
 
+Public Sub Switch_Click()
+
+  If $bFilling Then Return
+  $hHost.Save("Watching", $hSwitch.Value)
+  Watch($hSwitch.Value)
+
+End
+
+Public Sub Blocks_Click()
+
+  $bBlocks = Not $bBlocks
+  ShowPage($sPage)
+
+End
+
+'' The question for what is shown now
+Private Sub Wanted() As String
+
+  If ShowsBlocks() Then Return "blk " & Mid($sPage, 5)
+  Return $sPage
+
+End
+
+Private Sub ShowsBlocks() As Boolean
+
+  Return $bBlocks And $sPage Begins "shm "              ' (gsh's memory has no tags, and no such list)
+
+End
+
+'' The columns of what is shown now; the tags of variables only when there is one
+Private Sub SetColumns()
+
+  Dim aTitles As String[]
+  Dim aWidths As Integer[]
+  Dim aFields As Integer[]
+  Dim aOne As String[]
+  Dim i As Integer
+
+  If ShowsBlocks() Then
+    aTitles = ["Address", "Type", "Bytes", "Tag", "Belongs to"]
+    aWidths = [100, 130, 90, 210, 0]
+    aFields = [0, 1, 2, 3, 4]
+  Else
+    aTitles = ["Variable", "Type", "Value"]
+    aWidths = [210, 100, 0]
+    aFields = [0, 1, 3]
+    For Each aOne In $aAll
+      If Not aOne[2] Then Continue
+      aTitles = ["Variable", "Type", "Tag", "Value"]
+      aWidths = [210, 100, 140, 0]
+      aFields = [0, 1, 2, 3]
+      Break
+    Next
+  Endif
+  $hBlocks.Visible = $sPage Begins "shm "
+  $hBlocks.Text = "Blocks"
+  If $bBlocks Then $hBlocks.Text = "Variables"
+  If $hList.Columns.Count = aTitles.Count And If $hList.Columns[0].Title = aTitles[0] Then Return
+  $hList.Rows.Count = 0
+  $aFields = aFields
+  $hList.Columns.Count = aTitles.Count
+  For i = 0 To aTitles.Max
+    $hList.Columns[i].Title = aTitles[i]
+    $hList.Columns[i].Expand = i = aTitles.Max
+    If aWidths[i] Then $hList.Columns[i].Width = aWidths[i]
+  Next
+
+End
+
 '' A tab for each memory; gsh's stays when no session runs, and says so
 Private Sub ShowTabs()
 
@@ -392,6 +536,10 @@ Private Sub ShowTabs()
   Dim aText As New String[]
   Dim i As Integer
 
+  If Not $bKnown And If $aPages.Count Then              ' off, or on again without an answer yet: the tabs stay
+    ShowSize()
+    Return
+  Endif
   For Each aOne In $aMemory
     aPages.Add(aOne[0] & " " & aOne[1])
     aText.Add(Named(aOne))
@@ -446,7 +594,7 @@ Private Sub ShowPage(sPage As String)
   $bFilling = False
   Filter()
   ShowSize()
-  Ask(sPage)
+  Ask(Wanted())
 
 End
 
@@ -462,15 +610,40 @@ Private Sub ShowSize()
     sSays &= aOne[4] & " variables"
     If CInt(aOne[5]) > 0 Then sSays &= ", room for " & aOne[5]
   Next
-  If Not sSays Then
+  If Not $bOn Then
+    sSays = "Not watching: no memory is open."
+  Else If Not $bKnown Then
+    sSays = "(reading...)"
+  Else If Not sSays Then
     sSays = "This memory is not there now."
     If $sPage Begins "gsh " Then sSays = "No gsh session is running: gsh's memory is there while one is."
   Else If $sTrouble Then
     sSays = "It could not be read: " & $sTrouble
   Else If Not $bRead Then
     sSays &= "   (reading...)"
+  Else If ShowsBlocks() Then
+    sSays = InBlocks()
   Endif
   If $hSays.Text <> sSays Then $hSays.Text = sSays
+
+End
+
+'' The same line for the blocks
+Private Sub InBlocks() As String
+
+  Dim aOne As String[]
+  Dim iFree, iNone As Integer
+  Dim fMost As Float
+
+  For Each aOne In $aAll
+    If aOne[1] = "Free" Then
+      Inc iFree
+      fMost = Max(fMost, CFloat(aOne[2]))
+    Else If Not aOne[4] Then
+      Inc iNone
+    Endif
+  Next
+  Return Mid($sPage, 5) & ":  " & CStr($aAll.Count) & " blocks, " & CStr(iFree) & " of them free (the largest " & Amount(fMost) & "), " & CStr(iNone) & " belong to nothing"
 
 End
 
@@ -488,10 +661,29 @@ Private Sub TakeVariables(aSaid As String[])
       Continue
     Endif
     aField = Split(sLine, "\t")
-    If aField.Count = 3 Then $aAll.Add([aField[0], aField[1], Plain(aField[2])])
+    If ShowsBlocks() Then
+      If aField.Count = 6 Then $aAll.Add([aField[0], aField[1], aField[2], Plain(aField[3]), Belongs(aField)])
+    Else If aField.Count = 4 Then
+      $aAll.Add([aField[0], aField[1], Plain(aField[2]), Plain(aField[3])])
+    Endif
   Next
   Filter()
   ShowSize()
+
+End
+
+'' Whose a block is, in words; "" when it is of nothing
+Private Sub Belongs(aField As String[]) As String
+
+  Dim sVariable As String = Plain(aField[4])
+
+  If aField[1] = "Free" Then Return ""
+  If sVariable = "#notify" Then Return "(the library: programs that wait for a change)"
+  If sVariable Begins "#" Then Return "(the library: " & sVariable & ")"
+  If sVariable Then Return sVariable
+  If Not aField[5] Then Return ""
+  If aField[5] = aField[0] Then Return "(itself, it has no variable)"
+  Return "(the one at " & aField[5] & ")"
 
 End
 
@@ -520,8 +712,9 @@ Private Sub Filter()
   Dim iRow As Integer = -1
 
   $aRows.Clear()
+  SetColumns()
   For Each aOne In $aAll
-    If sFind And If String.InStr(aOne[0], sFind, 1, gb.IgnoreCase) = 0 And If String.InStr(aOne[2], sFind, 1, gb.IgnoreCase) = 0 Then Continue
+    If sFind And If String.InStr(aOne.Join("\n"), sFind, 1, gb.IgnoreCase) = 0 Then Continue
     If aOne[0] = $sChosen Then iRow = $aRows.Count
     $aRows.Add(aOne)
   Next
@@ -542,10 +735,12 @@ Public Sub Variables_Data({Row} As Integer, {Column} As Integer)
 
   Dim sText As String
 
-  If {Row} > $aRows.Max Then Return
-  sText = $aRows[{Row}][{Column}]
-  If {Column} = 2 Then
+  If {Row} > $aRows.Max Or If {Column} > $aFields.Max Then Return
+  sText = $aRows[{Row}][$aFields[{Column}]]
+  If {Column} = $aFields.Max Then
     sText = Replace(String.Left(sText, 300), "\n", " ")
+  Else If {Column} = 2 And If ShowsBlocks() Then
+    $hList.Data.Alignment = Align.Right
   Else If {Column} = 1 Then
     $hList.Data.Foreground = Color.Merge(Color.TextForeground, Color.TextBackground, 0.4)
   Endif
@@ -568,7 +763,14 @@ Private Sub ShowValue()
   Dim sText As String
 
   For Each aOne In $aAll
-    If aOne[0] = $sChosen Then sText = aOne[2]
+    If aOne[0] <> $sChosen Then Continue
+    If ShowsBlocks() Then
+      sText = aOne[1] & " at " & aOne[0] & ", " & aOne[2] & " bytes"
+      If aOne[3] Then sText &= "\nTag: " & aOne[3]
+      If aOne[4] Then sText &= "\nBelongs to: " & aOne[4]
+    Else
+      sText = aOne[3]
+    Endif
   Next
   If $hValue.Text <> sText Then $hValue.Text = sText
 
@@ -584,13 +786,16 @@ Public Sub Draw(iW As Integer, iH As Integer)
   Dim fAt, fRow, fHigh As Float
   Dim aOne As String[]
   Dim i, iCount As Integer
+  Dim sText As String
 
   Paint.Antialias = True
   Plate(fX, fY, fR)
   Words("Shared memory", fX - fR, fY + fR * 0.62, 2 * fR, fR * 0.2, $iDim, Align.Center, fR * 0.15)
   iCount = Min(MostArcs, $aMemory.Count)
   If iCount = 0 Then
-    Words("...", fX - fR, fY - fR * 0.2, 2 * fR, fR * 0.4, $iDim, Align.Center, fR * 0.3)
+    sText = "..."
+    If Not $bOn Then sText = "off"
+    Words(sText, fX - fR, fY - fR * 0.2, 2 * fR, fR * 0.4, $iDim, Align.Center, fR * 0.3)
     Return
   Endif
   fRow = Min(0.27, 0.8 / iCount) * fR
