@@ -125,8 +125,8 @@ Public Sub Say()
 
   If Alone() Then
     If Not $hLeave Then
-      $hLeave = New Timer As "Leaving"                  ' after this call: a library is in the middle of it, with the
-      $hLeave.Delay = 1                                 ' memory that Leave closes
+      $hLeave = New Timer As "Leaving"                  ' after this call: Quit in the middle of a library's call
+      $hLeave.Delay = 1                                 ' crashes
       $hLeave.Start()
     Endif
     Return
