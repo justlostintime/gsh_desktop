@@ -191,6 +191,10 @@ Private $hXTray As DrawingArea                          ' the old X11 tray: its 
 Private $hXTrayStart As Timer
 Private $hXTrayIbus As Timer                            ' IBus draws its language (EN) again some time after it docked
 Private $iXTrayCount As Integer
+Private $hXTraySize As Timer                            ' looks at the old tray's icons after they were placed
+Private $iXTrayLooks As Integer                         ' how often it still looks
+Private $iXTrayResets As Integer                        ' sizes set again lately, and when the last time
+Private $fXTrayReset As Float
 Private $hClock As Label
 Private $hVolume As ToolButton                          ' the sound: its icon shows the volume, a click opens the slider
 Private $hVolWin As Window                              ' the slider, mute, the outputs
@@ -1922,6 +1926,38 @@ Public Sub X11Systray_Arrange()
     If $hXTray.Width <> iLength Then $hXTray.Width = iLength
   Endif
   X11Systray.Move(0, 0, Max(1, $hXTray.Width), Max(1, $hXTray.Height))
+  If Not $hXTraySize Then
+    $hXTraySize = New Timer As "XTraySize"
+    $hXTraySize.Delay = 400
+  Endif
+  $iXTrayLooks = 4
+  $hXTraySize.Start()
+
+End
+
+'' Some programs make their icon's window bigger once it is in the tray (gsh's varwatch: 64 for the panel's 22): only
+'' a corner of it would show. So the icons are looked at for a moment after each placing, and all placed again when
+'' one has another size. An icon that keeps changing its size is left alone after a few times
+Public Sub XTraySize_Timer()
+
+  Dim i As Integer
+  Dim aPlace As Integer[]
+  Dim bWrong As Boolean
+
+  Dec $iXTrayLooks
+  If $iXTrayLooks <= 0 Then $hXTraySize.Stop()
+  For i = 0 To X11Systray.Count - 1
+    aPlace = Null
+    Try aPlace = X11.GetWindowGeometry(X11Systray[i].Handle)
+    If Not aPlace Or If aPlace.Count < 4 Then Continue  ' it has just gone
+    If aPlace[2] <> $iIcon Or If aPlace[3] <> $iIcon Then bWrong = True
+  Next
+  If Not bWrong Then Return
+  If Timer - $fXTrayReset > 10 Then $iXTrayResets = 0
+  If $iXTrayResets >= 5 Then Return
+  Inc $iXTrayResets
+  $fXTrayReset = Timer
+  X11Systray.Refresh()                                  ' it calls X11Systray_Arrange
 
 End
 
