@@ -366,7 +366,7 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   the colour mode, with buttons drawn as lines. Log: `~/.gshdesktop/deskwm.log`
   (every key used, every window taken and let go, errors with the event that caused them).
 - `bin/deskgo` - the login screen's command for "gsh desktop" (a shell script): it starts desksplash, then becomes
-  desksession.
+  desksession. It also corrects the name of the session where the login screen calls an X11 session wayland (Fedora).
 - `share/desksplash` - the first picture at login (the gsh logo, "Starting the gsh desktop"), within a moment: gsh
   needs some seconds to compile its own parts the first time, before any gsh script runs. A small Gambas program in
   plain Xlib and Xft, compiled at install time for the Gambas installed there (the package's postinst into
@@ -471,6 +471,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   daemon, screensaver, power manager, volume and network icons, password box) say they are for MATE only, so they
   never start in the gsh desktop. `install.sh --uninstall` stops the programs and removes the files, and prints the
   `sudo rm` for the login screen's files. The installed programs are copies: install again after a change.
+- `build-rpm.sh [version]` - builds the package for Fedora, `gsh-desktop-<version>-1.noarch.rpm` (needs `rpmbuild`:
+  `sudo apt install rpm`). It runs `build-deb.sh` and takes the files and installation steps out of that package, so
+  both hold the same; the packages it needs are in `DEPENDS-fedora`. It also sets `XorgEnable=true` in
+  `/etc/gdm/custom.conf`: without it Fedora's login screen does not offer X11 desktops.
 - `build-deb.sh [version]` - builds the Debian package `gsh-desktop_<version>_all.deb` (the version: the argument,
   else the file `VERSION`), into this folder, or into `../Distribution/gsh_desktop` when there is a folder
   `../Distribution` beside the project: the programs in `/usr/bin`, gsh Settings' pages and desksettings' plugins in

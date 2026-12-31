@@ -1,0 +1,57 @@
+# What the gsh desktop needs on Fedora, one package a line, with its lowest version in brackets: Fedora's names for the
+# file DEPENDS. build-rpm.sh makes the package's Requires from it. gcc: Gambas compiles its fast code with it (its JIT).
+gsh (>= 1.8.5-27)
+gcc
+gambas3-runtime (>= 3.22)
+gambas3-dev-tools (>= 3.22)
+gambas3-gb-gtk3 (>= 3.22)
+gambas3-gb-form (>= 3.22)
+gambas3-gb-form-editor (>= 3.22)
+gambas3-gb-form-stock (>= 3.22)
+gambas3-gb-desktop (>= 3.22)
+gambas3-gb-desktop-x11 (>= 3.22)
+gambas3-gb-settings (>= 3.22)
+gambas3-gb-dbus (>= 3.22)
+gambas3-gb-signal (>= 3.22)
+gambas3-gb-image (>= 3.22)
+gambas3-gb-image-io (>= 3.22)
+gambas3-gb-xml (>= 3.22)
+gambas3-gb-util-web (>= 3.22)
+gambas3-gb-inotify (>= 3.22)
+gambas3-gb-net (>= 3.22)
+gambas3-gb-pcre (>= 3.22)
+gambas3-gb-highlight (>= 3.22)
+gambas3-gb-media (>= 3.22)
+gstreamer1-plugins-good
+xorg-x11-server-Xorg
+xorg-x11-drv-libinput
+xrandr
+xset
+xsetroot
+xrdb
+xmodmap
+xinput
+glx-utils
+dconf
+glib2
+pulseaudio-utils
+NetworkManager
+udisks2
+polkit
+util-linux
+curl
+libsecret
+xdg-user-dirs
+systemd
+picom
+xsecurelock
+libX11
+libXft
+libXrandr
+libXcursor
+libXScrnSaver
+dbus-libs
+mate-desktop
+marco
+mate-settings-daemon
+mate-control-center
