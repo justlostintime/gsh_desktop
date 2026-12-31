@@ -148,6 +148,7 @@ for p in $TOYFILES; do ./stamp.sh "share/desktoys/$p" "$TOYS/$p"; chmod 644 "$TO
 for p in $PORTALFILES; do install -m 644 "share/xdg-desktop-portal/$p" "$PORTALS/$p"; done
 mkdir -p "$ICONS" && install -m 644 share/icons/gsh-desktop.svg "$ICONS/gsh-desktop.svg"
 STOCK=/usr/lib/gambas3/gb.form.stock.gambas             # Gambas's icon sets, those not there yet (Gambas makes them here)
+[ -r "$STOCK" ] || STOCK=/usr/lib64/gambas3/gb.form.stock.gambas   # Fedora
 for s in gambas gambas-dark gambas-glass gambas-glass-dark gambas-mono gambas-mono-dark gambas-thin gambas-thin-dark; do
     if [ -r "$STOCK" ] && [ ! -e "$HOME/.local/share/icons/$s" ] && [ ! -e "/usr/share/icons/$s" ]; then
         nice "$STOCK" "$s" > /dev/null 2>&1 || echo "note: the icon set $s could not be made"

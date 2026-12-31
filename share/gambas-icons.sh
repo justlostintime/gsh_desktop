@@ -7,6 +7,7 @@
 # Copyright (C) 2026 Brian G - part of gsh_desktop, GNU General Public License version 2 or later, see LICENSE
 # SPDX-License-Identifier: GPL-2.0-or-later
 STOCK=/usr/lib/gambas3/gb.form.stock.gambas
+[ -r "$STOCK" ] || STOCK=/usr/lib64/gambas3/gb.form.stock.gambas   # Fedora
 ICONS=/usr/share/icons
 MARK=.made-by-gsh-desktop
 

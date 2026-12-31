@@ -16,4 +16,6 @@ for f in "${XDG_DATA_HOME:-$HOME/.local/share}/gsh-desktop/desksplash.gambas" /u
 done
 # No X session protocol (XSMP) here. Not set, rather than empty: with an empty value Qt programs print an error
 unset SESSION_MANAGER
+# Fedora's login screen (GDM) starts an X11 server for us but calls the session "wayland": deskd, Qt and others believe it
+if [ -n "$DISPLAY" ] && [ -z "$WAYLAND_DISPLAY" ]; then export XDG_SESSION_TYPE=x11; fi
 exec desksession "$@"
