@@ -1,0 +1,647 @@
+'' shared-memory: a round dial of how full gsh's and the desktop's shared memory are; a click shows what is in them.
+''' A desktop toy (desktoys, the Desktop Toys page of gsh Settings), drawn to go with the clock. gsh, the desktop and
+''' the toys keep the variables they share in memory of their own. The dial has an arc for each: the desktop's, the
+''' toys' and other namespaces, and gsh's while a gsh session runs. An arc turns orange from 75 percent and red from 90.
+''' A click opens a window with a page for each: how full it is and its variables with type and value, kept up to
+''' date while it is open. The page only shows them; varwatch can change gsh's.
+''' The toy itself never opens those memories: a program beside it, shared-memory-reader, reads them.
+'
+' toy-option: Size | number | 150 | Width of the dial | 90, 300, pixels
+' toy-option: Pace | choice | 5 | A look every | 2=2 seconds, 5=5 seconds, 10=10 seconds, 30=30 seconds
+' toy-option: Colours | choice | mode | Colours | mode=As the desktop, dark=Dark, light=Light
+' toy-option: SeeThrough | number | 16 | Plate see-through | 0, 100, percent (100: no plate)
+'
+' Copyright (C) 2026 Brian G
+' This file is part of gsh_desktop. It is free software: you can redistribute it and/or modify it under the terms
+' of the GNU General Public License as published by the Free Software Foundation, version 2 or (at your option) any
+' later version. It is distributed WITHOUT ANY WARRANTY; see the GNU General Public License in the file LICENSE.
+' SPDX-License-Identifier: GPL-2.0-or-later
+
+Use "gb.gtk3", "gb.form"
+
+Private Const BlueLine As Integer = &H4AA3FF
+Private Const GreenLine As Integer = &H4CBF73
+Private Const OrangeLine As Integer = &HF09A3E
+Private Const RedLine As Integer = &HE8606A
+Private Const PurpleLine As Integer = &HA98BF0
+Private Const PinkLine As Integer = &HE57FC0
+Private Const MostArcs As Integer = 5
+
+Private $hHost As Object
+Private $iSee As Integer
+Private $bFaint As Boolean                              ' the plate so see-through that letters need an edge
+Private $bDark As Boolean
+Private $iInk As Integer
+Private $iPlate As Integer
+Private $iDim As Integer
+
+Private $hReader As Process                             ' shared-memory-reader
+Private $sSaid As String                                ' what it said, up to its full stop
+Private $aAsk As New String[]                           ' the questions for it; the first one is asked
+Private $bAsked As Boolean
+Private $fAsked As Float                                ' when that was
+Private $fBegan As Float                                ' when it was started
+Private $iShort As Integer                              ' how often in a row it ended soon after its start
+Private $aMemory As New Object[]                        ' String[]s: gsh or shm, name, used, all, variables, room for
+
+Private $hWin As Window
+Private $hTabs As TabPanel
+Private $hSays As Label
+Private $hFind As TextBox
+Private $hList As GridView
+Private $hValue As TextArea
+Private $hSoon As Timer                                 ' the next look, while the window is open
+Private $aPages As New String[]                         ' the memory of each tab, "gsh NAME" or "shm NAME"
+Private $sPage As String                                ' the one shown
+Private $aAll As New Object[]                           ' its variables, String[]s: name, type, value
+Private $aRows As New Object[]                          ' those shown
+Private $sChosen As String                              ' the variable whose value is shown below
+Private $sTrouble As String                             ' why it could not be read
+Private $bRead As Boolean                               ' it was read
+Private $bFilling As Boolean
+
+Public Sub Start(hHost As Object)
+
+  $hHost = hHost
+  Changed()
+  Look()
+
+End
+
+Public Sub Changed()
+
+  Dim iSize As Integer = Max(90, Min(300, $hHost.Setting("Size")))
+
+  $iSee = Max(0, Min(100, $hHost.Setting("SeeThrough")))
+  $bFaint = $iSee >= 50
+  Select Case $hHost.Setting("Colours")
+    Case "dark"
+      $bDark = True
+    Case "light"
+      $bDark = False
+    Case Else
+      $bDark = $hHost.Dark()
+  End Select
+  If $bDark Then
+    $iInk = &HF0F0F0
+    $iPlate = &H242424
+  Else
+    $iInk = &H202020
+    $iPlate = &HF6F6F6
+  Endif
+  $iDim = Color.Merge($iInk, $iPlate, 0.35)
+  If $bFaint Then $iDim = $iInk
+  $hHost.Resize(iSize, iSize)
+  $hHost.Every(1000 * Max(1, CInt($hHost.Setting("Pace"))))
+  $hHost.Redraw()
+
+End
+
+Public Sub Tick()
+
+  Look()
+
+End
+
+Public Sub Stop()
+
+  If $hWin Then $hWin.Close()
+  If $hReader Then Try Close #$hReader                  ' its input ends, and so does it
+
+End
+
+' ---------------------------------------------------------------- the reader
+
+'' Ask how full they all are
+Private Sub Look()
+
+  Ask("all")
+
+End
+
+Private Sub Ask(sQuestion As String)
+
+  If $bAsked And If Timer - $fAsked > 60 And If $hReader Then $hReader.Kill()   ' it hangs: another one, at its end
+  If Not $aAsk.Exist(sQuestion) Then $aAsk.Add(sQuestion)
+  AskNext()
+
+End
+
+Private Sub AskNext()
+
+  Dim sDir As String
+
+  If $bAsked Or If $aAsk.Count = 0 Then Return
+  If Not $hReader Then
+    If $iShort >= 3 And If Timer - $fBegan < 300 Then Return   ' it cannot work now: one try in 5 minutes
+    Try sDir = $hHost.Folder("shared-memory-reader")
+    $fBegan = Timer
+    $sSaid = ""
+    $hReader = Exec ["gsh", "-u", "--", sDir &/ "shared-memory-reader"] For Read Write As "Reader"
+  Endif
+  $bAsked = True
+  $fAsked = Timer
+  Try Print #$hReader, $aAsk[0]
+
+End
+
+Public Sub Reader_Read()
+
+  Dim sPart, sAnswer, sQuestion As String
+
+  Try sPart = Read #Last, -65536
+  If Last <> $hReader Then Return
+  $sSaid &= sPart
+  If $sSaid = ".\n" Then
+    sAnswer = ""
+  Else If $sSaid Ends "\n.\n" Then
+    sAnswer = Left($sSaid, -3)
+  Else
+    Return
+  Endif
+  $sSaid = ""
+  $bAsked = False
+  $iShort = 0
+  If $aAsk.Count = 0 Then Return
+  sQuestion = $aAsk[0]
+  $aAsk.Remove(0)
+  If sQuestion = "all" Then
+    TakeSizes(sAnswer)
+  Else If sQuestion = $sPage And If $hWin Then
+    TakeVariables(sAnswer)
+  Endif
+  AskNext()
+
+End
+
+Public Sub Reader_Error(sText As String)                ' (Gambas's notes at its end: nothing for the user)
+
+End
+
+Public Sub Reader_Kill()
+
+  If Last <> $hReader Then Return
+  $hReader = Null
+  $bAsked = False
+  $aAsk.Clear()                                         ' (the next look asks again)
+  If Timer - $fBegan < 10 Then Inc $iShort
+  If $iShort = 3 Then
+    $hHost.Problem("shared-memory-reader ends at once: it is tried again every 5 minutes")
+    $aMemory.Clear()
+    $hHost.Redraw()
+  Endif
+
+End
+
+Private Sub TakeSizes(sAnswer As String)
+
+  Dim sLine As String
+  Dim aNew As New Object[]
+  Dim aGsh As String[]
+
+  For Each sLine In Split(sAnswer, "\n", "", True)
+    If sLine Begins "gsh\t" Then
+      aGsh = Split(sLine, "\t")
+    Else If sLine Begins "shm\t" Then
+      aNew.Add(Split(sLine, "\t"))
+    Endif
+  Next
+  If aGsh Then aNew.Add(aGsh)
+  $aMemory = aNew
+  $hHost.Redraw()
+  If $hWin Then ShowTabs()
+
+End
+
+' ---------------------------------------------------------------- names and numbers
+
+'' What a memory is called: desktop, toys, gsh, or its own name
+Private Sub Called(aOne As String[]) As String
+
+  Dim sDesk As String = User.Name & "desk"
+
+  If aOne[0] = "gsh" Then Return "gsh"
+  If aOne[1] = sDesk Then Return "desktop"
+  If aOne[1] Begins sDesk Then Return Mid(aOne[1], Len(sDesk) + 1)
+  Return aOne[1]
+
+End
+
+Private Sub Part(aOne As String[]) As Float
+
+  If CFloat(aOne[3]) <= 0 Then Return 0
+  Return Max(0, Min(1, CFloat(aOne[2]) / CFloat(aOne[3])))
+
+End
+
+'' Its line's colour: the desktop's, the toys' and gsh's always the same
+Private Sub Line(aOne As String[]) As Integer
+
+  Select Case Called(aOne)
+    Case "desktop"
+      Return Alarm(BlueLine, Part(aOne))
+    Case "toys"
+      Return Alarm(PurpleLine, Part(aOne))
+    Case "gsh"
+      Return Alarm(GreenLine, Part(aOne))
+  End Select
+  Return Alarm(PinkLine, Part(aOne))
+
+End
+
+'' Bytes in words, three figures at most (thousands: the memories are made with round numbers of them)
+Private Sub Amount(fBytes As Float) As String
+
+  Dim sUnit As String
+
+  For Each sUnit In ["B", "KB", "MB", "GB"]
+    If fBytes < 1000 Or sUnit = "GB" Then Break
+    fBytes /= 1000
+  Next
+  If sUnit = "B" Or fBytes >= 10 Or Abs(fBytes - CInt(fBytes)) < 0.05 Then Return CStr(CInt(fBytes)) & " " & sUnit
+  Return Format$(fBytes, "0.0") & " " & sUnit
+
+End
+
+' ---------------------------------------------------------------- the window
+
+Public Sub Click()
+
+  Dim hAll As Panel
+  Dim hBelow As VSplit
+  Dim aRoom As Integer[] = $hHost.Room()
+  Dim iW, iH, iX, iY As Integer
+
+  If $hWin Then
+    $hWin.Activate()
+    Return
+  Endif
+  iW = Min(860, aRoom[2] - 40)
+  iH = Min(620, aRoom[3] - 60)
+  $hWin = New Window As "Shown"
+  $hWin.Title = "Shared memory"
+  $hWin.Arrangement = Arrange.Fill
+  $hWin.Resize(iW, iH)
+  hAll = New Panel($hWin)
+  hAll.Arrangement = Arrange.Vertical
+  hAll.Padding = 12
+  hAll.Margin = True
+  hAll.Spacing = True
+  $hTabs = New TabPanel(hAll) As "Tabs"                 ' (a TabStrip hides a tab with nothing in it)
+  $hTabs.Border = False
+  $hTabs.Height = 34
+  $hSays = New Label(hAll)
+  $hSays.Height = 24
+  $hFind = New TextBox(hAll) As "Find"
+  $hFind.Height = 30
+  $hFind.Placeholder = "Search names and values"
+  hBelow = New VSplit(hAll)
+  hBelow.Expand = True
+  $hList = New GridView(hBelow) As "Variables"
+  $hList.Mode = Select.Single
+  $hList.Header = GridView.Horizontal
+  $hList.Columns.Count = 3
+  $hList.Columns[0].Title = "Variable"
+  $hList.Columns[0].Width = 210
+  $hList.Columns[1].Title = "Type"
+  $hList.Columns[1].Width = 100
+  $hList.Columns[2].Title = "Value"
+  $hList.Columns[2].Expand = True
+  $hValue = New TextArea(hBelow)
+  $hValue.ReadOnly = True
+  $hValue.Wrap = True
+  hBelow.Layout = [3, 1]
+  $sPage = ""
+  $sChosen = ""
+  $aPages.Clear()
+  $hSoon = New Timer As "Soon"
+  $hSoon.Delay = 2000
+  ShowTabs()
+  iX = Max(aRoom[0], Min($hHost.X() - iW \ 2, aRoom[0] + aRoom[2] - iW - 10))
+  iY = Max(aRoom[1] + 30, Min($hHost.Y(), aRoom[1] + aRoom[3] - iH - 10))
+  $hWin.Move(iX, iY)
+  $hWin.Show()
+  $hWin.Activate()
+  $hFind.SetFocus()
+  $hSoon.Start()
+
+End
+
+Public Sub Shown_Close()
+
+  $hSoon.Stop()
+  $hWin = Null
+  $aAll.Clear()
+  $aRows.Clear()
+
+End
+
+Public Sub Shown_KeyPress()
+
+  If Key.Code = Key.Escape Then $hWin.Close()
+
+End
+
+Public Sub Soon_Timer()
+
+  If Not $hWin Then Return
+  Look()
+  If $sPage Then Ask($sPage)
+
+End
+
+'' A tab for each memory; gsh's stays when no session runs, and says so
+Private Sub ShowTabs()
+
+  Dim aOne As String[]
+  Dim aPages As New String[]
+  Dim aText As New String[]
+  Dim i As Integer
+
+  For Each aOne In $aMemory
+    aPages.Add(aOne[0] & " " & aOne[1])
+    aText.Add(Named(aOne))
+  Next
+  If Not aPages.Exist("gsh " & User.Name & "gsh") Then
+    aPages.Add("gsh " & User.Name & "gsh")
+    aText.Add("gsh")
+  Endif
+  If aPages.Join("\n") <> $aPages.Join("\n") Then
+    $bFilling = True
+    $hTabs.Count = aPages.Count
+    For i = 0 To aPages.Max
+      $hTabs[i].Text = aText[i]
+    Next
+    $aPages = aPages
+    i = aPages.Find($sPage)
+    If i < 0 Then i = 0
+    $hTabs.Index = i
+    $bFilling = False
+    If $aPages[i] <> $sPage Then ShowPage($aPages[i])
+  Endif
+  ShowSize()
+
+End
+
+Private Sub Named(aOne As String[]) As String
+
+  Dim sName As String = Called(aOne)
+
+  If sName = "gsh" Then Return sName
+  Return UCase(Left(sName)) & Mid(sName, 2)
+
+End
+
+Public Sub Tabs_Click()
+
+  If $bFilling Or If $hTabs.Index < 0 Or If $hTabs.Index > $aPages.Max Then Return
+  If $aPages[$hTabs.Index] <> $sPage Then ShowPage($aPages[$hTabs.Index])
+
+End
+
+Private Sub ShowPage(sPage As String)
+
+  $sPage = sPage
+  $sChosen = ""
+  $sTrouble = ""
+  $bRead = False
+  $aAll.Clear()
+  $hValue.Text = ""
+  $bFilling = True
+  $hFind.Text = ""                                      ' a search is for one page
+  $bFilling = False
+  Filter()
+  ShowSize()
+  Ask(sPage)
+
+End
+
+'' The line above the list: how full this memory is
+Private Sub ShowSize()
+
+  Dim aOne As String[]
+  Dim sSays As String
+
+  For Each aOne In $aMemory
+    If aOne[0] & " " & aOne[1] <> $sPage Then Continue
+    sSays = aOne[1] & ":  " & Amount(CFloat(aOne[2])) & " of " & Amount(CFloat(aOne[3])) & " used (" & Format$(Part(aOne) * 100, "0.0") & " %),  "
+    sSays &= aOne[4] & " variables"
+    If CInt(aOne[5]) > 0 Then sSays &= ", room for " & aOne[5]
+  Next
+  If Not sSays Then
+    sSays = "This memory is not there now."
+    If $sPage Begins "gsh " Then sSays = "No gsh session is running: gsh's memory is there while one is."
+  Else If $sTrouble Then
+    sSays = "It could not be read: " & $sTrouble
+  Else If Not $bRead Then
+    sSays &= "   (reading...)"
+  Endif
+  If $hSays.Text <> sSays Then $hSays.Text = sSays
+
+End
+
+Private Sub TakeVariables(sAnswer As String)
+
+  Dim sLine As String
+  Dim aField As String[]
+
+  $aAll.Clear()
+  $sTrouble = ""
+  $bRead = True
+  For Each sLine In Split(sAnswer, "\n", "", True)
+    If sLine Begins "!" Then
+      $sTrouble = Plain(Mid(sLine, 2))
+      Continue
+    Endif
+    aField = Split(sLine, "\t")
+    If aField.Count = 3 Then $aAll.Add([aField[0], aField[1], Plain(aField[2])])
+  Next
+  Filter()
+  ShowSize()
+
+End
+
+'' The reader's \n, \t and \\ as the letters they stand for
+Private Sub Plain(sText As String) As String
+
+  If InStr(sText, "\\") = 0 Then Return sText
+  sText = Replace(sText, "\\\\", Chr$(1))
+  sText = Replace(sText, "\\n", "\n")
+  sText = Replace(sText, "\\t", "\t")
+  Return Replace(sText, Chr$(1), "\\")
+
+End
+
+Public Sub Find_Change()
+
+  If Not $bFilling Then Filter()
+
+End
+
+'' The rows that have the typed text in them; the chosen variable stays chosen
+Private Sub Filter()
+
+  Dim aOne As String[]
+  Dim sFind As String = $hFind.Text
+  Dim iRow As Integer = -1
+
+  $aRows.Clear()
+  For Each aOne In $aAll
+    If sFind And If String.InStr(aOne[0], sFind, 1, gb.IgnoreCase) = 0 And If String.InStr(aOne[2], sFind, 1, gb.IgnoreCase) = 0 Then Continue
+    If aOne[0] = $sChosen Then iRow = $aRows.Count
+    $aRows.Add(aOne)
+  Next
+  $bFilling = True
+  If $hList.Rows.Count <> $aRows.Count Then $hList.Rows.Count = $aRows.Count
+  If iRow >= 0 Then
+    If $hList.Row <> iRow Then $hList.Row = iRow
+  Else
+    $hList.Rows.UnSelectAll()
+  Endif
+  $hList.Refresh()
+  $bFilling = False
+  ShowValue()
+
+End
+
+Public Sub Variables_Data({Row} As Integer, {Column} As Integer)
+
+  Dim sText As String
+
+  If {Row} > $aRows.Max Then Return
+  sText = $aRows[{Row}][{Column}]
+  If {Column} = 2 Then
+    sText = Replace(String.Left(sText, 300), "\n", " ")
+  Else If {Column} = 1 Then
+    $hList.Data.Foreground = Color.Merge(Color.TextForeground, Color.TextBackground, 0.4)
+  Endif
+  $hList.Data.Text = sText
+
+End
+
+Public Sub Variables_Select()
+
+  If $bFilling Or If $hList.Row < 0 Or If $hList.Row > $aRows.Max Then Return
+  $sChosen = $aRows[$hList.Row][0]
+  ShowValue()
+
+End
+
+'' All of the chosen variable's value; not touched while it stays the same, so it can be read and copied
+Private Sub ShowValue()
+
+  Dim aOne As String[]
+  Dim sText As String
+
+  For Each aOne In $aAll
+    If aOne[0] = $sChosen Then sText = aOne[2]
+  Next
+  If $hValue.Text <> sText Then $hValue.Text = sText
+
+End
+
+' ---------------------------------------------------------------- drawing
+
+Public Sub Draw(iW As Integer, iH As Integer)
+
+  Dim fX As Float = iW / 2
+  Dim fY As Float = iH / 2
+  Dim fR As Float = iW * 0.47
+  Dim fAt, fRow, fHigh As Float
+  Dim aOne As String[]
+  Dim i, iCount As Integer
+
+  Paint.Antialias = True
+  Plate(fX, fY, fR)
+  Words("Shared memory", fX - fR, fY + fR * 0.62, 2 * fR, fR * 0.2, $iDim, Align.Center, fR * 0.15)
+  iCount = Min(MostArcs, $aMemory.Count)
+  If iCount = 0 Then
+    Words("...", fX - fR, fY - fR * 0.2, 2 * fR, fR * 0.4, $iDim, Align.Center, fR * 0.3)
+    Return
+  Endif
+  fRow = Min(0.27, 0.8 / iCount) * fR
+  fHigh = Min(0.19 * fR, fRow * 0.75)
+  For i = 0 To iCount - 1
+    aOne = $aMemory[i]
+    fAt = fR * (0.86 - 0.1 * i)
+    Arc(fX, fY, fAt, fR * 0.065, 1, Color.SetAlpha($iInk, 225))
+    Arc(fX, fY, fAt, fR * 0.065, Max(0.004, Part(aOne)), Line(aOne))
+    Words(Called(aOne) & "  " & Amount(CFloat(aOne[2])), fX - fR, fY + fR * 0.03 - fRow * (iCount / 2 - i), 2 * fR, fRow, Shade(Line(aOne)), Align.Center, fHigh)
+  Next
+
+End
+
+'' The round plate with the clock's rim
+Private Sub Plate(fX As Float, fY As Float, fR As Float)
+
+  If $iSee >= 100 Then Return
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.Background = Color.SetAlpha($iPlate, $iSee * 255 \ 100)
+  Paint.Fill()
+  Paint.Ellipse(fX - fR, fY - fR, 2 * fR, 2 * fR)
+  Paint.LineWidth = Max(1, fR * 0.03)
+  Paint.Background = Color.Merge($iInk, $iPlate, 0.4)
+  Paint.Stroke()
+
+End
+
+'' A part of the arc from the lower left over the top to the lower right
+Private Sub Arc(fX As Float, fY As Float, fR As Float, fWide As Float, fPart As Float, iColour As Integer)
+
+  Dim fAngle As Float
+  Dim i, iSteps As Integer
+
+  iSteps = Max(2, CInt(fPart * 60))
+  For i = 0 To iSteps
+    fAngle = Pi * (0.75 + 1.5 * fPart * i / iSteps)
+    If i = 0 Then
+      Paint.MoveTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Else
+      Paint.LineTo(fX + fR * Cos(fAngle), fY + fR * Sin(fAngle))
+    Endif
+  Next
+  Paint.LineWidth = fWide
+  Paint.LineCap = Paint.LineCapRound
+  Paint.LineJoin = Paint.LineJoinRound
+  Paint.Background = iColour
+  Paint.Stroke()
+
+End
+
+'' Orange when it gets full, red when it nearly is
+Private Sub Alarm(iColour As Integer, fPart As Float) As Integer
+
+  If fPart >= 0.9 Then Return RedLine
+  If fPart >= 0.75 Then Return OrangeLine
+  Return iColour
+
+End
+
+'' A line's colour for letters: darker on a light plate
+Private Sub Shade(iColour As Integer) As Integer
+
+  If $bDark Then Return iColour
+  Return Color.Merge(iColour, 0, 0.35)
+
+End
+
+'' Text in a box, so many pixels high; with a faint plate an edge around the letters
+Private Sub Words(sText As String, fX As Float, fY As Float, fW As Float, fH As Float, iColour As Integer, iAlign As Integer, fHigh As Float)
+
+  Dim hFont As Font = Font["20"]
+  Dim iX, iY As Integer
+
+  hFont.Size = Max(5, 20 * fHigh * 1.2 / hFont.TextHeight("Wg"))
+  Paint.Font = hFont
+  If $bFaint Then
+    Paint.Background = Color.SetAlpha($iPlate, 90)
+    For iX = -1 To 1
+      For iY = -1 To 1
+        If iX <> 0 Or iY <> 0 Then Paint.DrawText(sText, fX + iX, fY + iY, fW, fH, iAlign)
+      Next
+    Next
+  Endif
+  Paint.Background = iColour
+  Paint.DrawText(sText, fX, fY, fW, fH, iAlign)
+
+End

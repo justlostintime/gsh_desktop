@@ -290,6 +290,10 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
     left out by name; Celsius or Fahrenheit.
   - `network-info` - a round dial for each network connection: name, address, router, speed, data in and out (since
     the computer started, or now); with Wi-Fi the ring is the signal. NetworkManager is asked, nothing is sent out.
+  - `shared-memory` - a round dial of how full the memories are that programs share: the desktop's (shmmem), the toys'
+    and any other namespace, and gsh's (sharedmem) while a gsh session runs. A click opens a window with a tab for
+    each, which come and go with them: its variables with type and value, kept up to date, and a search. It only
+    shows them. `shared-memory-reader`, a program beside it, reads them, so the toy itself opens none.
   - `calendar` - the month, today marked, just its text or on a round plate whose ring is how far the month has
     come; arrows show other months, a click on the month's name (or a minute without a click) this one again; the
     week begins as in your language, or on the day you choose.
