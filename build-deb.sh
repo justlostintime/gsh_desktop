@@ -14,6 +14,7 @@
 #   share/*.desktop              -> /etc/xdg/autostart: the startup entries, each OnlyShowIn=GSH (the gsh desktop only)
 #   share/applications/*.desktop -> /usr/share/applications: menu entries, the window manager component
 #   share/xsessions/*.desktop    -> /usr/share/xsessions: the "gsh desktop" choice at the login screen
+#   share/gambas-icons.sh        -> /usr/share/gsh-desktop: postinst makes Gambas's icon sets with it, for every user
 #   share/icons/gsh-desktop.svg  -> /usr/share/icons/hicolor/scalable/apps, and the login screen's badge
 #   share/xdg-desktop-portal/*   -> /usr/share/xdg-desktop-portal: the portals for the desktop name GSH
 # It needs gsh from its PPA (which brings gb.scripter and shmmem) and Gambas 3.22 or later (the openSUSE build
@@ -50,6 +51,7 @@ for p in bin/*; do ./stamp.sh "$p" "$ROOT$BIN/$(basename "$p")"; chmod 755 "$ROO
 for p in share/deskprefs/*; do d="$ROOT/usr/share/gsh-desktop/deskprefs/$(basename "$p")"; ./stamp.sh "$p" "$d"; chmod 644 "$d"; done
 for p in share/desksettings/*; do d="$ROOT/usr/share/gsh-desktop/desksettings/$(basename "$p")"; ./stamp.sh "$p" "$d"; chmod 644 "$d"; done
 for p in share/desktoys/*; do d="$ROOT/usr/share/gsh-desktop/desktoys/$(basename "$p")"; ./stamp.sh "$p" "$d"; chmod 644 "$d"; done
+install -m 755 share/gambas-icons.sh "$ROOT/usr/share/gsh-desktop/gambas-icons.sh"
 install -d "$ROOT/usr/share/gsh-desktop/desksplash/.src"
 install -m 644 share/desksplash/.project "$ROOT/usr/share/gsh-desktop/desksplash/"
 install -m 644 share/desksplash/.src/* "$ROOT/usr/share/gsh-desktop/desksplash/.src/"
@@ -109,6 +111,8 @@ if [ "$1" = "configure" ]; then                         # the first picture at l
         echo "gsh-desktop: desksplash (the first picture at login) did not compile; the desktop starts without it" >&2
     fi
     rm -rf "$T"
+    echo "gsh-desktop: making the Gambas icon sets, this can take a minute"
+    $D/gambas-icons.sh || echo "gsh-desktop: not every Gambas icon set could be made; the desktop works without them" >&2
 fi
 END
 cat > "$ROOT/DEBIAN/postrm" <<'END'
@@ -116,6 +120,9 @@ cat > "$ROOT/DEBIAN/postrm" <<'END'
 set -e
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
     rm -f /usr/share/gsh-desktop/desksplash.gambas
+    for m in /usr/share/icons/gambas*/.made-by-gsh-desktop; do   # the icon sets we made (gambas-icons.sh)
+        if [ -f "$m" ]; then rm -rf "${m%/.made-by-gsh-desktop}"; fi
+    done
     if command -v gtk-update-icon-cache > /dev/null; then
         gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true
     fi

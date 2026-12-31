@@ -4,7 +4,8 @@
 ''' clock that drifts, or a slideshow of your pictures, or nothing. A key or the mouse ends it. Locking, when asked, is
 ''' the login screen's (LightDM's lock, `dm-tool lock`): the login screen comes up on a console of its own, so nothing
 ''' of the session (a compositor, a window that pops up) can be drawn over it. Without LightDM it is xsecurelock's, a
-''' small locker built to fail safe (a compositor such as picom can draw over it: "INCOMPATIBLE COMPOSITOR, PLEASE
+''' small locker built to fail safe (a compositor such as picom can draw over it, so the desktop's own rests until the
+''' unlocking, see deskcompositor; with another one running: "INCOMPATIBLE COMPOSITOR, PLEASE
 ''' FIX!"). deskscreen only starts the lock; the password is checked by the system (PAM).
 '''
 ''' Usage:  deskscreen [segment]          run it (at login): resident
@@ -601,7 +602,8 @@ Public Sub Lock()
   Endif
   sBlank = "-1"
   If iOff > 0 Then sBlank = CStr(iOff * 60)
-  aCmd = ["setsid", "-f", "sh", "-c", "echo $$ > \"$0\"; exec xsecurelock", $sLockFile]
+  ' the compositor rests meanwhile (deskcompositor starts it again after the unlocking): it could draw over the lock
+  aCmd = ["setsid", "-f", "sh", "-c", "echo $$ > \"$0\"; deskcompositor --rest; exec xsecurelock", $sLockFile]
   aCmd.Insert(["env", "XSECURELOCK_SHOW_DATETIME=1", "XSECURELOCK_DATETIME_FORMAT=%A %-d %B %Y   %H:%M", "XSECURELOCK_PASSWORD_PROMPT=asterisks", "XSECURELOCK_SHOW_USERNAME=1", "XSECURELOCK_SHOW_HOSTNAME=1", "XSECURELOCK_BLANK_TIMEOUT=" & sBlank], 0)
   Try Exec aCmd Wait
   If Error Then

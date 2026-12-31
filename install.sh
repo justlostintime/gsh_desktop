@@ -147,6 +147,12 @@ for p in $PAGEFILES; do ./stamp.sh "share/deskprefs/$p" "$PAGES/$p"; chmod 644 "
 for p in $TOYFILES; do ./stamp.sh "share/desktoys/$p" "$TOYS/$p"; chmod 644 "$TOYS/$p"; done
 for p in $PORTALFILES; do install -m 644 "share/xdg-desktop-portal/$p" "$PORTALS/$p"; done
 mkdir -p "$ICONS" && install -m 644 share/icons/gsh-desktop.svg "$ICONS/gsh-desktop.svg"
+STOCK=/usr/lib/gambas3/gb.form.stock.gambas             # Gambas's icon sets, those not there yet (Gambas makes them here)
+for s in gambas gambas-dark gambas-glass gambas-glass-dark gambas-mono gambas-mono-dark gambas-thin gambas-thin-dark; do
+    if [ -r "$STOCK" ] && [ ! -e "$HOME/.local/share/icons/$s" ] && [ ! -e "/usr/share/icons/$s" ]; then
+        nice "$STOCK" "$s" > /dev/null 2>&1 || echo "note: the icon set $s could not be made"
+    fi
+done
 if command -v gbc3 > /dev/null && command -v gba3 > /dev/null; then   # the first picture at login, for this Gambas
     T=$(mktemp -d)
     cp -r share/desksplash "$T/desksplash"

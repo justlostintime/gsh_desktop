@@ -139,6 +139,7 @@ Public Sub Main()
   Signal[Signal.SIGHUP].Catch
 
   ClaimNotifications()
+  IconSet()
   LoadApps()
   $hPhaseTimer = New Timer As "Phase"
   $hPhaseTimer.Delay = 200
@@ -219,6 +220,46 @@ End
 
 ' ---------------------------------------------------------------- the start-up screen
 
+'' The icon set of the settings is not installed (menta, their default, on a system without MATE's icons): the icons
+'' of Gambas instead, which the package makes, those for dark windows unless the colour mode is light. A set that is
+'' installed is never changed
+Private Sub IconSet()
+
+  Dim sSet, sNew, sMode As String
+  Dim hDesk As Settings
+
+  Try Exec ["gsettings", "get", "org.mate.interface", "icon-theme"] To sSet
+  sSet = Trim(Replace(sSet, "'", ""))
+  If Not sSet Or If IconSetThere(sSet) Then Return
+  sNew = "gambas-dark"
+  hDesk = New Settings(User.Home &/ ".gshdesktop/config/desktop.conf")
+  sMode = hDesk["Desktop/Mode", "dark"]
+  If sMode = "light" Then sNew = "gambas"
+  If Not IconSetThere(sNew) Then
+    Problem("the icon set " & sSet & " is not installed, nor is " & sNew)
+    Return
+  Endif
+  Note("the icon set " & sSet & " is not installed: " & sNew & " instead")
+  Exec ["gsettings", "set", "org.mate.interface", "icon-theme", sNew] Wait
+
+Catch
+  Problem("error: " & Error.Text & " in IconSet")
+
+End
+
+Private Sub IconSetThere(sSet As String) As Boolean
+
+  Dim sDir As String
+
+  If Exist(DataHome() &/ "icons" &/ sSet &/ "index.theme") Then Return True
+  If Exist(User.Home &/ ".icons" &/ sSet &/ "index.theme") Then Return True
+  For Each sDir In Split(EnvOr("XDG_DATA_DIRS", "/usr/local/share:/usr/share"), ":", "", True)
+    If Exist(sDir &/ "icons" &/ sSet &/ "index.theme") Then Return True
+  Next
+  Return False
+
+End
+
 '' deskstart first: it compiles the shared library once (at a first login, before the parts: one compile instead of
 '' one in each part at once) and shows the parts coming to life. The phases begin at its "ready", or when it ends,
 '' or after 5 minutes at most
@@ -239,6 +280,7 @@ Private Sub StartScreen()
   Endif
   For Each hApp In $aApps
     sName = File.Name(hApp.Args[0])
+    If sName = "deskcompositor" Then Continue           ' a helper round picom: it has no pid file to wait for
     If (sName Begins "desk" Or sName = "gsh_assets") And If Not aParts.Exist(sName) Then aParts.Add(sName)
   Next
   Try $hStart = Exec [sStart, "--parts", aParts.Join(",")] For Read As "Start"

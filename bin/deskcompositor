@@ -1,0 +1,64 @@
+#!/bin/sh
+# deskcompositor: runs the desktop's compositor, picom, and lets it rest while xsecurelock locks the screen. A
+# compositor can draw windows over xsecurelock's, which then covers the whole screen with "INCOMPATIBLE COMPOSITOR,
+# PLEASE FIX!". The session starts it (gsh-compositor.desktop) and it stays as long as picom.
+#
+#   deskcompositor           run picom; when it ended for the lock, wait for the unlocking and run it again
+#   deskcompositor --rest    end that picom and wait until it is gone (deskscreen's lock, whose pid file is there first)
+#
+# picom draws through OpenGL in step with the screen, so windows and videos do not tear. When OpenGL is drawn in
+# software (glxinfo names llvmpipe, softpipe or swrast: a virtual machine, no graphics driver), it draws with XRender
+# instead: picom on software OpenGL made everything slow and left windows unpainted. LightDM's lock needs no rest: it
+# is on a console of its own.
+#
+# Copyright (C) 2026 Brian G - part of gsh_desktop, GNU General Public License version 2 or later, see LICENSE
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+# our picoms: this user's, started by a deskcompositor (never one the user started)
+picoms() {
+    for p in $(pgrep -x -u "$(id -u)" picom); do
+        parent=$(ps -o ppid= -p "$p" | tr -d ' ')
+        if [ -n "$parent" ] && grep -q deskcompositor "/proc/$parent/cmdline" 2> /dev/null; then echo "$p"; fi
+    done
+}
+
+# is the screen locked by xsecurelock: LOCK gets its pid, from deskscreen's file
+locked() {
+    for f in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/deskscreen-*.lock; do
+        [ -r "$f" ] || continue
+        read -r LOCK < "$f"
+        if grep -q xsecurelock "/proc/$LOCK/cmdline" 2> /dev/null; then return 0; fi
+    done
+    return 1
+}
+
+if [ "$1" = "--rest" ]; then
+    list=$(picoms)
+    [ -n "$list" ] || exit 0
+    kill $list 2> /dev/null
+    n=0
+    while [ -n "$(picoms)" ] && [ $n -lt 20 ]; do sleep 0.1; n=$((n + 1)); done
+    exit 0
+fi
+
+if glxinfo -B 2> /dev/null | grep -qiE 'llvmpipe|softpipe|swrast'; then
+    set -- picom --backend xrender
+else
+    set -- picom --backend glx --vsync
+fi
+child=
+trap '[ -n "$child" ] && kill "$child" 2> /dev/null; exit 0' TERM INT HUP
+while :; do
+    "$@" &
+    child=$!
+    wait "$child"
+    code=$?
+    child=
+    locked || exit "$code"                              # it ended by itself: the session decides what to do
+    while locked; do                                    # tail ends when that process has ended
+        tail --pid="$LOCK" -f /dev/null &
+        child=$!
+        wait "$child"
+        child=
+    done
+done

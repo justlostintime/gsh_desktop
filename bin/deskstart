@@ -631,7 +631,8 @@ Public Sub Area_Draw()
   Dim iH As Integer = $hArea.Height
   Dim iY, iX, iGap, iRow, i, iLogo, iSecs As Integer
   Dim fT, fAge As Float
-  Dim sText As String
+  Dim sText, sLabel As String
+  Dim iSpin As Integer = 40                             ' the spinner, below the name
 
   Paint.Brush = Paint.Color(&H15171A)
   Paint.Rectangle(0, 0, iW, iH)
@@ -663,6 +664,9 @@ Public Sub Area_Draw()
   iRow = $aParts.Count * $iIcon + ($aParts.Count - 1) * iGap
   iX = (iW - iRow) \ 2
   Paint.Font = Font["Sans,-1"]
+  For i = 0 To $aParts.Max                              ' a name wider than its place (a small screen): on two lines
+    If TwoLines($aLabels[i], $iIcon + iGap - 6) <> $aLabels[i] Then iSpin = 56
+  Next
   For i = 0 To $aParts.Max
     Paint.DrawImage($aGrey[i], iX, iY, $iIcon, $iIcon)
     If $aAlive[i] Then
@@ -672,9 +676,10 @@ Public Sub Area_Draw()
       Paint.Brush = Paint.Color(Color.Merge(&H5C646C, &HE8E8E8, fT))
     Else
       Paint.Brush = Paint.Color(&H5C646C)
-      If $fWarmDone Then Spinner(iX + $iIcon / 2, iY + $iIcon + 40, 7)
+      If $fWarmDone Then Spinner(iX + $iIcon / 2, iY + $iIcon + iSpin, 7)
     Endif
-    Paint.DrawText($aLabels[i], iX - iGap \ 2, iY + $iIcon + 6, $iIcon + iGap, 20, Align.Center)
+    sLabel = TwoLines($aLabels[i], $iIcon + iGap - 6)
+    Paint.DrawText(sLabel, iX - iGap \ 2, iY + $iIcon + 8, $iIcon + iGap, 40, Align.Top)
     iX += $iIcon + iGap
   Next
   iY += $iIcon + 70
@@ -700,6 +705,16 @@ Public Sub Area_Draw()
 
 Catch
   Problem("error while drawing: " & Error.Text & " (" & Error.Where & ")")
+
+End
+
+'' A name wider than iWidth, in the font Paint has: its last word on a second line
+Private Sub TwoLines(sLabel As String, iWidth As Integer) As String
+
+  Dim iPos As Integer = RInStr(sLabel, " ")
+
+  If iPos = 0 Or If Paint.Font.TextWidth(sLabel) <= iWidth Then Return sLabel
+  Return Left$(sLabel, iPos - 1) & "\n" & Mid$(sLabel, iPos + 1)
 
 End
 

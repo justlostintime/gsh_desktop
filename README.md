@@ -220,8 +220,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   whatever starts it: it holds the sleep with a logind delay lock until the lock is up) is the login screen's
   (LightDM's lock, `dm-tool lock`): the login screen comes up on a console of its own, so nothing of the session (the
   compositor, a window that opens) can show over it. Without LightDM it is xsecurelock's (`sudo apt install
-  xsecurelock`), started apart from deskscreen, so the screen stays locked even if deskscreen ends; a compositor can
-  draw over xsecurelock (it shows "INCOMPATIBLE COMPOSITOR, PLEASE FIX!" then). It serves `org.freedesktop.ScreenSaver` and `org.mate.ScreenSaver` on D-Bus (Lock, Inhibit,
+  xsecurelock`), started apart from deskscreen, so the screen stays locked even if deskscreen ends; the desktop's
+  compositor rests meanwhile (`bin/deskcompositor`), it could draw over xsecurelock. It serves `org.freedesktop.ScreenSaver` and `org.mate.ScreenSaver` on D-Bus (Lock, Inhibit,
   GetActive...) in place of mate-screensaver (which runs only in the MATE session); it waits while a program inhibits idle or a window is full
   screen. `deskscreen --settings` (the panel's right click, or Screensaver under Preferences in the menu) opens the
   gsh Settings window's Screensaver page. `config/deskscreen.conf`.
@@ -444,11 +444,15 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
   gsh desktop needs of the programs the system starts for other desktops only: the keyring (passwords, SSH keys,
   certificates), the on-screen keyboard and the screen reader (these two when turned on in the accessibility
   settings). Each is the gsh desktop's own startup entry (OnlyShowIn=GSH) running the same program as the system's.
-- `share/gsh-compositor.desktop` - the compositor: picom, the maintained successor of compton (which MATE runs
-  through Linux Mint's window manager launcher), `picom --backend glx --vsync`: windows and videos drawn without
-  tearing. When OpenGL is drawn in software (`glxinfo -B` names llvmpipe, softpipe or swrast: a virtual machine, no
-  graphics driver) it runs `picom --backend xrender`: picom on software OpenGL made the whole desktop slow and left
-  windows unpainted. Without a config file it adds no shadows or fading, as MATE's compton; `~/.config/picom.conf` can.
+- `share/gambas-icons.sh` - makes Gambas's eight icon sets (gambas, gambas-dark...) from `gb.form.stock` into
+  `/usr/share/icons` when the package is installed; removing the package removes them. When the icon set of the
+  settings is not installed (Debian, Ubuntu), desksession takes gambas-dark, or gambas in light mode, at login.
+- `bin/deskcompositor` - runs the compositor (a shell script, started by `share/gsh-compositor.desktop`): picom, the
+  maintained successor of compton (which MATE runs through Linux Mint's window manager launcher),
+  `picom --backend glx --vsync`: windows and videos drawn without tearing. When OpenGL is drawn in software (a virtual
+  machine, no graphics driver) it runs `picom --backend xrender`: picom on software OpenGL made the whole desktop slow
+  and left windows unpainted. While xsecurelock locks the screen picom rests, and starts again after the unlocking.
+  Without a config file it adds no shadows or fading, as MATE's compton; `~/.config/picom.conf` can.
   Started again if it crashes.
 - `share/xdg-desktop-portal/gsh-portals.conf` - which portals answer for the desktop name `GSH` (file dialogs,
   settings, secrets): the same as MATE's. Installed to `~/.config/xdg-desktop-portal`.
