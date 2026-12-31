@@ -69,6 +69,7 @@ fi
 if [ "\$1" = 0 ]; then
 set -- remove
 $(sed 1d "$TOP/control/postrm")
+rmdir /usr/share/gsh-desktop 2> /dev/null || true      # rpm left it: the compiled first picture was still in it
 G=/etc/gdm/custom.conf
 if [ -f \$G ] && grep -q '^# gsh-desktop: the login screen' \$G; then
     sed -i '/^# gsh-desktop: the login screen/,+1d' \$G
