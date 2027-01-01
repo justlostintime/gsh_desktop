@@ -13,15 +13,18 @@ Needs [gsh](https://github.com/justlostintime/gsh) 1.8.5 (revision 24 or later) 
 Gambas 3.22 or later with gb.gtk3, gb.desktop, gb.desktop.x11 and gb.dbus, libxcb, xrandr (x11-xserver-utils), and
 an X11 session (Wayland is refused). The compositor is picom (`sudo apt install picom mesa-utils`).
 
-Two ways to install:
+Three ways to install:
 
 - **A Debian package, for every user of the computer:** `sudo apt install gsh-desktop`, from gsh's
   [PPA](https://github.com/justlostintime/ppa), with everything it needs: gsh from the same PPA and Gambas 3.22 from
   the openSUSE build service (`home:gambas:master`; Ubuntu's own 3.19 is too old), so add those two package sources
   first (see the [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). The same package is
   attached to each [release](https://github.com/justlostintime/gsh_desktop/releases); `./build-deb.sh` builds it from
-  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.39). Tested on a fresh
-  Linux Mint 22.3 MATE.
+  the source (`gsh-desktop_<version>_all.deb`, the version is in the file `VERSION`, now 0.1.8.40). Tested on a fresh
+  Linux Mint 22.3 MATE, on Linux Mint 27, Ubuntu 26.04 and Debian 13.
+- **A Fedora package, for every user of the computer:** `sudo dnf install gsh-desktop`, from the same PPA's Fedora
+  repository, with Gambas from the openSUSE build service here too (the two sources are in the
+  [wiki](https://github.com/justlostintime/gsh_desktop/wiki/Installation)). Tested on Fedora 44.
 - **For yourself only:** `./install.sh` (into `~/.local`), `./install.sh --uninstall` removes it. It first checks that
   what the desktop needs (the file `DEPENDS`: gsh, Gambas 3.22 or later...) is installed, and offers to install what
   is missing with `sudo apt install`; without gsh's PPA and the openSUSE Gambas source it names them and stops. The login screen's
@@ -296,8 +299,8 @@ Documentation: the [wiki](https://github.com/justlostintime/gsh_desktop/wiki).
     shows them. `shared-memory-reader`, a program beside it, watches them and is told
     of every change: it is not counted as a user and keeps no memory alive. The button
     Blocks shows every block of a shmmem memory with its tag and the variable it belongs to, also lists and arrays
-    that no variable has. The switch Watching closes them all. It needs shmmem with `Blocks()` (2.4.4-2, the build
-    after 2026-12-31) and sharedmem 3.25.1-2 or newer.
+    that no variable has. The switch Watching closes them all. It needs gsh 1.8.5-35
+    or later.
   - `calendar` - the month, today marked, just its text or on a round plate whose ring is how far the month has
     come; arrows show other months, a click on the month's name (or a minute without a click) this one again; the
     week begins as in your language, or on the day you choose.
